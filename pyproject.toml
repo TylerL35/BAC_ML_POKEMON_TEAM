@@ -1,0 +1,17 @@
+[project]
+name = "ml-scraper"
+version = "0.1.0"
+description = "Card condition & arbitrage project — iteration 1 data acquisition"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# The core pipeline is stdlib-only. The GUI needs its own interpreter because
+# Streamlit has no wheels for Python 3.15 yet; see Makefile `gui` target.
+gui = ["streamlit>=1.40", "pandas>=2.0", "pyyaml>=6.0"]
+
+[project.scripts]
+ml = "ml_scraper.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
