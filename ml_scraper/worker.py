@@ -1,8 +1,8 @@
 """The worker: claims queued jobs and runs adapters.
 
 Deliberately a separate process from the GUI so a long run survives closing the
-tab (masterplan.md §12, decision D17). One worker, so no locking — see
-scraper-gui-and-storage.md on why SQLite's lack of SKIP LOCKED is fine locally.
+tab (masterplan.md §12, decision D17). One worker, so no locking — see masterplan
+§22 on why the lack of SKIP LOCKED is fine until the hosted phase.
 """
 
 from __future__ import annotations

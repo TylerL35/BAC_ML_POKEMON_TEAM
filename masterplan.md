@@ -2,8 +2,10 @@
 
 **Status:** Iteration 1 (data acquisition foundation) — approved scope, pre-build
 **Last updated:** 2026-10-23
-**Supersedes:** `plan.md`, `scraper-gui-and-storage.md`, `training-data.md` where they conflict (see §19)
-**Source docs:** `ML project planning.md`, `training-data.md`, `scraper-gui-and-storage.md`, `plan.md`
+**Single source of truth.** Four earlier planning documents have been consolidated into this
+file and removed: their live content is in §1, §6, §8, §9, §21 and §22, and their conflicts are
+recorded in §19. Recoverable from git history (`ed29748`, "baseline: pipeline + docs before
+consolidation") if anyone needs the originals.
 
 ---
 
@@ -21,7 +23,7 @@ Everything downstream — image quality gating, normalization, identity matching
 
 ## 1. Where this sits in the project
 
-The full project (from `ML project planning.md`) has three models:
+The full project has three models:
 
 1. **Condition model** — continuous, granular score from card photos (centering, edges, corners, surface, other damage).
 2. **Pricing model** — fair market value + expected liquidation time, conditioned on the condition score and (when present) the PSA grade.
@@ -374,7 +376,7 @@ You asked to eyeball the data. CSV in Numbers/Excel is the fastest way to sanity
 
 ## 10. Pipeline (this iteration only)
 
-Reframed from `plan.md`'s nine stages — only what the demo runs.
+The stage numbering is kept from the original nine-stage plan; only the rows marked ✅ run today.
 
 | # | Stage | In demo? | Output |
 |---|---|---|---|
@@ -512,7 +514,7 @@ M0 is the hard gate. Everything else is buildable.
 | Add embeddings + FAISS | Iteration 2 | New stage; `match_method` switches `title_parse` → `embedding` |
 | PSA backfill | After iteration 1 | Drain `psa_queue` at ≤100/day |
 | 93 → 1,290 cards | Comps coverage adequate | Filter change + paid comps tier + reduce cadence to 2×/day |
-| Local → hosted (R2 + Postgres) | Second writer, or 24/7 scheduling needed | `STORAGE_URL` / `DATABASE_URL` switch per `scraper-gui-and-storage.md` |
+| Local → hosted (R2 + Postgres) | Second writer, or 24/7 scheduling needed | `STORAGE_URL` / `DATABASE_URL` switch — runbook in §22 |
 
 Sizing ceiling for planning: 250 cards, ~50 k listings, ~200 k images, **~60 GB**. Free tiers will not hold that; budget ~$1–2/mo of object storage.
 
@@ -527,16 +529,16 @@ Not blocking; each has a working default.
 3. ~~**Free vs paid comps tier**~~ — **decided:** free (100/mo) for the 6-card demo; upgrade if the demo passes (D21).
 4. **Back images** — require, or accept front-only? Prefer listings with both; record front-only as a flag either way.
 5. **Rubric labeling capacity** — ~500 labels × ~1 min ≈ 8–10 h/person. Irrelevant until iteration 2.
-6. **Controlled team photo set** — 30–50 cards shot under varied lighting. Strongly recommended by `training-data.md`; out of scope here.
+6. **Controlled team photo set** — 30–50 cards shot under varied lighting. Strongly recommended (§21); out of scope here.
 7. **When `unknown` grade bucket exceeds ~20 %** — trigger point for starting PSA lookups.
 
 ---
 
-## 19. Reconciliation with prior docs
+## 19. Reconciliation with the retired docs
 
-Where the four source documents disagreed, and what wins.
+Where the four earlier documents disagreed, and what won. Kept as a decision record; the documents themselves are gone (§ header).
 
-| Topic | `plan.md` | `scraper-gui-and-storage.md` | `ML project planning.md` | `training-data.md` | **Masterplan** |
+| Topic | earlier plan | earlier storage plan | earlier project brief | earlier training-data note | **This document** |
 |---|---|---|---|---|---|
 | Database | DuckDB | SQLite + SQLAlchemy + Alembic | unspecified | unspecified | **None. JSONL + CSV** (D13) |
 | Card images | tcgdex | unspecified | unspecified | tcgdex | **tcgdex** (D4) |
@@ -547,7 +549,7 @@ Where the four source documents disagreed, and what wins.
 | Architecture | 9 sequential stages | adapters + jobs + queue | model-centric | — | **Adapters + worker + store; stages are downstream** |
 | Storage target | DuckDB → Postgres | SQLite → Postgres + R2 | unspecified | unspecified | **Files now; seam kept** |
 
-`scraper-gui-and-storage.md`'s SQLAlchemy/Alembic/hosted design is **not discarded** — it is the documented Phase 2 and is preserved verbatim as the migration target.
+The SQLAlchemy/Alembic/hosted design is **not discarded** — it is the documented Phase 2, preserved as the migration runbook in §22.
 
 ---
 
@@ -556,3 +558,95 @@ Where the four source documents disagreed, and what wins.
 **M0, M1 and M2 complete.** No blocking dependencies remain. Next is M3: the sold-comps
 adapter's first live run (`make job` with `mode=active`), which spends 6 of the 99
 remaining monthly requests.
+
+---
+
+## 21. Appendix A — Dataset definitions
+
+What iteration 2 must collect. Absorbed from the retired training-data note.
+
+### Datasets
+
+| Dataset | Source | Label | Target volume | Priority |
+|---|---|---|---|---|
+| PSA-graded listing photos | sold-comps `/v1/item` | PSA grade via cert lookup | up to ~3,000 certs/mo (PSA limit ~100/day) | Required |
+| PSA official slab images | PSA Public API, same certs | same PSA grade | one set per looked-up cert (only certs graded after Oct 2021) | Required |
+| Raw listing photos | sold-comps | team rubric labels | ~500 labeled, sampled across conditions | Required |
+| Near-mint photos of real cards | PSA 10 listings + team-shot pack-fresh cards | "near mint" | kept separate for slab and raw | Required |
+| Official card scans | tcgdex | card identity only | one per card in scope | Required |
+| Controlled team photo set | team-owned cards | hand grade, or real grade for a few | 30–50 cards, several shots each | Strongly recommended |
+| eBay condition descriptors | item specifics on raw listings | seller's stated condition (weak, noisy) | every raw listing, free | Nice to have |
+
+**Official scans are digital renders** — never printed or photographed. They are valid for *identity* and useless for *condition*. Real photos are the training data.
+
+### Coverage targets
+
+- **Full grade range.** Graded listings skew to PSA 9–10 because low-grade modern cards are rarely slabbed. Deliberately collect worse-condition raws to fill the bottom.
+- **Slab and raw tracked separately.** Slab photos are shot through plastic; raw photos are what we actually buy from.
+- **Front and back.** PSA grades the back too. Prefer listings with both; record which are front-only.
+- **Every card in scope**, not just the most-listed few.
+
+### Exclude or flag (never delete)
+
+Stock photos (near-identical to the catalog scan, or reused across listings) · duplicate images across relists · unusable photos (small, blurry, glare, no full card) · wrong subject (lots, packaging, slab label only) · mismatched identity (photo ≠ title).
+
+### Controlled photo set (answers RQ2)
+
+30–50 team-owned cards spanning conditions. Shoot front and back, several times, varying lighting (daylight / indoor / direct lamp), angle (flat / tilted), and phone model. Include deliberate glare. Pack-fresh cards double as raw near-mint examples. Record card, shot conditions and device for every photo.
+
+---
+
+## 22. Appendix B — Hosted migration runbook
+
+The local `data/` layout is Phase 1. This is the Phase 2 target; the store was built so this is a config change, not a rewrite.
+
+### Two settings control everything
+
+All code reads `DATABASE_URL` and `STORAGE_URL`.
+
+- Local: `sqlite:///data/cards.db` + `file://data/store`
+- Hosted: a Postgres URL + `s3://<bucket>` (R2)
+
+Use **SQLAlchemy** for the database and **fsspec** for files; both switch backends from the URL alone. Today the store is a single module (`ml_scraper/store.py`) exposing `append()`/`read()` — that is the seam this runs through.
+
+### Rules that keep the switch cheap
+
+1. Store **relative keys**, never absolute paths (`images/ab/abc123.jpg`, not `/Users/…`).
+2. **Migrations from day one** — Alembic, even for SQLite, so the same migrations build Postgres.
+3. **Team columns now** — `created_by` and `job_id` on every table, even with one user. Already present on the entities that need it.
+
+### SQLite → Postgres differences
+
+- **Locking:** SQLite has no `SELECT … FOR UPDATE SKIP LOCKED`; one worker locally. Postgres lets multiple workers claim jobs.
+- **Types:** SQLite accepts wrong-typed values Postgres rejects. Test-migrate into a local Postgres before the real switch.
+- **JSON queries:** avoid database-specific JSON functions, or keep them in one helper module.
+
+### When to switch (any one trigger)
+
+- a second person needs to write (e.g. labeling)
+- the worker must run on a schedule without a laptop on
+- local data passes a few GB, or snapshots get too big to pass around
+
+### Phase 2 stack
+
+| Piece | Choice | Notes |
+|---|---|---|
+| Tables | **Supabase** (recommended) or **Neon** | Supabase adds logins so every row records who did it; free 500 MB DB. Neon is plain Postgres, free 1 GB |
+| Large files | **Cloudflare R2** | Free 10 GB + free egress (matters when teammates re-download images). Beyond that ~$0.015/GB-mo |
+| Worker | small always-on VM / free-tier container | a sleeping laptop misses scheduled jobs |
+| GUI | hosted URL, or run locally against the shared DB | |
+
+**Sizing:** ~300 KB per photo × ~4 per listing → R2's free 10 GB ≈ 8,000 listings. The 250-card ceiling (§17) is ~60 GB, so hosted storage will cost ~$1–2/mo, not zero.
+
+**Developer note:** *never* put the live SQLite file in Dropbox/Drive — concurrent writes corrupt it. Share dated Parquet snapshots instead.
+
+### Switch checklist
+
+- [ ] Create the Postgres database; run Alembic against it
+- [ ] Test-migrate a copy of the local data; fix type errors
+- [ ] Run the JSONL → Postgres copy
+- [ ] Create the R2 bucket; upload `data/store/`
+- [ ] Change `DATABASE_URL` and `STORAGE_URL`
+- [ ] Spot-check images load from R2 keys in the data browser
+- [ ] Turn on logins and roles; give the worker its own service account
+- [ ] Weekly database dump into R2

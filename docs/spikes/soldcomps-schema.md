@@ -60,7 +60,7 @@ The trailing token is the grade; the middle token is the grader when eBay recogn
 - Title regex becomes the **fallback and cross-check** — title/condition disagreement is a
   useful data-quality flag.
 - `conditionDescription` is where raw sellers state "Near Mint or better" → the weak label
-  described in `training-data.md`.
+  described in `masterplan.md` §11.
 - Never infer "graded" from the presence of the word `PSA` in a title alone; seller text
   often says "PSA ready" or "PSA 10 candidate" on raw cards.
 

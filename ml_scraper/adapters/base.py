@@ -117,7 +117,7 @@ class Adapter:
         raise RuntimeError(f"{self.name}: GET {url} failed after {retries} attempts: {last}")
 
     def _bronze(self, endpoint: str, raw: bytes) -> None:
-        """Keep the raw response untouched, per training-data.md."""
+        """Keep the raw response untouched, per masterplan.md §8 (bronze is immutable)."""
         day = now()[:10]
         folder = config.BRONZE / self.name / day
         folder.mkdir(parents=True, exist_ok=True)

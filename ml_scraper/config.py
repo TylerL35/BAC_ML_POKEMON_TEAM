@@ -1,7 +1,7 @@
 """Central config: paths and secrets.
 
 Everything reads from here so a future DATABASE_URL / STORAGE_URL switch
-(see scraper-gui-and-storage.md, Phase 2) has exactly one place to land.
+(see masterplan.md §22, hosted migration) has exactly one place to land.
 """
 
 from __future__ import annotations

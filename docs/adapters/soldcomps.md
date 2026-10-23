@@ -76,7 +76,7 @@ Buckets: `psa_10`, `psa_9`, `psa_other`, `<grader>_other`, `raw`, `unknown`.
 | `no_number` | no collector number in the title — unverifiable, not necessarily wrong |
 | `unknown` | no target card to compare against |
 
-Flag, never drop (`training-data.md`). Filter on `match_confidence == "high"` for price stats.
+Flag, never drop (masterplan.md §11). Filter on `match_confidence == "high"` for price stats.
 Observed: 1,314/1,430 listings `high`, 33 `mismatch`, 83 `no_number`.
 
 ## Query construction
