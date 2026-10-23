@@ -2,10 +2,22 @@
 
 **Status:** Iteration 1 (data acquisition foundation) — approved scope, pre-build
 **Last updated:** 2026-10-23
-**Single source of truth.** Four earlier planning documents have been consolidated into this
-file and removed: their live content is in §1, §6, §8, §9, §21 and §22, and their conflicts are
-recorded in §19. Recoverable from git history (`ed29748`, "baseline: pipeline + docs before
-consolidation") if anyone needs the originals.
+**This is the only document you need.** Four earlier planning documents, plus the adapter
+notes, the schema spike and the GUI guide, have all been merged here and deleted. Nothing else
+in the repo is prose.
+
+**Reading order for a newcomer**
+
+| If you want to… | Read |
+|---|---|
+| understand the project and the demo | §0–§2, then §5–§6 |
+| run it | §23 (quick start) |
+| know why something is the way it is | §3 (decisions) and §19 (what we changed our minds about) |
+| extend or debug a source | §4, §7, §25–§26 |
+| understand the data | §8–§9 |
+| know what happens after the demo | §17, §21, §22 |
+
+The originals are recoverable from git history (`ed29748`) if ever needed.
 
 ---
 
@@ -125,7 +137,7 @@ Every decision made during planning, with the reasoning, so it can be revisited 
 | Source | Provides | Auth | Limit | Status |
 |---|---|---|---|---|
 | **tcgdex** | Card catalog, rarity, set roster, official scans, per-printing TCGplayer prices (stored, unused) | None | Unpublished; poll politely | ✅ Verified working |
-| **sold-comps.com** | Active listings, sold comps, sale dates, item specifics, galleries, `s-l1600` images | `Authorization: Bearer sc_…` | **Free 100/mo** · $9 2,000/mo · 60 rpm | ✅ **Verified — 99/100 left** (see `docs/spikes/soldcomps-schema.md`) |
+| **sold-comps.com** | Active listings, sold comps, sale dates, item specifics, galleries, `s-l1600` images | `Authorization: Bearer sc_…` | **Free 100/mo** · $9 2,000/mo · 60 rpm | ✅ **Verified — schema detail in §26** |
 | **PSA Public API** | Cert → grade, slab images | Approval form | ~100/day reported | ⏸️ Deferred, not needed |
 
 **Dropped:** eBay Browse API (D20), tcgplayer (D5), eBay sold-page scraping (D9).
@@ -460,12 +472,17 @@ Snapshots are collected **from the discovery sweeps themselves** — search resu
 
 You asked for changes to be easy to make. That means the docs are part of the deliverable, not an afterthought.
 
-- **This file** is the single entry point. It wins all conflicts.
-- `docs/adapters/<source>.md` — one per source: auth, limits, field map, known quirks, rate-limit behaviour, example raw response.
-- `docs/decisions.md` — append-only log; every future decision gets a row here and in §3.
-- `docs/schema.md` — generated from the `store.py` entity definitions so it cannot drift.
+- **This file is the documentation.** There is no `docs/` tree; do not create one.
+- **Decisions** go in §3 as a new row, with a "revisit when" trigger. Superseded decisions stay
+  in the table, struck through — that trail is the most valuable part for a new reader.
+- **Per-source reference** lives in §25–§26. Changing an adapter means updating its section.
+- **Schema** lives in §9 and is enforced by `ml_scraper/store.py`; if they disagree, the code is
+  wrong or §9 is stale — fix whichever is false, in the same commit.
+- **Lessons** go in §28 whenever a bug is found by running something. That table has already
+  saved two regressions.
 - `config/presets/*.yaml` — jobs are data; a job can be reproduced from a preset alone.
-- Every adapter is one file with a declared contract (§7). The measure of a good change is that it touches one adapter file and no GUI code.
+- Every adapter is one file with a declared contract (§7). The measure of a good change is that
+  it touches one adapter file and no GUI code.
 
 ---
 
@@ -525,7 +542,7 @@ Sizing ceiling for planning: 250 cards, ~50 k listings, ~200 k images, **~60 GB*
 Not blocking; each has a working default.
 
 1. **`DISCOVERY_CRON`** — **2×/week** for the demo, set by the free-tier budget (§6). Upgrades to 2×/day on the paid tier.
-2. ~~**Sold-comps data granularity**~~ — **answered:** one row per sale with date, price, shipping, title, seller, and image URLs. Grade is encoded in `condition` (`Graded - PSA 10`), with title as cross-check (`docs/spikes/soldcomps-schema.md`).
+2. ~~**Sold-comps data granularity**~~ — **answered:** one row per sale with date, price, shipping, title, seller, and image URLs. Grade is encoded in `condition` (`Graded - PSA 10`), with title as cross-check (§26).
 3. ~~**Free vs paid comps tier**~~ — **decided:** free (100/mo) for the 6-card demo; upgrade if the demo passes (D21).
 4. **Back images** — require, or accept front-only? Prefer listings with both; record front-only as a flag either way.
 5. **Rubric labeling capacity** — ~500 labels × ~1 min ≈ 8–10 h/person. Irrelevant until iteration 2.
@@ -650,3 +667,335 @@ Use **SQLAlchemy** for the database and **fsspec** for files; both switch backen
 - [ ] Spot-check images load from R2 keys in the data browser
 - [ ] Turn on logins and roles; give the worker its own service account
 - [ ] Weekly database dump into R2
+
+---
+
+# Part III — Reference
+
+Everything below is operational detail. Parts I–II (§0–§20) are the plan; these sections are
+what you read while actually running or changing something.
+
+## 23. Quick start
+
+### Prerequisites
+
+- **Python 3.11+** for the pipeline — the core is stdlib-only, no dependencies to install.
+- **`uv`** only if you want the GUI (it needs Python 3.12; see §27).
+- **`.env`** with `SOLDCOMPS_API_KEY`. It is gitignored and is *not* in the repo:
+  `cp .env.example .env` then fill it in.
+
+### Make targets
+
+| Command | Does |
+|---|---|
+| `make status` | entity counts + which cards are in scope |
+| `make usage` | quota per source, live from the provider |
+| `make test` | 34 unit tests, no network |
+| `make tables` | regenerate `data/tables/*.csv` from the JSONL |
+| `make catalog` | build the sv01 catalog (free; ~259 calls first run, 1 on rerun) |
+| `make worker` | background worker, polls the job queue |
+| `make setup-gui` | one-time: create the 3.12 venv + GUI extras |
+| `make gui` | Streamlit GUI on :8501 |
+| `make test-gui` | headless smoke test of all 5 screens |
+
+### Running a job
+
+```bash
+python3 -m ml_scraper.cli adapters                       # sources + their config fields
+python3 -m ml_scraper.cli catalog --set sv01 --dry-run    # cost only, fetches nothing
+python3 -m ml_scraper.cli job soldcomps --config '{"mode":"active","card_ids":[]}'
+python3 -m ml_scraper.cli job soldcomps --config '{"mode":"comps","sold_after":"2026-08-01"}'
+python3 -m ml_scraper.cli jobs                            # history
+python3 -m ml_scraper.cli reset listings --yes            # append-only store: explicit wipe only
+```
+
+**Always dry-run first.** It prints the estimate, preflight result and remaining budget
+without spending quota.
+
+## 24. Repo layout and ground rules
+
+```
+ml_scraper/
+  store.py       append-only JSONL + dedupe keys; CSV is derived   ← swap backends here
+  ops.py         budget ledger, provider quota windows, job queue
+  worker.py      claims jobs, runs adapters, logs runs
+  cli.py         every job is runnable without the GUI
+  adapters/      one file per source; the GUI builds forms from these
+app.py           Streamlit GUI (5 screens)
+tests/           34 unit tests + 4 GUI smoke tests
+data/            gitignored: silver JSONL, derived CSV, raw API JSON, ops logs
+```
+
+| Rule | Why |
+|---|---|
+| `data/silver/*.jsonl` is the source of truth | append-only, never hand-edited |
+| `data/tables/*.csv` is derived | delete freely; `make tables` rebuilds |
+| Nothing deletes data | bad rows are **flagged** with a reason, never dropped (§11) |
+| Secrets only in `.env` | gitignored; `.env.example` documents the keys |
+| One adapter = one file | adding a source touches no GUI or pipeline code (§7) |
+
+## 25. Adapter reference — tcgdex
+
+Free, no auth, no quota. Source of the `cards` entity only.
+Base `https://api.tcgdex.net/v2/en` · capability `catalog` · self-throttled to 6 concurrent
+detail fetches.
+
+### Two upstream traps (verified 2026-10-23)
+
+1. **The set roster has no rarity.** `GET /sets/{id}` returns `id`, `localId`, `name`,
+   `image` — nothing else useful. Rarity needs `GET /cards/{id}` per card.
+2. **The rarity filter lies.** `GET /cards?rarity=…` under-reports *and* mismatches casing:
+   it expects `Ultra rare` but records say `Ultra Rare`. Filtering sv01 returned **82**
+   rare-or-better cards; per-card detail gives the true **93**.
+
+**Never build the catalog from the rarity filter.** Roster + per-card detail, always.
+
+Also: the list endpoint caps `itemsPerPage` at 250, so a 258-card set truncates silently if
+you page it manually. The set roster returns all 258 in one response.
+
+### Rarity normalization
+
+Upstream casing is inconsistent, so `rarity_norm` is computed locally:
+
+| tcgdex | `rarity_norm` |
+|---|---|
+| Common | `common` |
+| Uncommon | `uncommon` |
+| Rare | `rare` |
+| Double rare | `double_rare` |
+| Ultra Rare | `ultra_rare` |
+| Illustration rare | `illustration_rare` |
+| Special illustration rare | `special_illustration_rare` |
+| Hyper rare | `hyper_rare` |
+
+`rarity_rank` is the index in `RARITY_ORDER`, so scope filters are numeric comparisons.
+
+### Scopes (sv01)
+
+| scope | meaning | count |
+|---|---|---|
+| `all` | every card in the set | 258 |
+| `rare_plus` | rare and above | 93 |
+| `sir` | SIR + hyper rare | 16 |
+| `hyper` | hyper rare only (demo) | 6 |
+
+Scope sets `in_scope`; **every card in the set is still stored**. Changing scope is a
+re-query, never a re-scrape.
+
+### Images
+
+`image` is a base URL with no extension — append `/high.webp` (~95 KB), `/high.png`
+(~295 KB) or `/low.webp`. `image_url_hi` / `image_url_lo` are precomputed.
+
+### Config
+
+| field | type | default | notes |
+|---|---|---|---|
+| `set_ids` | list | `["sv01"]` | repeat `--set` on the CLI |
+| `scope` | str | `rare_plus` | `all` \| `rare_plus` \| `sir` \| `hyper` |
+| `workers` | int | 6 | concurrent detail fetches |
+| `refresh` | bool | false | re-fetch cards already stored; default rerun costs **1** call, not 259 |
+
+## 26. Adapter reference — sold-comps.com
+
+The single source of every eBay-derived field. Free plan **100 requests/month**, 60 rpm.
+Base `https://api.sold-comps.com` · auth `Authorization: Bearer sc_…` · capabilities
+`search`, `sold_prices`, `item_details`, `images`.
+
+### Three modes, one quota
+
+| mode | endpoint | costs | yields |
+|---|---|---|---|
+| `comps` | `GET /v1/scrape?sold=true` | 1 request per **card** | `sales` (one row per transaction) |
+| `active` | `GET /v1/scrape?sold=false` | 1 request per **card** | `listings` + `images` + `snapshots` |
+| `item` | `GET /v1/item/{itemId}` | 1 request per **item** | `listings` + `item_specifics` + `images` |
+
+**One scrape call returns ~240 items** (`count` is ignored). Cost is per card query, not per
+item — 6 cards × weekly = 24 requests/month.
+
+### Account state at first probe (2026-10-23)
+
+```json
+{"plan":"free","usage":{"limit":100,"used":1,"remaining":99,
+ "period_start":"2026-10-23T19:13:21Z","reset_at":"2026-11-23T19:13:21Z"},
+ "rate_limit":{"rpm":60},"credits":{"balance":0}}
+```
+
+`/usage` and `/requests` are **free** — they do not decrement the counter. `preflight()`
+calls `/usage` to anchor the local ledger to the provider's real billing cycle (the 23rd,
+not the calendar month).
+
+### Live-run findings (2026-10-23)
+
+| Observation | Detail |
+|---|---|
+| Active listings populate `currentPrice` | **not** `soldPrice` — using `soldPrice` yields null prices for every active listing |
+| Sold listings populate `soldPrice` | `endedAt` is `YYYY-MM-DD`; `bestOfferAccepted` true on 180/1192 sales |
+| Coverage is partial | 240 returned of 337–544 matching, `hasNextPage: true`; recorded per row as `search_returned` / `search_total_results` |
+| Keyword search is loose | 2.4% of listings had a title collector number for a *different* card |
+| Grade distribution skews raw | 1,120 raw vs 25 `psa_10` across 1,192 sales |
+
+### Grade extraction
+
+There is no `grade` field. eBay encodes it in `condition`:
+
+```
+"Graded - PSA 10"    -> grader PSA, grade 10
+"Graded - Other 10"  -> grader OTHER, grade 10 (title supplies CGC/BGS/SGC when named)
+"New (Other)"        -> raw
+```
+
+Rules in `parse_grade()`, covered by `tests/test_grades.py`:
+
+- `condition` is **primary**; title is fallback and cross-check.
+- When `condition` says `Other` but the title names a grader, the title's grader wins and
+  `grade_source` becomes `condition+title`.
+- Titles containing *candidate / ready / bound / worthy / looks* are **rejected** — a raw
+  card described as "PSA 10 candidate" is not graded.
+- Condition/title disagreement sets `grade_disagrees` rather than raising.
+
+Buckets: `psa_10`, `psa_9`, `psa_other`, `<grader>_other`, `raw`, `unknown`.
+
+### Fields per sale — `/v1/scrape`
+
+| Field | Use |
+|---|---|
+| `itemId` | primary key; joins to `/v1/item/{itemId}` for galleries + specifics |
+| `title` | grade cross-check, card identity |
+| `soldPrice`, `shippingPrice`, `totalPrice`, `soldCurrency` | the comp value — shipping is separate |
+| `endedAt` | sale date, enables time-window comps |
+| `condition`, `conditionId` | condition; grade is parsed **out of** it |
+| `buyingFormat`, `bestOfferAccepted`, `bidCount` | auction vs BIN; offer confound |
+| `sellerUsername`, `sellerFeedbackScore`, `sellerPositivePercent`, `sellerType` | seller quality |
+| `itemLocation` | shipping/duty relevance |
+| `thumbnailUrl`, `fullResThumbnailUrl` | `s-l500` / `s-l1600`; sold listings supply photos too |
+| `epid` | eBay product id — cross-listing identity hint |
+
+**Not in `/v1/scrape`:** full gallery, item specifics, cert number → `/v1/item/{itemId}`.
+
+### `/v1/item/{itemId}` (1 request per item)
+
+`itemSpecifics` · `images` (array of `s-l1600` URLs) · `seller` · `shipping` · `location` ·
+`listingStatus` (`sold` / `ended_unsold` / `active`) · `bestOfferAccepted` · `bidCount` ·
+`condition` · `conditionDescription` · `quantitySold` · `categoryPath` · `description` ·
+`returnPolicy`
+
+**Cost:** a single card's ~57 listings would eat 57% of the free tier. Galleries are
+effectively a paid-tier feature; on free tier use the `s-l1600` thumbnail from the scrape
+call (one per listing, zero extra cost).
+
+### Shape mismatch between the endpoints — normalize in the adapter
+
+| Concept | `/v1/scrape` | `/v1/item` |
+|---|---|---|
+| Shipping | `shippingPrice: "6.42"` | `shipping: "US $9.99"` (unparsed) |
+| Date | `endedAt: "2026-10-23"` | `endedDate: "Sep 03, 2026 15:43:00 PDT"` |
+| Seller rep | `sellerFeedbackScore: 4` | `itemsSold: "4.7K items sold"`, `joinedDate: "Joined Jun 2026"` |
+| Title | `title` | `title` (can be `null`) |
+
+Both land in one `sales`/`listings` shape, or comps end up with two dialects.
+
+### Contamination to watch
+
+`itemSpecifics` carries `Game`, `Language`, `Finish`, `Card Type`. An **S-Chinese** card
+(`"Language": "Chinese"`) surfaced under a plain keyword search. For an English sv01 dataset
+this is contamination — filter on `Language = English` before images are downloaded.
+
+> Known gap: the `language` config field exists but is **not enforced yet**. Title keywords
+> catch some cases (`japanese|chinese|german|french|…`) and one French listing currently
+> passes as `match_confidence = high`.
+
+### Identity flagging
+
+`match_confidence` on every `sales` and `listings` row:
+
+| value | meaning |
+|---|---|
+| `high` | title collector number equals the target card's `local_id` |
+| `mismatch` | title names a **different** card (e.g. SIR `244/198` under a `253` search) |
+| `no_number` | no collector number in the title — unverifiable, not necessarily wrong |
+| `unknown` | no target card to compare against |
+
+Flag, never drop (§11). Filter `match_confidence == "high"` for price stats.
+Last measured: 1,439 high · 40 mismatch · 96 no_number.
+
+> Known gap: the denominator (`title_number_total`) is **stored but not validated**. Three
+> rows marked `high` belong to a 361-card set (`256/361`). Comparing it to the set's official
+> count would remove that class of error for free.
+
+### Query construction
+
+`build_keyword()` = card name + collector number with leading zeros stripped
+(`Miraidon ex 253`), scoped to category `183454` (*CCG Individual Cards*). Tighter than raw
+title matching, loose enough to match how sellers write listings.
+
+### Budget behaviour
+
+`Budget` refuses calls once `used >= SOLDCOMPS_MONTHLY_LIMIT` (default 100) inside the
+provider's billing window, and `preflight()` blocks the job before it starts. Every call is
+written to `data/ops/api_calls.jsonl`, so `make usage` reconciles with the provider's counter.
+
+### Config
+
+| field | type | default |
+|---|---|---|
+| `mode` | str | `comps` |
+| `card_ids` | list | `[]` → every `in_scope` card |
+| `item_ids` | list | `[]` (mode `item`) |
+| `sold_after` | str | `None` → full history |
+| `max_items` | int | 100 |
+| `language` | str | `English` (not yet enforced) |
+
+### Probes still unspent
+
+- [ ] A Hyper Rare energy — do low-liquidity cards return enough sales to be a usable comp?
+- [ ] `count=60` explicit — confirm the ceiling
+- [ ] `soldAfter` = 7 days ago — confirm incremental refresh
+- [ ] One call **without** `soldAfter` — measure the default lookback window
+- [ ] `POST /v1/scrape/max` — async server-side pagination past the 240-item cap
+
+## 27. GUI
+
+Streamlit, one file: `app.py`. Needs its own interpreter because Streamlit has no Python
+3.15 wheels yet.
+
+```bash
+make setup-gui   # one-time: uv venv --python 3.12 .venv + extras
+make gui         # http://localhost:8501
+make test-gui    # headless smoke test of every screen
+```
+
+| Screen | Purpose |
+|---|---|
+| **Sources** | adapter table with status light, capabilities, auth, quota used/limit + reset date. "Test connection" runs preflight only (no data fetched) |
+| **Target cards** | filter catalog by set/rarity, see the resulting card count, save it as a YAML preset in `config/presets/` |
+| **Job builder** | form generated from the adapter's `config_schema`; shows estimated calls, remaining budget and preflight **before** running; blocks over-quota jobs; dry run on by default |
+| **Run monitor** | job states, per-run added/skipped/calls, call counts by adapter and endpoint |
+| **Data browser** | any entity, filtered by card / grade bucket / match confidence; CSV download; raw JSON per row |
+
+Rules encoded in the app:
+
+- **Dry run defaults to on** — a new job cannot spend quota by accident.
+- **No delete controls anywhere.** `test_no_delete_controls` fails the build if a button
+  labelled delete/remove ever appears.
+- **Over-budget jobs are blocked, not warned.**
+- **The GUI is optional** — every job runs from the CLI too.
+
+The sidebar's "Worker: process queued jobs" drains the queue in-process. For long runs use
+`make worker`, so a closed tab cannot kill it.
+
+## 28. Lessons — bugs already found here
+
+Recorded so they are not reintroduced. Each was caught by running the thing, not by reading it.
+
+| Bug | Symptom | Fix |
+|---|---|---|
+| `--set` appended to its own default | the whole set fetched twice (516 calls instead of 258) | `default=None`, then `args.set or ["sv01"]`. The store's dedupe caught it: 258 added, 258 skipped |
+| `fetched_at` written as `null` | every row missing its timestamp | `dict.setdefault` does not overwrite an existing `None` — check falsiness instead |
+| Bronze files named from the ledger template | 258 files all called `cards_{id}-*.json` | name from the real URL path, not the endpoint label |
+| Quota window assumed calendar month | ledger reset Nov 1 while the provider resets Nov 23 | `Limit.anchor` from `/usage` `period_start` |
+| Active listings read `soldPrice` | 1,430 listings with null prices | active mode uses `currentPrice` |
+| `images` keyed on URL | one photo duplicated per sweep (eBay rotates `.jpg`/`.webp`) | key on `(item_id, position)` + `backfill-images` to repair for free |
+| Title regex matched `1/2 off` | false "collector number" | require denominator ≥ 30 (set sizes are 60–300) |
+| Dry run estimated 1 call for 6 cards | budget gate useless | `make_job` must receive the store so it can read the in-scope list |
+| `listings` dedupe swallowed price moves | price history impossible | separate `snapshots` entity keyed `(item_id, seen_at, sweep_id)` (§9) |

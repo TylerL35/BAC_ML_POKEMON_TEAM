@@ -6,7 +6,7 @@ Three modes, one quota (100 requests/month on the free plan):
   comps    GET /v1/scrape?sold=true   -> individual sales, all grades in one call
   item     GET /v1/item/{itemId}      -> galleries + item specifics (1 call per item)
 
-Facts from the schema spike (docs/spikes/soldcomps-schema.md):
+Facts from the schema spike (masterplan.md §26):
   * one scrape call returns ~60 sales regardless of `count`
   * grade is encoded in `condition` ("Graded - Other 10"), title is the cross-check
   * `bestOfferAccepted` means the price is not the asking price
