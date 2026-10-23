@@ -658,12 +658,17 @@ def cmd_psa(conn, limit: int = PSA_DAILY_LIMIT, manual: list[str] | None = None)
         r = http("GET", f"https://api.psacard.com/publicapi/cert/GetByCertNumber/{cert}",
                  headers={"Authorization": f"bearer {token}"}, retries=1)
         count_api_call(conn, "psa")
-        if r.status_code in (401, 403) or (r.status_code == 500 and sum(done.values()) == 0):
+        if r.status_code == 403:
+            # Token was read fine, but PSA hasn't enabled API access for this account.
+            conn.commit()
+            return (f"PSA refused access (403): {r.text[:200]} — the token works, but PSA hasn't "
+                    "approved this account for the API. Certs stay queued until it is.")
+        if r.status_code == 401 or (r.status_code == 500 and sum(done.values()) == 0):
             # PSA's docs: a 500 "usually indicates invalid credentials"
             conn.commit()
-            sys.exit(f"PSA returned {r.status_code} on the first lookup — the token is probably "
-                     "wrong or expired. Re-copy it into .env (or click Generate Token again).\n"
-                     f"Response: {r.text[:200]}")
+            return (f"PSA returned {r.status_code} on the first lookup — the token is probably "
+                    "wrong or expired. Re-copy it into .env (or click Generate Token again). "
+                    f"Response: {r.text[:200]}")
         if r.status_code == 429:
             log("PSA daily limit reached.")
             break
@@ -713,24 +718,47 @@ def cmd_prices(conn) -> str:
     if os.environ.get("POKEMONTCG_API_KEY"):
         headers["X-Api-Key"] = os.environ["POKEMONTCG_API_KEY"]
     rarity_q = " OR ".join(f'rarity:"{r}"' for r in RARITIES)
-    d, saved = today(), 0
+    d, saved, failed = today(), 0, []
+
+    def save(c: dict) -> int:
+        n = 0
+        tp = c.get("tcgplayer") or {}
+        for variant, p in (tp.get("prices") or {}).items():
+            conn.execute("INSERT OR REPLACE INTO raw_prices VALUES (?,?,?,?,?,?,?,?)",
+                         (c["id"], d, variant, p.get("low"), p.get("mid"), p.get("high"),
+                          p.get("market"), tp.get("updatedAt")))
+            n += 1
+        return n
+
     for set_id in SETS:
+        # Fast path: one request for the whole set.
         try:
             r = http("GET", f"{POKEMONTCG_API}/cards", headers=headers, timeout=60,
                      params={"q": f"set.id:{set_id} ({rarity_q})", "pageSize": 250})
             r.raise_for_status()
-        except Exception as e:
-            log(f"  prices for {set_id} failed: {e}")
+            for c in r.json().get("data", []):
+                saved += save(c)
+            conn.commit()
             continue
-        for c in r.json().get("data", []):
-            tp = c.get("tcgplayer") or {}
-            for variant, p in (tp.get("prices") or {}).items():
-                conn.execute("INSERT OR REPLACE INTO raw_prices VALUES (?,?,?,?,?,?,?,?)",
-                             (c["id"], d, variant, p.get("low"), p.get("mid"), p.get("high"),
-                              p.get("market"), tp.get("updatedAt")))
-                saved += 1
+        except Exception as e:
+            log(f"  set request for {set_id} failed ({e.__class__.__name__}), "
+                f"trying card by card...")
+        # Slow path: pokemontcg.io's search endpoint is flaky; single-card requests
+        # are lighter and usually still work.
+        for row in conn.execute("SELECT card_id FROM cards WHERE set_id=?", (set_id,)).fetchall():
+            try:
+                r = http("GET", f"{POKEMONTCG_API}/cards/{row['card_id']}",
+                         headers=headers, timeout=30)
+                r.raise_for_status()
+                saved += save(r.json().get("data") or {})
+            except Exception:
+                failed.append(row["card_id"])
+            time.sleep(0.3)
         conn.commit()
-    return f"{saved} price rows saved for {d}"
+    msg = f"{saved} price rows saved for {d}"
+    if failed:
+        msg += f", {len(failed)} cards failed ({', '.join(failed[:5])}{'...' if len(failed) > 5 else ''})"
+    return msg
 
 
 # =============================================================================
