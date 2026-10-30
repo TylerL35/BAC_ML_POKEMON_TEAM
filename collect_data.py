@@ -53,6 +53,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
@@ -77,6 +78,7 @@ EBAY_MARKETPLACE = "EBAY_US"
 EBAY_CATEGORY_ID = "183454"        # CCG Individual Cards
 EBAY_PAGE_SIZE = 200               # max allowed by Browse API
 EBAY_MAX_PAGES_PER_CARD = 3        # up to 600 listings per card per day
+EBAY_DAILY_LIMIT = 4800            # eBay's default Browse API limit is 5,000 calls/day
 
 DOWNLOAD_PHOTOS = True
 MAX_PHOTOS_PER_LISTING = 6
@@ -136,7 +138,12 @@ def http(method: str, url: str, *, retries: int = 4, **kw) -> requests.Response:
             time.sleep(2 ** attempt)
             continue
         if r.status_code in (429, 500, 502, 503, 504) and attempt < retries - 1:
-            wait = int(r.headers.get("Retry-After", 2 ** (attempt + 1)))
+            try:
+                wait = int(r.headers.get("Retry-After", 2 ** (attempt + 1)))
+            except ValueError:
+                wait = 2 ** (attempt + 1)
+            # Rate limits (429) deserve the full wait; a broken server (5xx) doesn't.
+            wait = min(wait, 60 if r.status_code == 429 else 10)
             log(f"  HTTP {r.status_code}, waiting {wait}s...")
             time.sleep(wait)
             continue
@@ -321,7 +328,10 @@ class Ebay:
                      data={"grant_type": "client_credentials",
                            "scope": "https://api.ebay.com/oauth/api_scope"})
             if r.status_code != 200:
-                sys.exit(f"eBay auth failed ({r.status_code}): {r.text[:300]}")
+                sys.exit(f"eBay auth failed ({r.status_code}): {r.text[:300]}\n"
+                         "Check: (1) you used the PRODUCTION App ID + Cert ID, not Sandbox or "
+                         "Dev ID; (2) the production keyset is enabled — eBay disables it until "
+                         "you set up or opt out of Marketplace Account Deletion notifications.")
             j = r.json()
             self.token = j["access_token"]
             self.token_expiry = time.time() + int(j.get("expires_in", 7200))
@@ -339,20 +349,34 @@ class Ebay:
             return {}
         return r.json()
 
-    def get_items(self, item_ids: list[str]) -> dict[str, dict]:
-        """Batch lookup, 20 ids per call. Returns {item_id: item} for ids eBay still knows."""
-        out = {}
-        for i in range(0, len(item_ids), 20):
-            chunk = item_ids[i:i + 20]
-            r = http("GET", f"{self.base}/buy/browse/v1/item/",
-                     headers=self._auth(), params={"item_ids": ",".join(chunk)})
+    def calls_left(self) -> int:
+        return EBAY_DAILY_LIMIT - api_calls_today(self.conn, "ebay_browse")
+
+    def get_items(self, item_ids: list[str]) -> tuple[dict[str, dict], set[str]]:
+        """Look items up one at a time (getItem). The batch getItems call is restricted
+        to approved eBay partners, so normal keys can't use it.
+        Returns (found, gone): found = {item_id: item}; gone = ids eBay says no longer exist.
+        Ids in neither were not checked (budget ran out or an error) -> try again tomorrow."""
+        found, gone = {}, set()
+        for n, iid in enumerate(item_ids):
+            if self.calls_left() <= 0:
+                log(f"  eBay daily budget used up; {len(item_ids) - n} lookups left for tomorrow")
+                break
+            r = http("GET", f"{self.base}/buy/browse/v1/item/{quote(iid, safe='')}",
+                     headers=self._auth(), retries=2)
             count_api_call(self.conn, "ebay_browse")
             if r.status_code == 200:
-                for it in r.json().get("items", []):
-                    out[it["itemId"]] = it
-            elif r.status_code not in (400, 404):
-                log(f"  getItems failed ({r.status_code}): {r.text[:200]}")
-        return out
+                found[iid] = r.json()
+            elif r.status_code in (404, 410):
+                gone.add(iid)
+            elif r.status_code == 400 and "11001" in r.text:   # eBay "item not found / ended"
+                gone.add(iid)
+            else:
+                log(f"  getItem {iid} failed ({r.status_code}): {r.text[:150]}")
+            if n % 50 == 49:
+                self.conn.commit()
+        self.conn.commit()
+        return found, gone
 
 
 # ---- title parsing ----------------------------------------------------------
@@ -501,16 +525,27 @@ def record_outcome(conn, item_id: str, item: dict | None) -> str:
     """Decide what happened to a listing that dropped out of search results."""
     now = now_utc()
     if item is None:
-        # eBay no longer returns it at all -> ended; we can't tell if it sold.
-        last = conn.execute("""SELECT price, currency, bid_count FROM snapshots
+        # eBay no longer returns it. Use what we saw last time.
+        last = conn.execute("""SELECT price, currency, current_bid, bid_count FROM snapshots
                                WHERE item_id=? ORDER BY snap_date DESC LIMIT 1""",
                             (item_id,)).fetchone()
-        conn.execute("""UPDATE listings SET status='unavailable', outcome='unknown',
+        lst = conn.execute("SELECT buying_options, end_date FROM listings WHERE item_id=?",
+                           (item_id,)).fetchone()
+        is_auction = "AUCTION" in (lst["buying_options"] or "")
+        bids = last["bid_count"] if last else None
+        if is_auction and (bids or 0) > 0 and lst["end_date"] and lst["end_date"] <= now:
+            # Auction ran out with bids -> almost certainly sold. Price is the last bid we
+            # saw, so it's a LOWER BOUND on the real final price.
+            outcome = "sold_est"
+            price = last["current_bid"] or last["price"]
+        else:
+            outcome = "unknown"     # fixed-price listing vanished: sold OR seller ended it
+            price = last["price"] if last else None
+        conn.execute("""UPDATE listings SET status='unavailable', outcome=?,
                         final_price=?, final_currency=?, final_bid_count=?, outcome_checked=?
                         WHERE item_id=?""",
-                     (last["price"] if last else None, last["currency"] if last else None,
-                      last["bid_count"] if last else None, now, item_id))
-        return "unknown"
+                     (outcome, price, last["currency"] if last else None, bids, now, item_id))
+        return outcome
 
     avail = (item.get("estimatedAvailabilities") or [{}])[0]
     status_flag = avail.get("estimatedAvailabilityStatus")     # IN_STOCK / LIMITED_STOCK / OUT_OF_STOCK
@@ -575,30 +610,35 @@ def cmd_snapshot(conn, card_filter: str | None = None, photos: bool = DOWNLOAD_P
         conn.commit()
         log(f"[{n}/{len(cards)}] {q}: {found} listings")
 
-    # Item specifics (cert numbers) for new graded listings
-    graded_new = [r["item_id"] for r in conn.execute(
-        f"""SELECT item_id FROM listings WHERE details_fetched=0 AND is_graded=1
-            AND item_id IN ({','.join('?' * len(new_ids))})""", new_ids)] if new_ids else []
-    if graded_new:
-        log(f"Fetching item specifics for {len(graded_new)} new graded listings...")
-        details = ebay.get_items(graded_new)
-        for iid, item in details.items():
-            apply_item_details(conn, iid, item)
+    card_clause = "AND card_id = ?" if card_filter else ""
+    card_args = (card_filter,) if card_filter else ()
+
+    # 1) Listings we had before that didn't show up today -> what happened? (time-sensitive,
+    #    so this gets the API budget first)
+    dropped = [r["item_id"] for r in conn.execute(
+        f"""SELECT item_id FROM listings WHERE status='active' AND last_seen < ? {card_clause}
+            ORDER BY last_seen""", (run_start, *card_args))]
+    outcomes: dict[str, int] = {}
+    if dropped:
+        log(f"Checking {len(dropped)} listings that dropped out of search...")
+        found_items, gone_ids = ebay.get_items(dropped)
+        for iid in dropped:
+            if iid in found_items or iid in gone_ids:
+                o = record_outcome(conn, iid, found_items.get(iid))
+                outcomes[o] = outcomes.get(o, 0) + 1
         conn.commit()
 
-    # Listings we had before that didn't show up today -> check what happened
-    gone = [r["item_id"] for r in conn.execute(
-        "SELECT item_id FROM listings WHERE status='active' AND last_seen < ?", (run_start,))]
-    if card_filter:
-        gone = [g for g in gone if conn.execute(
-            "SELECT card_id FROM listings WHERE item_id=?", (g,)).fetchone()["card_id"] == card_filter]
-    outcomes: dict[str, int] = {}
-    if gone:
-        log(f"Checking {len(gone)} listings that dropped out of search...")
-        found_items = ebay.get_items(gone)
-        for iid in gone:
-            o = record_outcome(conn, iid, found_items.get(iid))
-            outcomes[o] = outcomes.get(o, 0) + 1
+    # 2) Item specifics (cert number, grader, grade) for graded listings, newest first.
+    #    Whatever doesn't fit in today's budget is picked up on later days.
+    todo = [r["item_id"] for r in conn.execute(
+        f"""SELECT item_id FROM listings WHERE details_fetched=0 AND is_graded=1
+            AND status='active' {card_clause} ORDER BY first_seen DESC LIMIT ?""",
+        (*card_args, max(0, ebay.calls_left())))]
+    if todo:
+        log(f"Fetching item specifics for {len(todo)} graded listings...")
+        details, _ = ebay.get_items(todo)
+        for iid, item in details.items():
+            apply_item_details(conn, iid, item)
         conn.commit()
 
     # Queue PSA certs
@@ -745,14 +785,23 @@ def cmd_prices(conn) -> str:
                 f"trying card by card...")
         # Slow path: pokemontcg.io's search endpoint is flaky; single-card requests
         # are lighter and usually still work.
-        for row in conn.execute("SELECT card_id FROM cards WHERE set_id=?", (set_id,)).fetchall():
+        rows = conn.execute("SELECT card_id FROM cards WHERE set_id=?", (set_id,)).fetchall()
+        fails_in_a_row = 0
+        for i, row in enumerate(rows):
+            if fails_in_a_row >= 3:
+                # Server is down, not just one bad card. Skip the rest; try again tomorrow.
+                log(f"  price server looks down, skipping the rest of {set_id}")
+                failed += [x["card_id"] for x in rows[i:]]
+                break
             try:
                 r = http("GET", f"{POKEMONTCG_API}/cards/{row['card_id']}",
-                         headers=headers, timeout=30)
+                         headers=headers, timeout=30, retries=2)
                 r.raise_for_status()
                 saved += save(r.json().get("data") or {})
+                fails_in_a_row = 0
             except Exception:
                 failed.append(row["card_id"])
+                fails_in_a_row += 1
             time.sleep(0.3)
         conn.commit()
     msg = f"{saved} price rows saved for {d}"
@@ -774,6 +823,8 @@ def cmd_status(conn) -> str:
         f"Listings total:     {q('listings')}",
         "  active:           %d" % q("listings", "status='active'"),
         "  ended - sold:     %d" % q("listings", "outcome='sold'"),
+        "  ended - sold est: %d  (auction ended with bids; price = last bid seen)"
+        % q("listings", "outcome='sold_est'"),
         "  ended - unsold:   %d" % q("listings", "outcome='unsold'"),
         "  ended - unknown:  %d" % q("listings", "outcome='unknown'"),
         "  graded:           %d" % q("listings", "is_graded=1"),
