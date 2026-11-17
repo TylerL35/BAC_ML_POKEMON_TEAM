@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pandas as pd
 import typer
 
@@ -21,7 +23,8 @@ from cardlab.dataset import run as dataset_run
 from cardlab.fetch import fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
 from cardlab.qc import write_qc
-from cardlab.scorer import train as train_scorer
+from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
+from cardlab.scorer import ScorerBundle, train as train_scorer
 from cardlab.sources import read_b, read_cards, scope_cards
 
 app = typer.Typer(no_args_is_help=True)
@@ -229,6 +232,49 @@ def train() -> None:
     bundle.save(out_dir)
     typer.echo(f"scorer: {out_dir}")
     typer.echo(json.dumps(bundle.metrics, indent=2, default=str))
+
+
+def _read_photo(path: str) -> np.ndarray | None:
+    """A photo file as a BGR array, or None when it cannot be read."""
+    data = np.fromfile(path, dtype=np.uint8)
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+def _load_newest_bundle(settings: Settings) -> ScorerBundle:
+    """The newest saved ``models/scorer-*`` directory; fail with a hint when none exists."""
+    models_dir = settings.models_dir
+    candidates = sorted(models_dir.glob("scorer-*")) if models_dir.exists() else []
+    if not candidates:
+        typer.echo(f"no saved scorer under {models_dir}; run `cardlab train` first.")
+        raise typer.Exit(1)
+    return ScorerBundle.load(candidates[-1])
+
+
+@app.command()
+def score(
+    ref: str = typer.Argument(None, help="listing reference (digits, v1|<id>|0, or an ebay.com/itm URL)"),
+    photos: list[str] = typer.Option(None, "--photos", help="score local photos instead of fetching eBay (repeatable)"),
+    title: str = typer.Option(None, "--title", help="listing title for card resolution (used with --photos)"),
+) -> None:
+    """Score one listing: the spec section 11a.4 answer as indented JSON."""
+    settings: Settings = get_settings()
+    bundle = _load_newest_bundle(settings)
+    if photos:
+        images = []
+        for path in photos:
+            image = _read_photo(path)
+            if image is not None:
+                images.append(image)
+        cards = read_cards(settings.silver_dir)
+        out = score_photos(images, title, bundle, settings, cards)
+    else:
+        if not ref:
+            typer.echo("provide a listing reference or --photos.")
+            raise typer.Exit(1)
+        _require_ebay(settings)
+        client, _ = _ebay_client(settings)
+        out = score_listing(parse_listing_ref(ref), bundle, settings, client)
+    typer.echo(json.dumps(out, indent=2))
 
 
 @app.command()
