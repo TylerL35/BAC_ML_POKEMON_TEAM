@@ -20,12 +20,12 @@ from cardlab.collect import smoke as smoke_run
 from cardlab.config import Settings, get_settings
 from cardlab.dataset import physical_groups
 from cardlab.dataset import run as dataset_run
-from cardlab.fetch import fetch_pristine, fetch_urls
+from cardlab.fetch import candidate_urls, fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
 from cardlab.qc import write_qc
 from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
 from cardlab.scorer import ScorerBundle, train as train_scorer
-from cardlab.sources import read_b, read_cards, scope_cards
+from cardlab.sources import read_cards, scope_cards
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -89,14 +89,17 @@ def _print_statuses(label: str, statuses, new_files: int) -> None:
 
 
 @app.command()
-def fetch() -> None:
+def fetch(
+    limit_per_card: int | None = typer.Option(
+        None, "--limit-per-card", help="Fetch at most N distinct Browse listings per card."
+    ),
+) -> None:
     """Stage 0: download every candidate image and the pristine card assets."""
     settings: Settings = get_settings()
     photos_before = _file_count(settings.photos_dir)
     pristine_before = _file_count(settings.pristine_dir, ".webp")
 
-    candidates = read_b(settings.silver_dir)
-    urls = candidates["url"].dropna().unique().tolist()
+    urls = candidate_urls(settings, limit_per_card)
     log = fetch_urls(urls, settings)
     _print_statuses("photos", log["status"], _file_count(settings.photos_dir) - photos_before)
 

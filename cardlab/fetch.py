@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -24,6 +25,7 @@ import pandas as pd
 
 from cardlab import phash
 from cardlab.config import Settings
+from cardlab.sources import read_b
 
 FETCH_LOG_COLUMNS = [
     "url",
@@ -42,6 +44,9 @@ PRISTINE_COLUMNS = ["card_id", "local_path", "status"]
 
 # tcgdex rejects requests without a conventional User-Agent.
 HEADERS = {"User-Agent": "cardlab/0.1 (condition corpus factory; python-httpx)"}
+
+# Controller ruling 3: stop fetching when the data volume drops below this much free space.
+FREE_SPACE_MIN_BYTES = 5 * 1024**3
 
 
 def _now() -> str:
@@ -89,10 +94,42 @@ def _already_ok(log: pd.DataFrame) -> set[str]:
     }
 
 
-async def _get(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str) -> tuple[str, bytes, np.ndarray | None]:
+def _free_bytes(path: Path) -> int:
+    """Free bytes on the volume holding `path`; 0 when it cannot be measured (stop)."""
+    try:
+        return shutil.disk_usage(str(path)).free
+    except OSError:
+        return 0
+
+
+class _DiskGuard:
+    """Latched stop once free space on the data volume drops below `minimum`."""
+
+    def __init__(self, anchor: Path, minimum: int):
+        self.anchor = Path(anchor)
+        self.minimum = int(minimum)
+        self._full = False
+
+    def block(self) -> bool:
+        """True once free space is below the minimum; the stop latches on."""
+        if self._full:
+            return True
+        if _free_bytes(self.anchor) < self.minimum:
+            self._full = True
+        return self._full
+
+
+async def _get(
+    client: httpx.AsyncClient,
+    sem: asyncio.Semaphore,
+    url: str,
+    disk_guard: "_DiskGuard | None" = None,
+) -> tuple[str, bytes, np.ndarray | None]:
     """One request: `(status, content, decoded image or None)`."""
     try:
         async with sem:
+            if disk_guard is not None and disk_guard.block():
+                return "disk_full", b"", None
             response = await client.get(url)
     except Exception:  # timeout, DNS, TLS, a truncated body: the row still needs a status
         return "error", b"", None
@@ -107,9 +144,15 @@ async def _get(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str) -> t
     return "ok", content, image
 
 
-async def _fetch_photo(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str, settings: Settings) -> dict:
+async def _fetch_photo(
+    client: httpx.AsyncClient,
+    sem: asyncio.Semaphore,
+    url: str,
+    settings: Settings,
+    disk_guard: "_DiskGuard | None" = None,
+) -> dict:
     row = _blank_row(url)
-    status, content, image = await _get(client, sem, url)
+    status, content, image = await _get(client, sem, url, disk_guard)
     row["status"] = status
     row["bytes"] = len(content)
     row["fetched_at"] = _now()
@@ -138,8 +181,11 @@ async def _fetch_photo(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: s
 
 async def _fetch_all(urls: list[str], settings: Settings) -> list[dict]:
     sem = asyncio.Semaphore(settings.download_concurrency)
+    disk_guard = _DiskGuard(settings.photos_dir, FREE_SPACE_MIN_BYTES)
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=HEADERS) as client:
-        return await asyncio.gather(*(_fetch_photo(client, sem, url, settings) for url in urls))
+        return await asyncio.gather(
+            *(_fetch_photo(client, sem, url, settings, disk_guard) for url in urls)
+        )
 
 
 def fetch_urls(urls: Iterable[str], settings: Settings) -> pd.DataFrame:
@@ -152,11 +198,74 @@ def fetch_urls(urls: Iterable[str], settings: Settings) -> pd.DataFrame:
     done = _already_ok(log)
     todo = [url for url in wanted if url not in done]
     if todo:
+        settings.guard_write(settings.photos_dir).mkdir(parents=True, exist_ok=True)
         rows = pd.DataFrame(asyncio.run(_fetch_all(todo, settings)), columns=FETCH_LOG_COLUMNS)
         log = pd.concat([log, rows], ignore_index=True)
         log = log.drop_duplicates(subset="url", keep="last").reset_index(drop=True)
         _write_log(log, settings)
     return log
+
+
+def _browse_rows(settings: Settings) -> pd.DataFrame:
+    """Collected Browse rows, or an empty frame when the directory or module is absent."""
+    if not settings.raw_ebay_dir.exists():
+        return pd.DataFrame()
+    try:
+        from cardlab.collect import read_ebay_raw
+    except ImportError:
+        return pd.DataFrame()
+    return read_ebay_raw(settings.raw_ebay_dir)
+
+
+def _item_sort_key(item_id: object) -> tuple[int, int | str]:
+    """Sort key: numeric item ids ascending (lowest first), non-numeric last by text."""
+    text = str(item_id)
+    try:
+        return (0, int(text))
+    except (TypeError, ValueError):
+        return (1, text)
+
+
+def _limit_browse(browse: pd.DataFrame, limit_per_card: int) -> pd.DataFrame:
+    """At most `limit_per_card` distinct Browse `item_id`s per `card_id`, lowest id first.
+
+    Every URL (position) of a kept listing is retained.
+    """
+    if limit_per_card is None or limit_per_card <= 0 or browse.empty:
+        return browse
+    kept: set[tuple[object, object]] = set()
+    for card_id, group in browse.groupby("card_id", sort=False):
+        ids = sorted(
+            (value for value in group["item_id"].dropna().unique() if value is not None),
+            key=_item_sort_key,
+        )[:limit_per_card]
+        kept.update((card_id, item_id) for item_id in ids)
+    mask = [
+        (card_id, item_id) in kept
+        for card_id, item_id in zip(browse["card_id"].tolist(), browse["item_id"].tolist())
+    ]
+    return browse[mask].reset_index(drop=True)
+
+
+def candidate_urls(settings: Settings, limit_per_card: int | None = None) -> list[str]:
+    """Every candidate URL in fetch order: B's silver URLs first, then collected Browse URLs.
+
+    Browse URLs are de-duplicated after B's. `limit_per_card` bounds how many distinct
+    Browse `item_id`s per `card_id` contribute (lowest id first, every URL of a kept
+    listing); B's rows are never limited. `None` means no limit.
+    """
+    urls: list[str] = [
+        value
+        for value in read_b(settings.silver_dir)["url"].tolist()
+        if isinstance(value, str) and value
+    ]
+    browse = _browse_rows(settings)
+    if not browse.empty:
+        browse = _limit_browse(browse, limit_per_card)
+        urls.extend(
+            value for value in browse["url"].tolist() if isinstance(value, str) and value
+        )
+    return list(dict.fromkeys(urls))
 
 
 def _pristine_target(card: pd.Series, settings: Settings) -> Path:
