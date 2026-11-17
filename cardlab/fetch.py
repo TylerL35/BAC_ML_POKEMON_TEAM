@@ -129,7 +129,7 @@ async def _get(
     try:
         async with sem:
             if disk_guard is not None and disk_guard.block():
-                return "disk_full", b"", None
+                return "error", b"", None
             response = await client.get(url)
     except Exception:  # timeout, DNS, TLS, a truncated body: the row still needs a status
         return "error", b"", None

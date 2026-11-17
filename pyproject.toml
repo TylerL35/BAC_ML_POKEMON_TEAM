@@ -20,6 +20,7 @@ dependencies = [
     "sentencepiece>=0.2",
     "protobuf>=4",
     "scikit-image>=0.22",
+    "scipy>=1.11",
 ]
 
 [project.optional-dependencies]

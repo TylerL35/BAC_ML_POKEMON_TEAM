@@ -41,6 +41,8 @@ _V1_ID = re.compile(r"v1\|(\d+)\|0")
 _URL_ID = re.compile(r"ebay\.com/itm/(\d+)")
 _TITLE_NUMBER = re.compile(rf"\b(\d{{1,3}})\s*/\s*{SET_TOTAL}\b")
 _TITLE_HASH = re.compile(r"#\s*(\d{1,3})\b")
+#: lot/bundle/playset titles: these must answer "can't tell", never score one card from a lot.
+_LOT_TITLE = re.compile(r"\b(lot|bundle|joblot|playset)\b", re.IGNORECASE)
 
 #: columns of the one-listing tile frame handed to ``listing_features`` / ``score_tiles``.
 _TILE_COLUMNS = [
@@ -93,6 +95,13 @@ def _blank(value: object) -> bool:
     if isinstance(value, float) and np.isnan(value):
         return True
     return False
+
+
+def _is_lot(title: str | None) -> bool:
+    """True when the title names a lot/bundle/job lot/playset (case-insensitive)."""
+    if title is None:
+        return False
+    return _LOT_TITLE.search(str(title)) is not None
 
 
 def _load_pristine(card_id: str | None, cards: pd.DataFrame, settings: Settings):
@@ -224,15 +233,25 @@ def _centering_and_holder(tiles: pd.DataFrame) -> tuple[dict, str | None]:
     return {"unmeasurable": reason}, _text(rep["holder"])
 
 
+def _dominant_suffix(rows: list[dict], results: list) -> str | None:
+    """The dominant registration/gradability reason across the listing's photos."""
+    if not rows:
+        return _most_common([r.reg.register_reason for r in results if r.reg.register_reason is not None])
+    return _most_common([t["gradable_reason"] for t in rows if t["gradable_reason"] is not None])
+
+
 def _cannot_tell_reason(coverage_reason: str | None, rows: list[dict], results: list) -> str | None:
     """The coverage reason plus the dominant region/registration reason behind it."""
-    if not rows:
-        suffix = _most_common([r.reg.register_reason for r in results if r.reg.register_reason is not None])
-    else:
-        suffix = _most_common([t["gradable_reason"] for t in rows if t["gradable_reason"] is not None])
+    suffix = _dominant_suffix(rows, results)
     if coverage_reason and suffix:
         return f"{coverage_reason}: {suffix}"
     return coverage_reason or suffix
+
+
+def _lot_reason(rows: list[dict], results: list) -> str:
+    """The "lot listing" refusal plus the dominant reason behind it."""
+    suffix = _dominant_suffix(rows, results)
+    return f"lot listing: {suffix}" if suffix else "lot listing"
 
 
 def _empty_result(bundle: ScorerBundle, card_id: str | None, in_scope: bool, reason: str) -> dict:
@@ -287,9 +306,26 @@ def score_photos(
     tiles = pd.DataFrame(rows) if rows else pd.DataFrame(columns=_TILE_COLUMNS)
     tiles = score_tiles(tiles)
 
+    centering, holder = _centering_and_holder(tiles)
+    regions = _regions(tiles)
+
+    if _is_lot(title):
+        return {
+            "score": None,
+            "interval": None,
+            "trained_range": bundle.trained_range,
+            "can_tell": False,
+            "reason": _lot_reason(rows, results),
+            "label_basis": bundle.label_basis,
+            "regions": regions,
+            "centering": centering,
+            "holder": holder,
+            "card_id": card_id,
+            "in_scope": in_scope,
+        }
+
     prediction = bundle.predict(listing_features(tiles))
     reason = None if prediction.can_tell else _cannot_tell_reason(prediction.reason, rows, results)
-    centering, holder = _centering_and_holder(tiles)
 
     return {
         "score": prediction.score,
@@ -298,7 +334,7 @@ def score_photos(
         "can_tell": prediction.can_tell,
         "reason": reason,
         "label_basis": bundle.label_basis,
-        "regions": _regions(tiles),
+        "regions": regions,
         "centering": centering,
         "holder": holder,
         "card_id": card_id,

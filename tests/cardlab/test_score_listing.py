@@ -51,6 +51,13 @@ def test_cannot_tell_from_a_small_photo_or_a_lot(env):
     assert score_photos([], "x", bundle, s, CARDS)["reason"] == "no photos"
 
 
+def test_lot_title_refuses_to_score(env):
+    s, bundle = env
+    out = score_photos([place(render_card()).image], "Miraidon ex 253/198 lot of 3", bundle, s, CARDS)
+    assert out["can_tell"] is False and out["score"] is None and out["interval"] is None
+    assert out["reason"].startswith("lot listing")
+
+
 @respx.mock
 def test_score_listing_fetches_the_gallery(env, tmp_path):
     s, bundle = env

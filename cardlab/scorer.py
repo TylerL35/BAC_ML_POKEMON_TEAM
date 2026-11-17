@@ -65,6 +65,17 @@ def _num(value: object) -> float:
     return float(value)
 
 
+def _json_safe(value: object) -> object:
+    """Non-finite floats to ``None`` so the saved JSON is valid (NaN is not JSON)."""
+    if isinstance(value, dict):
+        return {key: _json_safe(val) for key, val in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(val) for val in value]
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
 def _is_back_series(tiles: pd.DataFrame) -> pd.Series:
     if "is_back" not in tiles.columns:
         return pd.Series(False, index=tiles.index)
@@ -234,7 +245,7 @@ class ScorerBundle:
             "sharpness_refs": json.loads(self.sharpness_refs.to_json()),
         }
         (directory / "refs.json").write_text(json.dumps(refs))
-        (directory / "metrics.json").write_text(json.dumps(self.metrics))
+        (directory / "metrics.json").write_text(json.dumps(_json_safe(self.metrics)))
 
     @classmethod
     def load(cls, directory: Path) -> "ScorerBundle":
