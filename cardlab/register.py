@@ -1140,7 +1140,9 @@ def _register_rules_v2(
             if outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
                 return _failed("holder_no_inner_quad", holder_hint)
             return _finalize_registration(img, pristine, "none", outer)
-        return _failed("holder_no_inner_quad", holder_hint)
+        # The direct search found no card and the outer shape is card-like (or
+        # otherwise unusable here): fall through to the Task 4 outline path below
+        # rather than rejecting the photo outright.
 
     # Rules v2 fallback: the Task 4 outline path, unchanged.
     quad, _, _, reason = find_card_quad(img, settings)
@@ -1194,6 +1196,13 @@ def register_photo(
     path otherwise; rules v1 keep the slice 1 path untouched. ``segmenter`` runs
     only when the rules reject the photo, as a last-resort fallback.
     """
+    # Normalise the pipeline's hints before any branch: ungraded photos arrive as
+    # float NaN (not None) or an empty string, and a non-string holder hint is unknown.
+    if not isinstance(grader_hint, str) or grader_hint == "":
+        grader_hint = None
+    if not isinstance(holder_hint, str):
+        holder_hint = "unknown"
+
     # Rules v1: the slice 1 path, byte-for-byte.
     if settings.registration_rules != "v2":
         quad, _, _, reason = find_card_quad(img, settings)
