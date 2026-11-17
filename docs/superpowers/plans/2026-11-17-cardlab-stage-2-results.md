@@ -333,3 +333,19 @@ more (6 vs 2), so `settings.sam_checkpoint` is set to `facebook/sam2.1-hiera-sma
 ## Task 12: `score` with the grader, the segmentation fallback and probabilities
 
 ## Task 13: Final run, results and the stage 3 recommendation
+
+---
+
+## Task 9: Region embeddings (code; live embedding runs deferred)
+
+Code committed (`5cbfbe6`, fix `01d85eb`): `cardlab/embed.py` with `KIND`, `prepare_tile`, `edge_chunks`,
+`region_vector`, `DinoV3Encoder`, `SiglipEncoder`, the `(sha256, tile_name, model_name)` cache and
+`cardlab embed [--model dinov3|siglip] [--limit N]`; `register.from_row`. 197 tests green at review.
+
+**DINOv3 access check (rev 3, one-time, CPU only, no embedding): PASSED** after the owner accepted the
+licence and logged in — `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` loaded as
+`DINOv3ConvNextModel`, 27.8 M parameters, `training=False`, on CPU in 16.0 s (weights already in the local
+Hugging Face cache). The earlier 401/gated refusal is resolved; no token was read, printed or handled.
+
+Live embedding runs (`cardlab embed --model dinov3`, `--model siglip`) wait for the Task 7 SAM pass to
+finish, per the 14:55 ET steering note.
