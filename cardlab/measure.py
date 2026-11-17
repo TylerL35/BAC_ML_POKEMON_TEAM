@@ -57,6 +57,7 @@ class Measurement:
     whitening: dict[str, float] | None
     color_cast: float | None
     whitening_mask: np.ndarray | None
+    whitening_band: tuple[int, int, int, int] | None
     outline_dev: np.ndarray
 
 
@@ -350,18 +351,27 @@ def _measure_whitening(
     native_h: int,
     pristine: PristineRef | None,
     is_back: bool,
-) -> tuple[dict[str, float] | None, np.ndarray | None, float | None]:
+) -> tuple[dict[str, float] | None, np.ndarray | None, float | None, tuple[int, int, int, int] | None]:
     border_kind = pristine.border_kind if pristine is not None else "none"
     mask = np.zeros((lab.shape[0], lab.shape[1]), dtype=bool)
 
     if border_kind != "plain":
-        return None, None, None
+        return None, None, None, None
 
     if pristine is None or pristine.frame_frac is None:
-        return None, None, None
+        return None, None, None, None
 
     fl, fr, ft, fb = _frame_px(pristine, native_w, native_h)
     slices = _band_slices(margin, native_w, native_h, fl, fr, ft, fb, is_back)
+
+    # The exact band widths ``_band_slices`` used (a back overrides them with the
+    # outer 2.5 % band), so the whitening mask and its band stay in lockstep.
+    if is_back:
+        bl = max(1, int(round(BACK_BAND_FRAC * native_w)))
+        bt = max(1, int(round(BACK_BAND_FRAC * native_h)))
+        band = (bl, bl, bt, bt)
+    else:
+        band = (int(round(fl)), int(round(fr)), int(round(ft)), int(round(fb)))
 
     whitening: dict[str, float] = {}
     combined_lab: list[np.ndarray] = []
@@ -381,7 +391,7 @@ def _measure_whitening(
         med = np.median(combined, axis=0)
         color_cast = float(np.sqrt(np.sum((med - np.array(pristine.border_lab)) ** 2)))
 
-    return whitening, mask, color_cast
+    return whitening, mask, color_cast, band
 
 
 # ---------------------------------------------------------------------------
@@ -400,7 +410,7 @@ def measure_photo(
     if reg.quad is None or reg.native_w is None or reg.native_h is None:
         return Measurement(
             0.0, None, None, False, None, None, 0.0, border_kind,
-            None, None, None, np.zeros((0, 3), np.float32),
+            None, None, None, None, np.zeros((0, 3), np.float32),
         )
 
     ppm = px_per_mm(reg.quad)
@@ -436,7 +446,7 @@ def measure_photo(
     silhouette_dev_mm = dev_px / ppm
 
     # Whitening and colour cast (plain borders only)
-    whitening, whitening_mask, color_cast = _measure_whitening(
+    whitening, whitening_mask, color_cast, whitening_band = _measure_whitening(
         lab, margin, native_w, native_h, pristine, reg.is_back is True
     )
 
@@ -452,6 +462,7 @@ def measure_photo(
         whitening=whitening,
         color_cast=color_cast,
         whitening_mask=whitening_mask,
+        whitening_band=whitening_band,
         outline_dev=outline_dev,
     )
 

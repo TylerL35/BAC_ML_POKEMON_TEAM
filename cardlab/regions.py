@@ -223,12 +223,13 @@ def _card_frame(tile: RegionTile) -> tuple[int, int, int]:
 def _frame_band_px(meas: Measurement, nw: int, nh: int) -> tuple[int, int, int, int] | None:
     """Border band widths ``(fl, fr, ft, fb)`` in native px, matching measure.py.
 
-    For a front card the band is the card edge -> measured frame position (from
-    centering's ``borders_mm``, converted back at ``native_h / 88`` px per mm). For a
-    back the band is the outer 2.5 % (``BACK_BAND_FRAC``). ``None`` when neither is
-    reachable from the measurement (the nominal pristine frame position is not in
-    ``Measurement``).
+    Prefers ``meas.whitening_band`` (the nominal band ``measure_photo`` actually used
+    to build ``whitening_mask``). Falls back to the measured ``borders_mm`` (converted
+    at ``native_h / 88`` px per mm) or, for a back, the outer 2.5 % band. ``None``
+    when the band cannot be determined.
     """
+    if meas.whitening_band is not None:
+        return meas.whitening_band
     if meas.borders_mm is not None:
         ppm = nh / 88.0
         l, r, t, b = meas.borders_mm
@@ -261,7 +262,7 @@ def _border_band_mask(
 
 
 def _whitening_frac(tile: RegionTile, meas: Measurement) -> float | None:
-    """Mean of ``meas.whitening_mask`` over the tile's border-band pixels."""
+    """Mean of ``meas.whitening_mask`` over the tile's border-band, in-card pixels."""
     if tile.name == "surface_art":
         return None
     wm = meas.whitening_mask
@@ -274,6 +275,7 @@ def _whitening_frac(tile: RegionTile, meas: Measurement) -> float | None:
         return None
     fl, fr, ft, fb = band_px
     band = _border_band_mask(tile, m, nw, nh, fl, fr, ft, fb)
+    region = band & tile.mask.astype(bool)
 
     x0, y0, x1, y1 = tile.native_box
     mh, mw = wm.shape
@@ -283,10 +285,10 @@ def _whitening_frac(tile: RegionTile, meas: Measurement) -> float | None:
         return 0.0
 
     crop = wm[by0:by1, bx0:bx1]
-    band_crop = band[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0]
-    if not band_crop.any():
+    region_crop = region[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0]
+    if not region_crop.any():
         return 0.0
-    return float(crop[band_crop].mean())
+    return float(crop[region_crop].mean())
 
 
 def _outline_dev_mm(tile: RegionTile, meas: Measurement) -> float | None:
