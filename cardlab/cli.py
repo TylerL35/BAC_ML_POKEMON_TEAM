@@ -410,6 +410,9 @@ def score(
     targets: list[str] = typer.Argument(None, help="listing reference (digits, v1|<id>|0, or an ebay.com/itm URL), or photo files when --photos is set"),
     photos: bool = typer.Option(False, "--photos", help="score the positional photo files instead of fetching eBay"),
     title: str = typer.Option(None, "--title", help="listing title for card resolution (used with --photos)"),
+    strict_set: bool = typer.Option(
+        False, "--strict-set/--no-strict-set", help="refuse other-set titles instead of warning"
+    ),
 ) -> None:
     """Score one listing: the spec section 11a.4 answer as indented JSON."""
     settings: Settings = get_settings()
@@ -431,7 +434,7 @@ def score(
                 raise typer.Exit(1)
             images.append(image)
         cards = read_cards(settings.silver_dir)
-        out = score_photos(images, title, bundle, settings, cards, segmenter=segmenter)
+        out = score_photos(images, title, bundle, settings, cards, segmenter=segmenter, strict_set=strict_set)
     else:
         if not targets:
             typer.echo("provide a listing reference or --photos.")
@@ -445,7 +448,8 @@ def score(
         _require_ebay(settings)
         client, _ = _ebay_client(settings)
         out = score_listing(
-            parse_listing_ref(targets[0]), bundle, settings, client, segmenter=segmenter
+            parse_listing_ref(targets[0]), bundle, settings, client,
+            segmenter=segmenter, strict_set=strict_set,
         )
     typer.echo(json.dumps(out, indent=2))
 

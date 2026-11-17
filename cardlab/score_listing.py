@@ -39,7 +39,7 @@ from cardlab.pipeline import photo_columns, process_photo
 from cardlab.pristine import load_pristine
 from cardlab.regions import REGION_NAMES, cut_regions, region_gradable
 from cardlab.scorer import ScorerBundle, listing_features
-from cardlab.sources import read_cards
+from cardlab.sources import OTHER_SET, other_set_title, read_cards
 
 #: the set total in a title's ``NNN/198`` number (sv01 holds 198 cards).
 SET_TOTAL = 198
@@ -209,7 +209,8 @@ def _regions(tiles: pd.DataFrame, with_nn: bool = False) -> dict:
     """Per ``"<side>:<region>"`` the gradability and the chosen view's accounting.
 
     ``with_nn`` adds the chosen view's ``nn_grade`` (``None`` when that region has no
-    probe output); slice 1's scorer keeps its slice 1 region shape.
+    probe output) to every region, gradable or not; slice 1's scorer keeps its slice 1
+    region shape.
     """
     regions: dict[str, dict] = {}
     if tiles.empty:
@@ -224,16 +225,19 @@ def _regions(tiles: pd.DataFrame, with_nn: bool = False) -> dict:
             gradable = subset.loc[subset["gradable"].astype(bool)]
             if gradable.empty:
                 reasons = [r for r in subset["gradable_reason"].tolist() if r is not None]
-                regions[key] = {
+                entry = {
                     "gradable": False,
                     "reason": _most_common(reasons),
                     "photo": None,
                     "anomaly_border": None,
                     "anomaly_silhouette": None,
                 }
+                if with_nn:
+                    entry["nn_grade"] = None
+                regions[key] = entry
             else:
                 row = gradable.loc[gradable["sharpness"].idxmax()]
-                regions[key] = {
+                entry = {
                     "gradable": True,
                     "reason": None,
                     "photo": str(row["photo_id"]),
@@ -241,7 +245,8 @@ def _regions(tiles: pd.DataFrame, with_nn: bool = False) -> dict:
                     "anomaly_silhouette": _finite(row["anomaly_silhouette"]),
                 }
                 if with_nn:
-                    regions[key]["nn_grade"] = _finite(row.get("nn_grade"))
+                    entry["nn_grade"] = _finite(row.get("nn_grade"))
+                regions[key] = entry
     return regions
 
 
@@ -298,8 +303,14 @@ def _register_methods(results: list) -> list[str]:
     return [str(result.reg.register_method) for result in results]
 
 
-def _grader_keys(is_grader: bool, probs: dict | None, methods: list[str]) -> dict:
-    """The stage 2 trailing keys (probabilities, methods); none at all for the scorer.
+def _grader_keys(
+    is_grader: bool,
+    probs: dict | None,
+    methods: list[str],
+    title_other_set: bool = False,
+    warning: str | None = None,
+) -> dict:
+    """The stage 2 trailing keys (probabilities, methods, other-set flag); none for the scorer.
 
     Slice 1's ``test_score_listing.py`` compares the scorer's key set exactly, so a
     scorer's answer keeps its slice 1 shape and only a grader gains these keys.
@@ -312,7 +323,18 @@ def _grader_keys(is_grader: bool, probs: dict | None, methods: list[str]) -> dic
         "p9": probs.get("p9"),
         "p10": probs.get("p10"),
         "register_methods": list(methods),
+        "title_other_set": title_other_set,
+        "warnings": [] if warning is None else [warning],
     }
+
+
+def _other_set_info(title: str | None) -> tuple[bool, str | None]:
+    """``(is_other_set, warning)`` for a title that names another set."""
+    if not other_set_title(title):
+        return False, None
+    match = OTHER_SET.search(str(title)) if title is not None else None
+    named = match.group(0).strip() if match else str(title)
+    return True, f"title names another set: {named}"
 
 
 def _title_grader(title: str | None) -> str | None:
@@ -398,6 +420,8 @@ def _empty_result(
     in_scope: bool,
     reason: str,
     is_grader: bool = False,
+    title_other_set: bool = False,
+    warning: str | None = None,
 ) -> dict:
     return {
         "score": None,
@@ -411,7 +435,7 @@ def _empty_result(
         "holder": None,
         "card_id": card_id,
         "in_scope": in_scope,
-        **_grader_keys(is_grader, None, []),
+        **_grader_keys(is_grader, None, [], title_other_set, warning),
     }
 
 
@@ -423,23 +447,29 @@ def score_photos(
     cards: pd.DataFrame,
     segmenter=None,
     encoder=None,
+    strict_set: bool = False,
 ) -> dict:
     """Score one listing's photos; ``images`` is a list of BGR arrays.
 
     ``bundle`` is slice 1's scorer or the stage 2 8/9/10 grader. ``segmenter`` is the
     registration fallback (used only by rules v2) and ``encoder`` overrides the frozen
-    encoder the grader's network variant would otherwise create for itself.
+    encoder the grader's network variant would otherwise create for itself. An other-set
+    title (``cardlab.sources.other_set_title``) warns by default and refuses only when
+    ``strict_set`` is true.
     """
     is_grader = isinstance(bundle, GraderBundle)
     with_nn = is_grader and bundle.probes is not None and bundle.embed_model is not None
     grader_hint = _title_grader(title)
+    title_other_set, other_warning = _other_set_info(title)
 
     card_id = resolve_card(title, cards)
     in_scope = card_id is not None
     pristine = _load_pristine(card_id, cards, settings) if card_id is not None else None
 
     if not images:
-        return _empty_result(bundle, card_id, in_scope, "no photos", is_grader)
+        return _empty_result(
+            bundle, card_id, in_scope, "no photos", is_grader, title_other_set, other_warning
+        )
 
     rows, results = _tile_rows(
         images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint
@@ -486,7 +516,23 @@ def score_photos(
             "holder": holder,
             "card_id": card_id,
             "in_scope": in_scope,
-            **_grader_keys(is_grader, None, methods),
+            **_grader_keys(is_grader, None, methods, title_other_set, other_warning),
+        }
+
+    if title_other_set and strict_set:
+        return {
+            "score": None,
+            "interval": None,
+            "trained_range": bundle.trained_range,
+            "can_tell": False,
+            "reason": f"other set: {other_warning}",
+            "label_basis": _label_basis(bundle),
+            "regions": regions,
+            "centering": centering,
+            "holder": holder,
+            "card_id": card_id,
+            "in_scope": in_scope,
+            **_grader_keys(is_grader, None, methods, title_other_set, other_warning),
         }
 
     features = grader_features(tiles, with_nn) if is_grader else listing_features(tiles)
@@ -505,7 +551,7 @@ def score_photos(
         "holder": holder,
         "card_id": card_id,
         "in_scope": in_scope,
-        **_grader_keys(is_grader, prediction.probs, methods),
+        **_grader_keys(is_grader, prediction.probs, methods, title_other_set, other_warning),
     }
 
 
@@ -537,6 +583,7 @@ def score_listing(
     settings: Settings,
     client,
     segmenter=None,
+    strict_set: bool = False,
 ) -> dict:
     """Fetch one listing's gallery and score it; ``client`` needs ``get_item``."""
     item = client.get_item(ref)
@@ -544,5 +591,6 @@ def score_listing(
     images = _fetched_images(fetch_urls(urls, settings), urls)
     cards = read_cards(settings.silver_dir)
     return score_photos(
-        images, item.get("title"), bundle, settings, cards, segmenter=segmenter
+        images, item.get("title"), bundle, settings, cards,
+        segmenter=segmenter, strict_set=strict_set,
     )
