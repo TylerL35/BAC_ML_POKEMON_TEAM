@@ -6,6 +6,25 @@ from the Parquet files under `data/cardlab/` or printed by a `cardlab` command.
 
 ---
 
+## Question for the owner (blocking — the build stopped here)
+
+Spec §19 trigger #1 fires: registration success is **43.2 %** against the <60 % trigger, so §19 says the quad
+method, not the dataset, is the problem. **Do you want the next session to begin with a stage-2 registration
+fix — before any of N1–N8 — and do you accept slice 1 as recorded in this file otherwise?**
+
+Three residuals are recorded but not closed, so the answer can weigh them:
+
+1. A multi-card listing whose title carries no lot word cannot be refused by the title rule that now refuses
+   `lot|bundle|joblot|playset` titles. The deferred QC photo-grid audit is what tells you how often that
+   happens.
+2. Centering is measurable on only **1.2 %** of fetched photos (M3 wants ≥90 %). The measurement code passes
+   its synthetic precision check (mean error 0.25 % vs the ± 0.50 % target), so this is a coverage problem in
+   stage 3, adjacent to the stage-2 work rather than a separate project.
+3. `holder = "unknown"` is not a scorer one-hot; it is masked today only because unknown-holder photos never
+   register. If stage 2 makes them register, the scorer's feature set needs that column.
+
+---
+
 ## For the owner
 
 - The `EBAY_CLIENT_SECRET` in `.env` had a stray space. It was fixed in place and the fixed value works
