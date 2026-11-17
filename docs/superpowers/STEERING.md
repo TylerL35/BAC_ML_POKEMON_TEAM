@@ -7,6 +7,102 @@ Global Constraints or the rules for implementers and reviewers, and never ask an
 
 ---
 
+## 2026-11-17 13:30 ET — STOP Task 7's live run: rules v2 rejects bare cards (fix round, then re-run)
+
+I read `measured_rules_v2.parquet` (written 13:13 by Task 7 Step 6). Slabs improved a lot, but rules v2
+**loses 2,152 photos that rules v1 registered**: 1,055 bare cards, 447 in sleeves, 268 in toploaders and
+382 slabs. Of the 2,468 bare cards v1 registered, 1,055 now fail and the rest are labelled `slab`
+(no photo has `holder == "none"` any more); 447 of 873 sleeves and 268 of 885 toploaders fail. Every
+failure is `holder_no_inner_quad`; no `aspect`, `area` or `cut_off` reason appears at all, which means
+the Task 4 outline path is never reached. Two causes:
+
+1. **`grader_hint` is NaN, not `None`, for ungraded photos.** `pipeline.run` passes
+   `corpus["grader"].tolist()`, which yields `nan` for missing graders, and `_register_rules_v2` tests
+   `grader_hint is not None`. So every photo is treated as slab-like: it goes to `find_card_direct` and,
+   when found, is labelled `holder="slab"` (4,527 ungraded photos now carry `slab`).
+2. **When the direct search finds nothing on a card-shaped outline, the photo fails** (line ~1143,
+   `return _failed("holder_no_inner_quad", ...)`) instead of falling back to the Task 4 outline path.
+   This was in the rev 3 plan's pseudocode; the plan was wrong, not the builder.
+
+**What to do:**
+
+1. The owner is stopping the running Task 7 live dispatch. Do not adopt anything from it. Keep
+   `measured_rules_v2.parquet` aside as `measured_rules_v2_buggy.parquet` for the record.
+2. **Fix round for Task 7 (strongest model), with its own review:**
+   - In `register.register_photo`, normalise the hint first: a `grader_hint` that is not a non-empty
+     `str` (`None`, `float('nan')`, `""`) becomes `None`. Do the same for `holder_hint` values that are
+     not strings (treat as `"unknown"`).
+   - In `_register_rules_v2`, when `find_card_direct` returns nothing and `why != "multi_card"`: if
+     `reason is None and shape != "card"`, keep the existing inner-search branch; **otherwise fall
+     through to the Task 4 outline path below it** instead of failing. Only a photo that also fails that
+     path is rejected, with that path's own reason.
+   - New test file `tests/cardlab/test_register_rev3c.py` (do not edit other test files):
+     - `test_nan_grader_hint_is_not_slab_like`: `scene = place(CARD, angle_deg=4.0)`;
+       `r = register_photo(scene.image, REF, "unknown", V2, grader_hint=float("nan"))`;
+       assert `r.register_reason is None and r.holder == "none" and r.register_method == "rules"` and
+       `np.abs(r.quad - scene.quad).max() <= 3.0`.
+     - `test_graded_photo_falls_back_to_the_outline_path`: monkeypatch
+       `cardlab.register.find_card_direct` to return `(None, "no_card_quad")`; a bare `place(CARD,
+       angle_deg=4.0)` scene with `grader_hint="PSA"` still registers (`register_reason is None`,
+       corner error ≤ 3.0 px).
+     - `test_sleeves_and_toploaders_with_nan_hint` for `holder in ("sleeve", "toploader")`:
+       `place(CARD, angle_deg=4.0, holder=holder)` with `grader_hint=float("nan")` gives
+       `r.holder == holder`.
+3. **Then re-run Task 7 from Step 6,** in this order:
+   a. `.venv/bin/cardlab process --rules v1 --no-segment` → save as `measured_rules_v1.parquet`
+      (the 12:20 note's baseline refresh: the old file predates Task 5a's flags);
+   b. `.venv/bin/cardlab process --rules v2 --no-segment` → `measured_rules_v2.parquet`, then
+      `regcheck` v1 vs v2. **Before the SAM pass, check by holder that none / sleeve / toploader are
+      back to at least 95 %** of their v1 counts; if not, stop and report;
+   c. only then the SAM pass, `regcheck` v1 vs v2+SAM, adoption and the focus-photo stop rule, as
+      Steps 6–8 say.
+4. The 12:20 note's other-set pattern follow-up still applies; do it in the same fix round (it touches
+   only `sources.py` and a new test file) so the re-run in step 3 carries the new flags.
+
+For scale, rules v2 with this bug already gives: registration 50.4 % of single photos (v1 29.0 %), PSA
+slab photos 66.6 %, and **2,003 sv01 PSA 8/9/10 listings with a usable photo (307 / 1,082 / 614; v1: 40
+/ 168 / 81)**. The fix should add the 2,152 lost photos back on top.
+
+---
+
+## 2026-11-17 12:20 ET — Task 5a follow-up: more sets to flag (before Task 7)
+
+Task 5b's benchmark sheet still shows non-sv01 slabs (SV energies, Sun & Moon, SV black star promos).
+Some are stale flags (the benchmark reads `measured_rules_v1.parquet`, which predates Task 5a), but the
+pattern also misses four kinds of title. Checked on the real titles: 101 more PSA 8/9/10 listings are
+caught, every one a different set (SVP promos such as Miraidon #013, SVE basic energies, Sun & Moon
+energies, XY cards). sv01 titles (`SVI EN`, `NNN/198`, "Promo Deck Exclusives 142/198") stay unflagged.
+
+1. **After Task 6 and its review, before Task 7**, dispatch a small follow-up (lighter model is fine)
+   with its own review: in `cardlab/sources.py`, change `_OTHER_SET_CODES` to
+   `r"PAL|OBF|PAR|MEW|PAF|TEF|TWM|SFA|SCR|SSP|PRE|JTG|DRI|BLK|WHT|SVP|SVE|MEP"` and append these
+   alternatives to `OTHER_SET`, verbatim:
+   `r"|\bSVP\b|BLACK STAR PROMO|SUN\s*(?:&|AND)\s*MOON|\bXY\b"`.
+2. Add these titles to the flagged cases in a **new** test file `tests/cardlab/test_sources_rev3b.py`
+   (do not edit `test_sources_stage2.py`):
+   - `"2023 POKEMON SVP EN-SV BLACK STAR PROMO #013 MIRAIDON PSA 10"`
+   - `"Pokemon Miraidon SVP 013 Sv: Scarlet & Violet Promo Holo PSA 9 English"`
+   - `"2025 POKEMON SVE EN-BASIC ENERGIES TINSEL HOLO #020 BASIC LIGHTNING ENERGY PSA 8"`
+   - `"2017 POKEMON SUN & MOON SECRET #163 METAL ENERGY PSA 8"`
+   - `"2014 Magnezone EX Pokemon XY Flashfire Card Holo #35 PSA 9 Mint"`
+
+   and these to the not-flagged cases: `"Revavroom 142/198 Promo Deck Exclusives Pokemon PSA 9"`,
+   `"Basic Fighting Energy 258/198 Scarlet & Violet Hyper Rare PSA 10"`.
+3. Commit as `feat(cardlab): flag SV promos, SV energies, Sun & Moon and XY titles`, then
+   `.venv/bin/cardlab ingest && .venv/bin/cardlab dataset`, and append the new flagged counts by grade
+   under "Task 5a" in the results file.
+4. **Task 7 must compare like with like.** Its Step 6 `regcheck` uses `measured_rules_v1.parquet` as the
+   baseline, whose `match_confidence` predates Task 5a. Before Step 6, re-run
+   `.venv/bin/cardlab process --rules v1 --no-segment` and save it as `measured_rules_v1.parquet` again,
+   so baseline and candidate carry the same flags and the focus-photo shares are comparable. Record that
+   you did this. (If `process` has no `--rules` flag yet when you get there, do it right after Task 7's
+   code lands, before Step 6.)
+
+Task 5b's result is good: 132 of 200 real failed slabs now register (66 %); I spot-checked 30 found and
+20 missed thumbnails, and the found outlines sit on the card's edge.
+
+---
+
 ## 2026-11-17 11:10 ET — stage 2 rev 3: Task 5 is replaced (owner-approved)
 
 The owner reviewed real failed slab photos and a prototype fix, and approved rev 3 of the stage 2 design

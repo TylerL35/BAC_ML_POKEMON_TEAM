@@ -9,6 +9,42 @@ question at the top under "Question for the owner" and the build waits.
 
 ---
 
+## Question for the owner — Task 7 Step 6b gate (steering 13:30 ET) fails, and the correctness check cannot run
+
+Rules v2 with the NaN-hint fix registers **60.0 %** of single photos (v1: 29.0 %) and **68.9 %** of focus
+photos (v1: 31.1 %), and lifts PSA 8/9/10 listings with a usable photo from 371 to **2,645**
+(8 / 9 / 10 = 349 / 1,252 / 1,044). But the steering's pre-SAM gate — *"check by holder that none /
+sleeve / toploader are back to at least 95 % of their v1 counts; if not, stop and report"* — **fails for
+bare cards**, and the correctness check cannot run at all on the real tables. I stopped before the SAM
+pass, as instructed. Two questions:
+
+1. **Bare cards.** Successful photos labelled `holder == "none"`: v1 1,786 → v2 **1,153 (64.6 %)**.
+   Sleeve 650 → 1,239 and toploader 800 → 1,079 pass easily. At photo level, 1,533 of the 1,786
+   v1-`none` successes do still register in v2 (85.8 %) — 547 are simply relabelled `sleeve`/`slab`/
+   `toploader` — so the strict label count understates the recovery, but 253 v1-bare successes are lost
+   outright and 85.8 % is still under 95 %.
+2. **The correctness check is blind.** `registration_check` returns `n_baseline = 0`, `n_new = 0`,
+   `passes = true` on the real files, because `measured.parquet` does **not** carry `identity_score`
+   (`MEASURED_CARRY` in `pipeline.py` lists holder/is_back/register_quality/register_reason/
+   register_method only; the column exists in `registered.parquet`). Its `registration.overall` (6.2 %)
+   is also computed over all 167,017 corpus rows rather than the 17,348 single photos, so `focus` 3.1 % is
+   the only usable share in that block. The plan's correctness check therefore cannot approve or reject
+   anything until `identity_score` reaches `measured.parquet` and the shares use the single-photo base.
+
+**Third finding, for the same decision:** 629 v1 successes fail under v2, and **353 of them (56 %) fail as
+`cut_off`** — 39 of those are PSA-titled, all were v1 successes with `register_quality >= 0.6`. The
+`cut_off` gate (v2, Task 4) rejects any corner within 2 px of the photo border; v1 had no such gate and
+registered these. `holder_no_inner_quad` accounts for only 38 of the losses. This is the one place where
+rules v2 is strictly worse than rules v1.
+
+What I did with the rest of the interrupted run: killed the orphaned SAM pass, kept the buggy rules-v2
+output as `measured_rules_v2_buggy.parquet`, refreshed the v1 baseline (`process --rules v1`,
+973 s, exit 0) into `measured_rules_v1.parquet` (old copy kept as `measured_rules_v1_preflags.parquet`),
+and ran the fixed rules-v2 pass (815 s, exit 0) into `measured_rules_v2.parquet`. Nothing was adopted and
+no default changed.
+
+---
+
 ## Starting point (slice 1, design §1)
 
 | Slice 1 finding (2026-11-17) | Number |
