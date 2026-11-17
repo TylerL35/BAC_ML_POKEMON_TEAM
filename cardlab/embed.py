@@ -142,23 +142,44 @@ def _unit(vector: np.ndarray) -> np.ndarray:
     return (vector / norm).astype(np.float32) if norm > 0.0 else vector
 
 
-def _pooled(output) -> np.ndarray:
-    """The global average pool of the last feature map (768 numbers for ConvNeXt-Tiny).
+def _pooled(output, model_name: str) -> np.ndarray:
+    """The global average pool of the last feature map, deterministically.
 
     ``transformers`` exposes that pool as ``pooler_output`` for ConvNeXt-Tiny (the last
-    feature map averaged over its spatial extent, then layer-normed); a model that only
-    returns the feature map is pooled here, over the map itself or over its tokens.
+    feature map averaged over its spatial extent, then layer-normed); it is used
+    verbatim when present. Otherwise ``last_hidden_state`` is pooled:
+
+    * a 4-D tensor ``(B, C, H, W)`` is a feature map and is averaged over its spatial
+      extent (dims 2 and 3);
+    * a 3-D tensor ``(B, 1 + patches, D)`` is a token sequence whose first token is a
+      CLS, not a patch, so only the patch tokens (``[:, 1:]``) are averaged.
+
+    Any other shape has no unambiguous interpretation and raises ``ValueError`` naming
+    the model rather than guessing.
     """
     pooled = getattr(output, "pooler_output", None)
-    if pooled is None:
-        pooled = getattr(output, "last_hidden_state", None)
-        if pooled is None:
-            pooled = output[0] if isinstance(output, (tuple, list)) else output
-        if pooled.ndim == 4:
-            pooled = pooled.mean(dim=(2, 3))
-        elif pooled.ndim == 3:
-            pooled = pooled.mean(dim=1)
-    return pooled.float().cpu().numpy().astype(np.float32)
+    if pooled is not None:
+        return pooled.float().cpu().numpy().astype(np.float32)
+
+    hidden = getattr(output, "last_hidden_state", None)
+    if hidden is None:
+        hidden = output[0] if isinstance(output, (tuple, list)) else output
+
+    if hidden.ndim == 4:
+        return hidden.mean(dim=(2, 3)).float().cpu().numpy().astype(np.float32)
+    if hidden.ndim == 3:
+        if hidden.shape[1] <= 1:
+            raise ValueError(
+                f"Cannot pool {model_name}: last_hidden_state has {hidden.shape[1]} "
+                "token per image and no pooler_output, so there is no patch token "
+                "to average (a single token is ambiguous)."
+            )
+        return hidden[:, 1:].mean(dim=1).float().cpu().numpy().astype(np.float32)
+    raise ValueError(
+        f"Cannot pool {model_name}: no pooler_output and last_hidden_state has shape "
+        f"{tuple(hidden.shape)}; expected a (batch, 1+patches, dim) token sequence or "
+        "a (batch, channels, height, width) feature map."
+    )
 
 
 def _dino_input(image: np.ndarray) -> np.ndarray:
@@ -224,7 +245,7 @@ class DinoV3Encoder:
             )
             with torch.no_grad():
                 output = model(pixel_values=batch.to(device))
-            rows = _unit_rows(_pooled(output))
+            rows = _unit_rows(_pooled(output, self.model_name))
             if out is None:
                 out = np.zeros((len(images), rows.shape[1]), np.float32)
             out[positions] = rows
