@@ -4,7 +4,7 @@ from cardlab.config import Settings
 from cardlab.register import find_card_quad, find_outer_quad
 from cardlab.synth import place, place_camera, place_in_slab, render_card
 
-V1 = Settings(_env_file=None)
+V1 = Settings(_env_file=None, registration_rules="v1")
 V2 = Settings(_env_file=None, registration_rules="v2")
 CARD = render_card(art_seed=3)
 
