@@ -9,39 +9,66 @@ question at the top under "Question for the owner" and the build waits.
 
 ---
 
-## Question for the owner — Task 7 Step 6b gate (steering 13:30 ET) fails, and the correctness check cannot run
+## Question for the owner — Task 7 checks are in, and adoption is blocked by a slice-1 contract test
 
-Rules v2 with the NaN-hint fix registers **60.0 %** of single photos (v1: 29.0 %) and **68.9 %** of focus
-photos (v1: 31.1 %), and lifts PSA 8/9/10 listings with a usable photo from 371 to **2,645**
-(8 / 9 / 10 = 349 / 1,252 / 1,044). But the steering's pre-SAM gate — *"check by holder that none /
-sleeve / toploader are back to at least 95 % of their v1 counts; if not, stop and report"* — **fails for
-bare cards**, and the correctness check cannot run at all on the real tables. I stopped before the SAM
-pass, as instructed. Two questions:
+Both comparison passes ran to completion (rules v2 + v1 fallback, then the SAM second pass: 1,377 photos
+cached, ~2.5 s a photo). **No default was adopted**: the plan's correctness check fails on the pooled
+median, and adopting v2 also breaks a slice-1 contract test. The tree is green (216 tests) with
+`registration_rules="v1"` still the default; the adoption commit was made and then reverted (`a7391bf`
+→ `747243b`).
 
-1. **Bare cards.** Successful photos labelled `holder == "none"`: v1 1,786 → v2 **1,153 (64.6 %)**.
-   Sleeve 650 → 1,239 and toploader 800 → 1,079 pass easily. At photo level, 1,533 of the 1,786
-   v1-`none` successes do still register in v2 (85.8 %) — 547 are simply relabelled `sleeve`/`slab`/
-   `toploader` — so the strict label count understates the recovery, but 253 v1-bare successes are lost
-   outright and 85.8 % is still under 95 %.
-2. **The correctness check is blind.** `registration_check` returns `n_baseline = 0`, `n_new = 0`,
-   `passes = true` on the real files, because `measured.parquet` does **not** carry `identity_score`
-   (`MEASURED_CARRY` in `pipeline.py` lists holder/is_back/register_quality/register_reason/
-   register_method only; the column exists in `registered.parquet`). Its `registration.overall` (6.2 %)
-   is also computed over all 167,017 corpus rows rather than the 17,348 single photos, so `focus` 3.1 % is
-   the only usable share in that block. The plan's correctness check therefore cannot approve or reject
-   anything until `identity_score` reaches `measured.parquet` and the shares use the single-photo base.
+### What the live runs produced (mismatched titles excluded)
 
-**Third finding, for the same decision:** 629 v1 successes fail under v2, and **353 of them (56 %) fail as
-`cut_off`** — 39 of those are PSA-titled, all were v1 successes with `register_quality >= 0.6`. The
-`cut_off` gate (v2, Task 4) rejects any corner within 2 px of the photo border; v1 had no such gate and
-registered these. `holder_no_inner_quad` accounts for only 38 of the losses. This is the one place where
-rules v2 is strictly worse than rules v1.
+| Measure | Rules v1 | Rules v2 (+ v1 fallback) | + SAM |
+|---|---|---|---|
+| Single-photo registration | 29.0 % (5,030/17,348) | 63.4 % (10,996/17,348) | **65.5 % (11,357/17,348)** |
+| Focus photos (`position == 0`, not mismatch) | 31.1 % (5,224) | 70.4 % | **73.4 % (7,682)** |
+| Slab photos | 10.3 % | 68.3 % | **70.2 %** |
+| PSA title-graded slab photos | 4.6 % | 68.3 % | **69.9 %** |
+| Registration method share | rules 100 % | rules 51 % / direct 44 % / rules_v1 5 % | + sam 3 % |
+| Usable PSA 8/9/10 listings (8 / 9 / 10) | 289 (40/168/81) | 1,918 (291/1,046/581) | **2,050 (313/1,109/628)** |
 
-What I did with the rest of the interrupted run: killed the orphaned SAM pass, kept the buggy rules-v2
-output as `measured_rules_v2_buggy.parquet`, refreshed the v1 baseline (`process --rules v1`,
-973 s, exit 0) into `measured_rules_v1.parquet` (old copy kept as `measured_rules_v1_preflags.parquet`),
-and ran the fixed rules-v2 pass (815 s, exit 0) into `measured_rules_v2.parquet`. Nothing was adopted and
-no default changed.
+Focus-photo registration is 73.4 %, so the Step 8 stop rule (under 60 %) does not fire.
+
+### Why adoption is blocked
+
+1. **The correctness check fails on the pooled median.** New successes' median `identity_score` 0.643 vs
+   the baseline's 0.705 → gap 0.065, over the 0.05 limit. `by_method`: `rules` PASS (n=1,394, 0.688),
+   `sam` PASS (n=286, 0.722), `direct` FAIL (n=3,892, 0.630). No new success is below 0.3.
+   **But the failure is a composition artefact.** Per holder, new versus existing successes:
+
+   | Holder | New n | New median | Baseline median | Δ |
+   |---|---|---|---|---|
+   | none | 356 | 0.724 | 0.770 | −0.046 |
+   | sleeve | 587 | 0.709 | 0.706 | +0.003 |
+   | toploader | 434 | 0.654 | 0.629 | +0.025 |
+   | slab | 4,195 | 0.633 | 0.652 | −0.019 |
+
+   Every holder is within 0.05; the pooled median falls only because 75 % of the new successes are slab
+   photos (low identity by nature: plastic between card and camera), where the baseline was 45 % bare
+   cards. The audit page (`dataset/registration_audit.html`) is there for your eye.
+
+2. **Adopting v2 breaks a slice-1 contract test.** With `registration_rules="v2"` as the default,
+   `tests/cardlab/test_measure.py::test_silhouette_sees_a_nicked_corner` fails: a bare card with a 1.5 mm
+   corner nick registers with `centering_tb` 0.269 (truth 0.5) and `silhouette_dev_mm` 3.06 (allowed
+   1.0–2.0), `px_per_mm` 13.76 (14.0). The v2 contour-based coarse quad follows the nick instead of the
+   card's true corners. That is a real geometry regression on bare cards, invisible to the identity check.
+   Slice-1 tests may not be edited, and a failing slice-1 contract test is on the standing stop list.
+
+### What I need from you
+
+- **Fix and then adopt** (my recommendation): a targeted fix so the v2 coarse quad ignores a corner nick
+  (fit each side's line to the contour between 15 % and 85 % of the side, as the mask path already does,
+  instead of letting `approxPolyDP` cut the corner), then re-run the slice-1 contract test, the rules-v2
+  pass and the check, and adopt if both pass.
+- Or **adopt v2 now** on the strength of the per-holder parity and accept that the nicked-corner
+  measurement stays wrong until a later task.
+- Or **keep v1 as the default** and run the rest of the night's live steps (Task 8, embeddings, grader) on
+  v1-registered data — which would discard the 2,050-versus-289 usable-listing gain.
+
+Nothing downstream has been started: Task 8, the embedding runs and `train-grader` all wait on this.
+
+---
 
 ---
 
