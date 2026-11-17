@@ -3,6 +3,7 @@ from pathlib import Path
 import pandas as pd
 import typer
 
+from cardlab import pipeline
 from cardlab.config import Settings, get_settings
 from cardlab.fetch import fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
@@ -68,6 +69,41 @@ def ingest() -> None:
     for reason, count in sorted(corpus["ingest_reason"].dropna().value_counts().items()):
         typer.echo(f"  ingest_reason {reason}: {count}")
     typer.echo(f"  duplicate_of set: {int(corpus['duplicate_of'].notna().sum())}")
+
+
+@app.command()
+def process() -> None:
+    """Stages 2-5: register, measure, tile, grade and score every fetched photo."""
+    settings: Settings = get_settings()
+    out = pipeline.run(settings)
+    measured = pd.read_parquet(out["measured"])
+
+    fetched = measured["ingest_ok"].fillna(False).astype(bool)
+    duplicate = (
+        pd.isna(measured["duplicate_of"])
+        if "duplicate_of" in measured.columns
+        else pd.Series([True] * len(measured), index=measured.index)
+    )
+    single = fetched & duplicate
+    n_single = int(single.sum())
+
+    def share(mask) -> float:
+        return float(mask.sum()) / n_single if n_single else 0.0
+
+    registered_share = share(single & (measured["register_quality"] >= settings.register_quality_min))
+    centering_share = share(single & measured["centering_measurable"].fillna(False).astype(bool))
+    gradable_share = share(single & measured["gradable"].fillna(False).astype(bool))
+
+    typer.echo(f"fetched single photos: {n_single}")
+    typer.echo(f"registered (register_quality >= {settings.register_quality_min}): {registered_share:.1%}")
+    typer.echo(f"measurable centering: {centering_share:.1%}")
+    typer.echo(f"gradable: {gradable_share:.1%}")
+    typer.echo("holder counts:")
+    for holder, count in measured.loc[single, "holder"].value_counts(dropna=False).items():
+        typer.echo(f"  {holder}: {count}")
+    typer.echo("register_reason counts:")
+    for reason, count in measured.loc[single, "register_reason"].value_counts(dropna=False).items():
+        typer.echo(f"  {'(ok)' if pd.isna(reason) else reason}: {count}")
 
 
 if __name__ == "__main__":

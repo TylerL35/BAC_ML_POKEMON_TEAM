@@ -78,7 +78,13 @@ def quad_metrics(quad: np.ndarray, image_shape: tuple) -> QuadMetrics:
     top, bottom, left, right = _side_lengths(q)
     w = (top + bottom) / 2.0
     h = (left + right) / 2.0
-    aspect_error = abs(w / h - CARD_ASPECT) / CARD_ASPECT
+    # A degenerate quad (two opposite corners coincide) has a zero side mean and
+    # therefore no aspect ratio; report it as infinitely far from the card aspect
+    # rather than dividing by zero so every caller's aspect gate rejects it.
+    if w == 0.0 or h == 0.0:
+        aspect_error = float("inf")
+    else:
+        aspect_error = abs(w / h - CARD_ASPECT) / CARD_ASPECT
 
     angles: list[float] = []
     for i in range(4):
