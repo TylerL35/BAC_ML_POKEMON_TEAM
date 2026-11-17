@@ -32,6 +32,7 @@ import pandas as pd
 from cardlab.config import Settings
 from cardlab.geometry import warp_matrix
 from cardlab.measure import Measurement
+from cardlab.pristine import BACK_BAND_FRAC
 from cardlab.register import Registration
 
 REGION_NAMES = [
@@ -203,13 +204,76 @@ def _glare_frac(image: np.ndarray, mask: np.ndarray) -> float:
     return float(glare[card].mean())
 
 
+def _card_frame(tile: RegionTile) -> tuple[int, int, int]:
+    """Recover ``(margin, native_w, native_h)`` from a tile's native/canonical boxes.
+
+    ``cut_regions`` writes ``canonical_box = ((x - margin) / native_w, ...)``, so the
+    box is invertible without widening ``tile_row``'s inputs: ``native_w =
+    (x1 - x0) / (cx1 - cx0)`` and ``margin = x0 - cx0 * native_w`` (and the same for
+    y / native_h). Both axes agree on the margin, so the average is taken.
+    """
+    x0, y0, x1, y1 = tile.native_box
+    cx0, cy0, cx1, cy1 = tile.canonical_box
+    nw = (x1 - x0) / (cx1 - cx0)
+    nh = (y1 - y0) / (cy1 - cy0)
+    m = ((x0 - cx0 * nw) + (y0 - cy0 * nh)) / 2.0
+    return int(round(m)), int(round(nw)), int(round(nh))
+
+
+def _frame_band_px(meas: Measurement, nw: int, nh: int) -> tuple[int, int, int, int] | None:
+    """Border band widths ``(fl, fr, ft, fb)`` in native px, matching measure.py.
+
+    For a front card the band is the card edge -> measured frame position (from
+    centering's ``borders_mm``, converted back at ``native_h / 88`` px per mm). For a
+    back the band is the outer 2.5 % (``BACK_BAND_FRAC``). ``None`` when neither is
+    reachable from the measurement (the nominal pristine frame position is not in
+    ``Measurement``).
+    """
+    if meas.borders_mm is not None:
+        ppm = nh / 88.0
+        l, r, t, b = meas.borders_mm
+        return (int(round(l * ppm)), int(round(r * ppm)), int(round(t * ppm)), int(round(b * ppm)))
+    if meas.centering_reason == "is_back":
+        bl = max(1, int(round(BACK_BAND_FRAC * nw)))
+        bt = max(1, int(round(BACK_BAND_FRAC * nh)))
+        return (bl, bl, bt, bt)
+    return None
+
+
+def _border_band_mask(
+    tile: RegionTile, m: int, nw: int, nh: int,
+    fl: int, fr: int, ft: int, fb: int,
+) -> np.ndarray:
+    """Boolean mask (tile-shaped) of the four border bands from measure._band_slices."""
+    x0, y0, x1, y1 = tile.native_box
+    w = x1 - x0
+    h = y1 - y0
+    xs = x0 + np.arange(w, dtype=np.float64) + 0.5
+    ys = y0 + np.arange(h, dtype=np.float64) + 0.5
+    px = xs[None, :]
+    py = ys[:, None]
+    band = np.zeros((h, w), dtype=bool)
+    band |= (px >= m) & (px < m + fl) & (py >= m) & (py < m + nh)
+    band |= (px >= m + nw - fr) & (px < m + nw) & (py >= m) & (py < m + nh)
+    band |= (py >= m) & (py < m + ft) & (px >= m) & (px < m + nw)
+    band |= (py >= m + nh - fb) & (py < m + nh) & (px >= m) & (px < m + nw)
+    return band
+
+
 def _whitening_frac(tile: RegionTile, meas: Measurement) -> float | None:
-    """Mean of ``meas.whitening_mask`` over the tile's in-card pixels."""
+    """Mean of ``meas.whitening_mask`` over the tile's border-band pixels."""
     if tile.name == "surface_art":
         return None
     wm = meas.whitening_mask
     if wm is None:
         return None
+
+    m, nw, nh = _card_frame(tile)
+    band_px = _frame_band_px(meas, nw, nh)
+    if band_px is None:
+        return None
+    fl, fr, ft, fb = band_px
+    band = _border_band_mask(tile, m, nw, nh, fl, fr, ft, fb)
 
     x0, y0, x1, y1 = tile.native_box
     mh, mw = wm.shape
@@ -219,10 +283,10 @@ def _whitening_frac(tile: RegionTile, meas: Measurement) -> float | None:
         return 0.0
 
     crop = wm[by0:by1, bx0:bx1]
-    band = tile.mask[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0].astype(bool)
-    if not band.any():
+    band_crop = band[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0]
+    if not band_crop.any():
         return 0.0
-    return float(crop[band].mean())
+    return float(crop[band_crop].mean())
 
 
 def _outline_dev_mm(tile: RegionTile, meas: Measurement) -> float | None:
