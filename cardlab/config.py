@@ -1,0 +1,108 @@
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(REPO_ROOT.parent / ".env", REPO_ROOT / ".env"),
+        env_prefix="CARDLAB_",
+        extra="ignore",
+    )
+
+    data_root: Path = REPO_ROOT.parent / "data"
+
+    # eBay keys keep their unprefixed names so they are shared with the rest of the repo.
+    ebay_client_id: str = Field("", validation_alias="EBAY_CLIENT_ID")
+    ebay_client_secret: str = Field("", validation_alias="EBAY_CLIENT_SECRET")
+    ebay_daily_call_cap: int = 4800
+
+    # corpus scope
+    scope_min_rarity_rank: int = 2
+    download_concurrency: int = 8
+
+    # constants, verbatim from the spec
+    card_aspect: float = 0.715882  # 63 x 88 mm
+    canon_w: int = 1024
+    canon_h: int = 1430
+    min_region_px: int = 48
+    glare_max: float = 0.35
+    register_quality_min: float = 0.6
+    px_per_mm_min: float = 8.0
+    aspect_tol: float = 0.08
+    angle_tol_deg: float = 8.0
+    area_ratio_min: float = 0.15
+    area_ratio_max: float = 0.95
+    sharpness_min_rel: float = 0.5
+    phash_max_hamming: int = 6
+
+    @property
+    def cardlab_dir(self) -> Path:
+        return self.data_root / "cardlab"
+
+    @property
+    def silver_dir(self) -> Path:
+        return self.data_root / "silver"
+
+    @property
+    def raw_ebay_dir(self) -> Path:
+        return self.cardlab_dir / "raw_ebay"
+
+    @property
+    def photos_dir(self) -> Path:
+        return self.cardlab_dir / "photos"
+
+    @property
+    def pristine_dir(self) -> Path:
+        return self.cardlab_dir / "pristine"
+
+    @property
+    def dataset_dir(self) -> Path:
+        return self.cardlab_dir / "dataset"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.cardlab_dir / "models"
+
+    @property
+    def fetch_log_path(self) -> Path:
+        return self.cardlab_dir / "fetch_log.parquet"
+
+    @property
+    def corpus_path(self) -> Path:
+        return self.cardlab_dir / "corpus.parquet"
+
+    @property
+    def registered_path(self) -> Path:
+        return self.cardlab_dir / "registered.parquet"
+
+    @property
+    def measured_path(self) -> Path:
+        return self.cardlab_dir / "measured.parquet"
+
+    @property
+    def tiles_path(self) -> Path:
+        return self.cardlab_dir / "tiles.parquet"
+
+    @property
+    def scores_path(self) -> Path:
+        return self.cardlab_dir / "scores.parquet"
+
+    @property
+    def sharpness_refs_path(self) -> Path:
+        return self.cardlab_dir / "sharpness_refs.json"
+
+    def guard_write(self, path: Path) -> Path:
+        """Return `path` resolved, refusing anything outside <data_root>/cardlab/."""
+        resolved = Path(path).resolve()
+        root = self.cardlab_dir.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise ValueError(f"cardlab refuses to write outside {root}: {resolved}")
+        return resolved
+
+
+def get_settings() -> Settings:
+    return Settings()
