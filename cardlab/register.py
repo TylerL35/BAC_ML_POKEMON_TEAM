@@ -21,6 +21,7 @@ from cardlab.geometry import (
     order_quad,
     px_per_mm,
     quad_metrics,
+    true_aspect_error,
     warp,
     warp_matrix,
 )
@@ -204,6 +205,50 @@ def _mask_iou(quad: np.ndarray, component: np.ndarray, scale: float) -> float:
     return inter / union if union else 0.0
 
 
+def _coarse_quad_from_contour(
+    component_mask: np.ndarray, scale: float
+) -> tuple[np.ndarray, float] | None:
+    """Four-point convex quad from a component's own silhouette (v2 only).
+
+    A tilted card projects to a trapezoid, which ``cv2.minAreaRect`` collapses to
+    an axis-aligned box. Instead the component's outer contour is hulled and
+    approximated with an epsilon sweep until exactly four convex points remain;
+    that quad seeds the existing band refine. Returns ``(quad, long_side)`` in
+    source pixels, or ``None`` when the silhouette is too degenerate to seed one.
+    """
+    contours, _ = cv2.findContours(
+        component_mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+    )
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    if len(contour) < 4:
+        return None
+    hull = cv2.convexHull(contour)
+    if hull is None or len(hull) < 4:
+        return None
+    _, _, bw, bh = cv2.boundingRect(hull)
+    long_side_mask = float(max(bw, bh))
+    if long_side_mask < 4.0:
+        return None
+    # The rounded 3 mm corners collapse into single vertices around 2-3 % of the
+    # long side; sweep upward from below that and take the first exact four-point
+    # convex polygon.
+    for frac in np.arange(0.005, 0.30, 0.005):
+        ap = cv2.approxPolyDP(hull, frac * long_side_mask, True)
+        if len(ap) == 4 and cv2.isContourConvex(ap):
+            quad = order_quad(ap.reshape(4, 2).astype(np.float32) / scale)
+            top = float(np.linalg.norm(quad[1] - quad[0]))
+            bottom = float(np.linalg.norm(quad[2] - quad[3]))
+            left = float(np.linalg.norm(quad[3] - quad[0]))
+            right = float(np.linalg.norm(quad[2] - quad[1]))
+            long_side = max((top + bottom) / 2.0, (left + right) / 2.0)
+            if long_side <= 0.0:
+                return None
+            return quad, long_side
+    return None
+
+
 def find_card_quad(
     img: np.ndarray, settings: Settings
 ) -> tuple[np.ndarray | None, float, float, str | None]:
@@ -237,12 +282,21 @@ def find_card_quad(
             return None, 0.0, 0.0, "multi_card"
 
     # Coarse rectangle from the largest component, scaled back to source pixels.
-    ys, xs = np.nonzero(largest_mask)
-    pts = np.stack([xs, ys], axis=1).astype(np.float32)
-    rect = cv2.minAreaRect(pts)
-    box = cv2.boxPoints(rect)
-    quad_coarse = order_quad(box / scale)
-    long_side = float(max(rect[1]) / scale)
+    # v1 keeps the minAreaRect path byte-for-byte; v2 seeds from the component's
+    # own silhouette contour so a tilted (trapezoidal) card is not collapsed to
+    # its axis-aligned bounding box.
+    if settings.registration_rules == "v2":
+        coarse = _coarse_quad_from_contour(largest_mask, scale)
+        if coarse is None:
+            return None, 0.0, 0.0, "not_convex"
+        quad_coarse, long_side = coarse
+    else:
+        ys, xs = np.nonzero(largest_mask)
+        pts = np.stack([xs, ys], axis=1).astype(np.float32)
+        rect = cv2.minAreaRect(pts)
+        box = cv2.boxPoints(rect)
+        quad_coarse = order_quad(box / scale)
+        long_side = float(max(rect[1]) / scale)
     half = _BAND_FRAC * long_side
 
     mag = _gradient_magnitude(img)
@@ -264,6 +318,28 @@ def find_card_quad(
 
     if not m.convex:
         return None, residual, iou, "not_convex"
+    if settings.registration_rules == "v2":
+        margin = float(settings.edge_margin_px)
+        h_img, w_img = img.shape[:2]
+        if (
+            float(quad[:, 0].min()) < margin
+            or float(quad[:, 0].max()) > w_img - 1.0 - margin
+            or float(quad[:, 1].min()) < margin
+            or float(quad[:, 1].max()) > h_img - 1.0 - margin
+        ):
+            return None, residual, iou, "cut_off"
+        if m.max_angle_err_deg > settings.raw_angle_tol_deg:
+            return None, residual, iou, "angle"
+        if not (settings.area_ratio_min <= m.area_ratio <= settings.area_ratio_max_v2):
+            return None, residual, iou, "area"
+        if (
+            true_aspect_error(
+                quad, img.shape[:2], settings.card_aspect, settings.focal_range
+            )
+            > settings.aspect_tol
+        ):
+            return None, residual, iou, "aspect"
+        return quad, residual, iou, None
     if m.max_angle_err_deg > settings.angle_tol_deg:
         return None, residual, iou, "angle"
     if not (settings.area_ratio_min <= m.area_ratio <= settings.area_ratio_max):
@@ -661,6 +737,17 @@ def register_photo(
 
     outer = quad
     inner, holder = find_inner_quad(img, outer, settings)
+    # v2 measures the outer shape's true (perspective-corrected) proportions, so a
+    # tilted bare card is not mistaken for a holder; v1 keeps the flat-aspect check.
+    if settings.registration_rules == "v2":
+        outer_is_holder = (
+            true_aspect_error(
+                outer, img.shape[:2], settings.card_aspect, settings.focal_range
+            )
+            > _OUTER_HOLDER_ASPECT_TOL
+        )
+    else:
+        outer_is_holder = _outer_is_holder(outer)
     if inner is not None:
         card = inner
     else:
@@ -668,7 +755,7 @@ def register_photo(
         if outside is not None:
             card = outer
             holder = outside
-        elif _outer_is_holder(outer) or holder_hint in _HOLDER_DIMS_MM:
+        elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
             return _failed("holder_no_inner_quad", holder_hint)
         else:
             card = outer

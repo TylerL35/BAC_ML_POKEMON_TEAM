@@ -130,3 +130,94 @@ def warp(img: np.ndarray, m: np.ndarray, size: tuple[int, int]) -> np.ndarray:
 def px_per_mm(quad: np.ndarray) -> float:
     """``sqrt(area_px) / sqrt(63 * 88)``."""
     return float(np.sqrt(_quad_area(quad)) / np.sqrt(CARD_W_MM * CARD_H_MM))
+
+
+def true_aspect_error(
+    quad: np.ndarray,
+    image_shape: tuple,
+    target: float = CARD_ASPECT,
+    focal_range: tuple[float, float] = (0.6, 2.0),
+) -> float:
+    """Relative error ``|w/h - target| / target`` of a quad's true proportions.
+
+    Perspective-corrected (Zhang & He, whiteboard scanning) estimate of the real
+    width/height ratio of the rectangle whose image is ``quad`` (TL, TR, BR, BL),
+    with the principal point at the image centre ``(u0, v0)``. A landscape outline
+    is compared against ``target`` and its mirror ``1 / target`` via
+    ``min(err(w/h), err(h/w))``.
+
+    Degenerate input (zero-area or self-intersecting quad, or vanishing points at
+    infinity that leave no focal-length solution) never raises: it returns
+    ``float("inf")`` so every caller's aspect gate rejects it.
+    """
+    q = np.asarray(quad, dtype=np.float64).reshape(4, 2)
+    if _quad_area(q) <= 0.0:
+        return float("inf")
+
+    h_img, w_img = int(image_shape[0]), int(image_shape[1])
+    u0 = w_img / 2.0
+    v0 = h_img / 2.0
+    long_side = float(max(h_img, w_img))
+
+    def _hom(pt: np.ndarray) -> np.ndarray:
+        return np.array([pt[0], pt[1], 1.0], dtype=np.float64)
+
+    # m1, m2, m3, m4 = homogeneous TL, TR, BL, BR (note: m3 is BL, m4 is BR).
+    m1, m2, m3, m4 = (_hom(q[i]) for i in (0, 1, 3, 2))
+
+    c14 = np.cross(m1, m4)
+    c24 = np.cross(m2, m4)
+    c34 = np.cross(m3, m4)
+
+    den_k2 = float(np.dot(c24, m3))
+    den_k3 = float(np.dot(c34, m2))
+    if abs(den_k2) < 1e-12 or abs(den_k3) < 1e-12:
+        return float("inf")
+
+    k2 = float(np.dot(c14, m3)) / den_k2
+    k3 = float(np.dot(c14, m2)) / den_k3
+    n2 = k2 * m2 - m1
+    n3 = k3 * m3 - m1
+
+    # A vanishing point whose third homogeneous coordinate is negligible next to
+    # its largest component lies effectively at infinity (its two edges are
+    # parallel). Snap it to exactly zero: a fitted quad's near-parallel edges
+    # otherwise leave a noise-level ``n[2]`` that the focal-length branch turns
+    # into a wildly wrong focal length. The focal search below then handles the
+    # one-vanishing-point case.
+    for n in (n2, n3):
+        if abs(n[2]) <= 1e-6 * max(abs(n[0]), abs(n[1]), 1.0):
+            n[2] = 0.0
+
+    def _ratio_error(ratio: float) -> float:
+        if not np.isfinite(ratio) or ratio <= 0.0:
+            return float("inf")
+        err_w_h = abs(ratio - target) / target
+        err_h_w = abs(1.0 / ratio - target) / target
+        return min(err_w_h, err_h_w)
+
+    def _error_for_f(f: float) -> float:
+        a = np.array([[f, 0.0, u0], [0.0, f, v0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        a_inv = np.linalg.inv(a)
+        b = a_inv.T @ a_inv
+        num = float(n2 @ b @ n2)
+        den = float(n3 @ b @ n3)
+        if den <= 0.0 or num < 0.0:
+            return float("inf")
+        return _ratio_error(float(np.sqrt(num / den)))
+
+    if abs(n2[2]) > 1e-9 and abs(n3[2]) > 1e-9:
+        n2x, n2y, n2z = n2
+        n3x, n3y, n3z = n3
+        f_sq = -(
+            (n2x * n3x - (n2x * n3z + n2z * n3x) * u0 + n2z * n3z * u0 * u0)
+            + (n2y * n3y - (n2y * n3z + n2z * n3y) * v0 + n2z * n3z * v0 * v0)
+        ) / (n2z * n3z)
+        if f_sq > 0.0:
+            return _error_for_f(float(np.sqrt(f_sq)))
+
+    # No usable focal length: search 15 focal values across the plausible range.
+    focal_px = np.linspace(
+        focal_range[0] * long_side, focal_range[1] * long_side, 15
+    )
+    return float(min(_error_for_f(float(f)) for f in focal_px))

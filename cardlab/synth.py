@@ -20,6 +20,8 @@ __all__ = [
     "render_card",
     "to_asset",
     "place",
+    "project_rect",
+    "place_camera",
     "nick_corner",
     "whiten_edge",
     "add_glare",
@@ -291,6 +293,107 @@ def place(
         px_per_mm=ppm,
         holder=holder,
         borders_mm=tuple(borders_mm),
+    )
+
+
+def _rotation_matrix(pitch_deg: float, yaw_deg: float, roll_deg: float) -> np.ndarray:
+    """``Rz(roll) @ Ry(yaw) @ Rx(pitch)`` with x right, y down, z into the scene."""
+    pitch = np.deg2rad(float(pitch_deg))
+    yaw = np.deg2rad(float(yaw_deg))
+    roll = np.deg2rad(float(roll_deg))
+    rx = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, np.cos(pitch), -np.sin(pitch)],
+            [0.0, np.sin(pitch), np.cos(pitch)],
+        ]
+    )
+    ry = np.array(
+        [
+            [np.cos(yaw), 0.0, np.sin(yaw)],
+            [0.0, 1.0, 0.0],
+            [-np.sin(yaw), 0.0, np.cos(yaw)],
+        ]
+    )
+    rz = np.array(
+        [
+            [np.cos(roll), -np.sin(roll), 0.0],
+            [np.sin(roll), np.cos(roll), 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    return rz @ ry @ rx
+
+
+def project_rect(
+    w_mm: float,
+    h_mm: float,
+    pitch_deg: float,
+    yaw_deg: float,
+    roll_deg: float,
+    focal_px: float,
+    canvas: tuple[int, int],
+    card_px: int = 800,
+) -> np.ndarray:
+    """Pinhole-project a ``w_mm x h_mm`` rectangle centred on the optical axis.
+
+    The rectangle sits at distance ``focal_px * h_mm / card_px`` along the optical
+    axis and is rotated by ``Rz(roll) @ Ry(yaw) @ Rx(pitch)``; the camera's focal
+    length is ``focal_px`` pixels and the principal point is the canvas centre.
+    Returns the corners as TL, TR, BR, BL ``float32``.
+    """
+    w = float(w_mm)
+    h = float(h_mm)
+    hw, hh = w / 2.0, h / 2.0
+    corners = np.array(
+        [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]], dtype=np.float64
+    )
+    corners = np.hstack([corners, np.zeros((4, 1), dtype=np.float64)])
+    r = _rotation_matrix(pitch_deg, yaw_deg, roll_deg)
+    xyz = corners @ r.T
+    z = float(focal_px) * h / float(card_px)
+    xyz[:, 2] += z
+
+    u0 = float(canvas[1]) / 2.0
+    v0 = float(canvas[0]) / 2.0
+    u = float(focal_px) * xyz[:, 0] / xyz[:, 2] + u0
+    v = float(focal_px) * xyz[:, 1] / xyz[:, 2] + v0
+    return np.stack([u, v], axis=1).astype(np.float32)
+
+
+def place_camera(
+    card: np.ndarray,
+    pitch_deg: float = 0.0,
+    yaw_deg: float = 0.0,
+    roll_deg: float = 0.0,
+    focal_px: float = 1300.0,
+    card_px: int = 800,
+    canvas: tuple[int, int] = (1600, 1600),
+    bg_bgr=(60, 90, 60),
+) -> Scene:
+    """Warp ``card`` onto a pinhole-projected quad and report ground truth.
+
+    ``scene.quad`` is the projected card's own TL, TR, BR, BL; ``px_per_mm``,
+    ``borders_mm`` and ``holder`` keep ``place``'s meanings so ``register_photo``
+    can grade the quad. Uses the same alpha-composite path as ``place``.
+    """
+    canvas_h, canvas_w = int(canvas[0]), int(canvas[1])
+    h, w = card.shape[:2]
+    ppm = h / CARD_H_MM
+
+    quad = project_rect(
+        CARD_W_MM, CARD_H_MM, pitch_deg, yaw_deg, roll_deg, focal_px, canvas, card_px
+    )
+    m = _transform(w, h, quad)
+    image = np.full((canvas_h, canvas_w, 3), bg_bgr, dtype=np.uint8)
+    _composite(image, _with_alpha(card, ppm), m)
+
+    return Scene(
+        image=image,
+        quad=quad,
+        px_per_mm=ppm,
+        holder="none",
+        borders_mm=tuple(_get_card_borders(card)),
     )
 
 
