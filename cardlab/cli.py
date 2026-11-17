@@ -10,6 +10,7 @@ from cardlab.dataset import physical_groups
 from cardlab.dataset import run as dataset_run
 from cardlab.fetch import fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
+from cardlab.qc import write_qc
 from cardlab.sources import read_b, read_cards, scope_cards
 
 app = typer.Typer(no_args_is_help=True)
@@ -144,6 +145,21 @@ def dataset() -> None:
     per_card = gradable.groupby("card_id")["photo_id"].nunique()
     typer.echo(f"cards with >= 30 gradable photos: {int((per_card >= 30).sum())}")
     typer.echo("leak check: PASS")
+
+
+@app.command()
+def qc(sample: int = 100, seed: int = 0) -> None:
+    """Slice-1 QC report: funnel, centering, duplicates, sample grid and leak check."""
+    settings: Settings = get_settings()
+    path = write_qc(settings, sample=sample, seed=seed)
+    page = path.read_text()
+    assets = settings.dataset_dir / "qc_assets"
+    typer.echo(f"qc: {path}")
+    for section in ("funnel", "centering", "duplicates", "sample", "leaks"):
+        marker = "present" if f'id="{section}"' in page else "MISSING"
+        typer.echo(f"  section #{section}: {marker}")
+    images = len(list(assets.glob("*.jpg"))) if assets.exists() else 0
+    typer.echo(f"  sample thumbnails: {images} -> {assets}")
 
 
 if __name__ == "__main__":
