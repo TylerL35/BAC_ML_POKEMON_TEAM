@@ -51,13 +51,13 @@ Full test suite after the run: **99 passed** (`.venv/bin/pytest -q`).
 |---|---|---|---|
 | M0 | every known URL fetched or explained; sha256+phash on every file | fetch log 8,833 photos + 93 pristine, all `status=ok`, **0 new** on re-run; sha256/phash non-null on all 8,833 rows | **PASS** |
 | M1 | ≥1,500 listings across ≥30 cards; sha256 every row; provenance complete | corpus 94,072 rows; **5,011 listings** with bytes (`ingest_ok`) across **93 cards** (36,090 distinct item_ids total); sha256+phash on all 9,062 fetched rows (the 85,009 `not_fetched` rows have no bytes to hash) | **PASS** |
-| M2 | ≥80 % of fetched single-card photos reach `register_quality ≥ 0.6`, per holder | overall **43.23 %** (3,687/8,529). Per holder among quads that registered: none 100 % (2,024/2,024), sleeve 99.2 % (633/638), toploader 98.9 % (614/621), slab 95.9 % (416/434) | **FAIL** (overall 43.2 % < 80 %) |
-| M3 | centering measurable on ≥90 % of registered non-full-art photos; precision check | centering measurable on **104** photos = 1.2 % of fetched single, 2.8 % of registered (3,717). Synthetic precision check: **PASS** (mean abs error 0.25 % vs ±0.50 % target; p95 0.54 % reported, not rounded) | **FAIL** (coverage 1.2 % ≪ 90 %) |
+| M2 | ≥80 % of fetched single-card photos reach `register_quality ≥ 0.6`, per holder | overall **43.23 %** (3,687/8,529). Per holder — denominator is fetched single photos of that holder: none 100 % (2,024/2,024), sleeve 98.9 % (633/640), toploader 97.9 % (614/627), slab **40.7 %** (416/1,022), unknown **0 %** (0/4,216) | **FAIL** (overall 43.2 % < 80 %; the failure concentrates in slabs — 40.7 % — and in photos whose card was never found — unknown, 0 of 4,216) |
+| M3 | centering measurable on ≥90 % of registered non-full-art photos; precision check | centering measurable on **104** photos = 1.2 % of fetched single, 2.8 % of registered (3,717). Synthetic precision check: **PASS** (mean abs error 0.25 % vs ±0.50 % target; p95 0.54 % reported, not rounded). The test-retest check is next-step N4, not slice 1, so only the synthetic check is reported here | **FAIL** (coverage 1.2 % ≪ 90 %) |
 | M4 | tile rows and masks for every gradable photo | 3,471 gradable photos; 33,453 tile rows = 3,717 registered photos × 9 regions (`corner_tl..surface_art`); every region present | **PASS** |
 | M5 | border and silhouette scores on ≥95 % of gradable photos | silhouette ≥1 score on 3,386/3,471 = **97.6 %**; border ≥1 score on 2,937/3,471 = **84.6 %** (foil cards and `surface_art` have no border score) | **FAIL** on border (84.6 % < 95 %), PASS on silhouette |
 | M6 | manifest, `by_card` split, QC from one command; leak check passes | `dataset` emits manifest + `by_card` (93 cards, folds 19/19/19/18/18) + labels; `qc` emits the report; **leak check PASS** | **PASS** |
 | M7 | (next step) ≥200 verified PSA **or** ≥500 rubric labels joined to gradable tiles | current: **0** labels at rank ≥2; 127 rank-1 labels on gradable tiles (234 label rows in the manifest, 22 physical groups) | not in slice 1 |
-| M8 | `score` answers any sv01 listing; beats most-common-grade baseline | all five scored listings returned a score; `beats_baseline = true` (held-out MAE 0.6408 vs baseline 0.7273, strict `< 0.95 ×` threshold) | **PASS** (marginal; 22 labelled listings) |
+| M8 | `score` answers any sv01 listing; beats most-common-grade baseline | all five scored listings returned a score; `beats_baseline = true` (held-out MAE 0.6408 vs baseline 0.7273, strict `< 0.95 ×` threshold). `beats_baseline` **flipped** false→true this run: Task 15's bundle had `false` on 11 labelled listings (0.4917 vs 0.3636); this run has `true` on 22 (0.6408 vs 0.7273) | **PASS** (marginal; 22 labelled listings) |
 
 ---
 
@@ -75,6 +75,10 @@ Full test suite after the run: **99 passed** (`.venv/bin/pytest -q`).
 
 - `trained_range = [8.0, 10.0]`; `label_basis = [1]` (title-declared grades only); `model_name = "hgb"`
   (HistGradientBoostingRegressor); `residual_q80 = 0.833…` (this is the interval half-width).
+- **`beats_baseline` flip:** the bundle saved by Task 15 reported `false` (n_listings 11, held-out MAE
+  0.4917 vs baseline 0.3636); this run's in-place `train` on the current manifest reports `true`
+  (n_listings 22, held-out MAE 0.6408 vs baseline 0.7273). The flip is the dataset, not the model — the
+  03:33 dataset attached more labels than the stale 02:43 bundle saw.
 - The 22 labelled listings carry grades **8.0 (×3), 9.0 (×8), 10.0 (×11)** — all point labels, zero
   range labels — on 16 cards, by holder slab 14 / sleeve 7 / toploader 1. There are no labels below 8 and
   none on raw (holder=none) cards.
@@ -127,6 +131,10 @@ The 5,094 title labels live almost entirely on slab listings whose photos did **
 | `multi_card` | 87 | 1.0 % |
 | `no_foreground` | 3 | 0.04 % |
 | `not_convex` | 2 | 0.02 % |
+
+Reconciliation: the table's `ok = 3,717` counts every quad found (`register_reason == None`), while the
+funnel's `3,687` is the subset of those quads with `register_quality ≥ 0.6` — 30 quads fall below the
+0.6 bar, so the two numbers differ.
 
 Gradable reasons: ok 3,471; `register` (registration failed) 4,842; `resolution` 121; `blur` 95.
 Centering reasons: measurable 104; not measured 4,812; `frame_occluded` 3,123; `is_back` 376;
@@ -198,12 +206,12 @@ measurable centering.
 | # | Trigger | Measured value | Verdict |
 |---|---|---|---|
 | 1 | <60 % registration success | **43.2 %** (3,687/8,529) | **FIRES** — stop and fix stage 2 (the quad method) |
-| 2 | `by_card` vs `by_photo` gap > 30 % | no `by_photo` split exists in slice 1 | not evaluable in slice 1 (M6 next-step half) |
+| 2 | `by_card` vs `by_photo` gap > 30 % | no `by_photo` split exists in slice 1 (it is next-step N4) | **not evaluable** — slice 1 builds only `by_card` |
 | 3 | centering precision test fails | synthetic check PASS: mean 0.25 % (target ±0.50 %); p95 0.54 % (reported, not rounded) | does not fire (the method is accurate; the corpus gap is coverage, not arithmetic) |
-| 4 | PSA approval denied | no PSA approval requested; no `psa_api` (rank 3) labels used — `label_basis=[1]` | not applicable |
+| 4 | PSA approval denied | no PSA approval requested; no `psa_api` (rank 3) labels used — `label_basis=[1]` | **does not fire** — not applicable (no PSA approval was requested) |
 | 5 | eBay access lost | `env-check` both names `True`; token 200; fetch, smoke and 5 score calls all succeeded | does not fire |
 | 6 | framed subset too small for RQ1 | centering measurable on **104** photos (1.2 %); `frame_occluded` 3,123 | **FIRES** — add framed cards from a second set (P2) before any centering work |
-| 7 | inner quad wrong on >10 % of audit sample for a holder | human audit **deferred** (QC grid audit pending owner review); machine proxy `holder_no_inner_quad` = 1,110/8,529 = **13.0 %** | **deferred**; proxy already above 10 % |
+| 7 | inner quad wrong on >10 % of audit sample for a holder | human audit **deferred** (QC grid audit pending owner review); machine proxy `holder_no_inner_quad` = 1,110/8,529 = **13.0 %** | **deferred** — the proxy measures a **missing** inner quad, not a wrongly placed one, so it cannot substitute for the audit |
 | 8 | first scorer does not beat the baseline | `beats_baseline = true` (0.6408 < 0.95 × 0.7273) | does not fire (marginal: 22 listings, grades {8,9,10}) |
 | 9 | held-out error much worse than seen error | held-out 0.6408 vs seen 0.6364 (gap 0.4 %) | does not fire |
 
