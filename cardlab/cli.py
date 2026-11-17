@@ -21,6 +21,7 @@ from cardlab.dataset import run as dataset_run
 from cardlab.fetch import fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
 from cardlab.qc import write_qc
+from cardlab.scorer import train as train_scorer
 from cardlab.sources import read_b, read_cards, scope_cards
 
 app = typer.Typer(no_args_is_help=True)
@@ -216,6 +217,18 @@ def dataset() -> None:
     per_card = gradable.groupby("card_id")["photo_id"].nunique()
     typer.echo(f"cards with >= 30 gradable photos: {int((per_card >= 30).sum())}")
     typer.echo("leak check: PASS")
+
+
+@app.command()
+def train() -> None:
+    """Stage 7: train the condition scorer and save the bundle under models/."""
+    settings: Settings = get_settings()
+    manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
+    bundle = train_scorer(manifest, settings)
+    out_dir = settings.guard_write(settings.models_dir / f"scorer-{bundle.version}")
+    bundle.save(out_dir)
+    typer.echo(f"scorer: {out_dir}")
+    typer.echo(json.dumps(bundle.metrics, indent=2, default=str))
 
 
 @app.command()
