@@ -5,6 +5,16 @@ import pandas as pd
 import typer
 
 from cardlab import pipeline
+from cardlab.collect import (
+    LEDGER_NAME,
+    SMOKE_DIR,
+    CallLedger,
+    DailyCapReached,
+    EbayClient,
+    collect_scope,
+    read_ebay_raw,
+)
+from cardlab.collect import smoke as smoke_run
 from cardlab.config import Settings, get_settings
 from cardlab.dataset import physical_groups
 from cardlab.dataset import run as dataset_run
@@ -30,6 +40,35 @@ def env_check() -> None:
         typer.echo(f"{path} exists: {path.exists()}")
     typer.echo(f"EBAY_CLIENT_ID set: {settings.ebay_client_id != ''}")
     typer.echo(f"EBAY_CLIENT_SECRET set: {settings.ebay_client_secret != ''}")
+
+
+def _require_ebay(settings: Settings) -> None:
+    """Stop before any request when a key name is unset; never prints a value."""
+    missing = [
+        name
+        for name, value in (
+            ("EBAY_CLIENT_ID", settings.ebay_client_id),
+            ("EBAY_CLIENT_SECRET", settings.ebay_client_secret),
+        )
+        if not value
+    ]
+    if missing:
+        typer.echo(f"{' and '.join(missing)} not set (see `cardlab env-check`).")
+        raise typer.Exit(1)
+
+
+def _ebay_client(settings: Settings) -> tuple[EbayClient, CallLedger]:
+    ledger = CallLedger(settings.raw_ebay_dir / LEDGER_NAME, settings.ebay_daily_call_cap)
+    client = EbayClient(settings.ebay_client_id, settings.ebay_client_secret, ledger)
+    return client, ledger
+
+
+def _scope(settings: Settings) -> pd.DataFrame:
+    cards = scope_cards(read_cards(settings.silver_dir), settings.scope_min_rarity_rank)
+    if cards.empty:
+        typer.echo(f"no in-scope cards in {settings.silver_dir}")
+        raise typer.Exit(1)
+    return cards
 
 
 def _file_count(directory: Path, suffix: str = "") -> int:
@@ -60,6 +99,38 @@ def fetch() -> None:
     cards = scope_cards(read_cards(settings.silver_dir), settings.scope_min_rarity_rank)
     pristine = fetch_pristine(cards, settings)
     _print_statuses("pristine", pristine["status"], _file_count(settings.pristine_dir, ".webp") - pristine_before)
+
+
+@app.command()
+def smoke() -> None:
+    """Stage 0: three Browse calls confirming the live API shape; responses kept for review."""
+    settings: Settings = get_settings()
+    _require_ebay(settings)
+    card = _scope(settings).iloc[0].to_dict()
+    client, ledger = _ebay_client(settings)
+    out_dir = settings.raw_ebay_dir / SMOKE_DIR
+    answers = smoke_run(client, card, out_dir)
+    for key, value in answers.items():
+        typer.echo(f"{key}: {value}")
+    typer.echo(f"raw responses: {out_dir}")
+    typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
+
+
+@app.command()
+def collect(pages: int = 2) -> None:
+    """Stage 0: search eBay Browse for every in-scope card and append rows for ingest."""
+    settings: Settings = get_settings()
+    _require_ebay(settings)
+    cards = _scope(settings)
+    client, ledger = _ebay_client(settings)
+    try:
+        written = collect_scope(client, cards, settings, pages=pages)
+        typer.echo(f"browse rows written: {written}")
+    except DailyCapReached as error:
+        typer.echo(f"stopped early: {error}")
+        typer.echo(f"browse rows in the raw log: {len(read_ebay_raw(settings.raw_ebay_dir))}")
+    typer.echo(f"cards searched: {len(cards)} x {pages} pages")
+    typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
 
 
 @app.command()

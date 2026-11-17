@@ -1,0 +1,500 @@
+"""Stage 0: the eBay Browse API collector, and the only other module that opens sockets.
+
+`collect` asks the Browse API for listings of each in-scope card, turns every item summary into
+one candidate row per image, and appends those rows to `raw_ebay/<set>.jsonl`; `ingest` then
+reads them through `read_ebay_raw`. Every search and item request spends one unit of a persisted
+daily ledger before it leaves, so a re-run after a crash cannot exceed the day's cap.
+
+The API shapes here follow the plan's fixtures. They are exercised with respx only: the live
+smoke test that confirms the real `conditionDescriptors` wording was deferred until the owner
+supplies the eBay keys.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pandas as pd
+
+from cardlab.config import Settings
+from cardlab.labels import GRADE_MAX, GRADE_MIN, parse_title_grade
+from cardlab.sources import CANDIDATE_COLUMNS, item_group
+
+TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
+SEARCH_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
+ITEM_URL = "https://api.ebay.com/buy/browse/v1/item/get_item_by_legacy_id"
+OAUTH_SCOPE = "https://api.ebay.com/oauth/api_scope"
+MARKETPLACE = "EBAY_US"
+CATEGORY_POKEMON = "183454"
+TOKEN_MARGIN_S = 60
+SEARCH_LIMIT = 200
+
+SOURCE = "ebay_browse"
+LEDGER_NAME = "call_ledger.json"
+RAW_NAME = "sv01.jsonl"
+SMOKE_DIR = "smoke"
+
+# sv01 holds 198 cards. A title's `NNN/198` number is the strongest identity signal eBay gives.
+SET_TOTAL = 198
+TITLE_NUMBER = re.compile(rf"\b(\d{{1,3}})\s*/\s*{SET_TOTAL}\b")
+TITLE_HASH = re.compile(r"#\s*(\d{1,3})\b")
+
+# eBay serves one size per image; the largest is s-l1600.
+IMAGE_SIZE = re.compile(r"s-l\d+(?=\.(?:jpe?g|png|webp)\b)", re.IGNORECASE)
+FULL_SIZE = "s-l1600"
+
+# Descriptor names, as the plan's fixtures spell them.
+DESCRIPTOR_GRADER = "professional grader"
+DESCRIPTOR_GRADE = "grade"
+DESCRIPTOR_CERT = "certification number"
+DESCRIPTOR_CONDITION = "card condition"
+
+# A grader's content carries its abbreviation in brackets:
+# "Professional Sports Authenticator (PSA)".
+GRADER_ABBREVIATION = re.compile(r"\(([^)]+)\)")
+# Full names that are reported without brackets.
+GRADER_NAMES = {
+    "professional sports authenticator": "PSA",
+    "beckett grading services": "BGS",
+    "certified guaranty company": "CGC",
+    "sportscard guaranty": "SGC",
+}
+
+
+class DailyCapReached(RuntimeError):
+    """The day's eBay call budget is spent; nothing further may be requested."""
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+class CallLedger:
+    """A daily count of eBay calls, persisted as `{"<UTC date>": count}`.
+
+    `spend` writes the new count before it returns, so a process that dies between the
+    reservation and the request still leaves the call spent.
+    """
+
+    def __init__(self, path: Path, daily_cap: int):
+        self.path = Path(path)
+        self.daily_cap = int(daily_cap)
+
+    def _counts(self) -> dict[str, int]:
+        if not self.path.exists():
+            return {}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(day): int(count)
+            for day, count in raw.items()
+            if isinstance(count, (int, float))
+        }
+
+    def used_today(self) -> int:
+        return self._counts().get(_utc_today(), 0)
+
+    def spend(self, n: int = 1) -> None:
+        """Reserve `n` calls for today, then persist; raise `DailyCapReached` without spending."""
+        used = self.used_today()
+        if used + n > self.daily_cap:
+            raise DailyCapReached(
+                f"eBay daily call cap reached: {used} of {self.daily_cap} used today"
+            )
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+        temporary.write_text(json.dumps({_utc_today(): used + n}), encoding="utf-8")
+        temporary.replace(self.path)
+
+
+class EbayClient:
+    """Browse API client: one cached OAuth token, one ledger unit per request."""
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        ledger: CallLedger,
+        transport: httpx.BaseTransport | None = None,
+    ):
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.ledger = ledger
+        self._transport = transport
+        self._client: httpx.Client | None = None
+        self._token: str | None = None
+        self._token_expiry: datetime | None = None
+
+    @property
+    def client(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(
+                transport=self._transport, timeout=30, follow_redirects=True
+            )
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def __enter__(self) -> "EbayClient":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def token(self) -> str:
+        """The cached application token, refreshed 60 s before it expires."""
+        now = datetime.now(timezone.utc)
+        if (
+            self._token is None
+            or self._token_expiry is None
+            or now >= self._token_expiry - timedelta(seconds=TOKEN_MARGIN_S)
+        ):
+            response = self.client.post(
+                TOKEN_URL,
+                auth=(self.client_id, self.client_secret),
+                data={"grant_type": "client_credentials", "scope": OAUTH_SCOPE},
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            response.raise_for_status()
+            body = response.json()
+            self._token = str(body["access_token"])
+            self._token_expiry = now + timedelta(seconds=int(body.get("expires_in", 7200)))
+        return self._token
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.token()}",
+            "X-EBAY-C-MARKETPLACE-ID": MARKETPLACE,
+        }
+
+    def search(
+        self,
+        q: str,
+        limit: int = SEARCH_LIMIT,
+        offset: int = 0,
+        category_id: str = CATEGORY_POKEMON,
+        fieldgroups: str | None = None,
+    ) -> dict:
+        """One item-summary search; spends one ledger unit before the request."""
+        self.ledger.spend(1)
+        params: dict[str, object] = {
+            "q": q,
+            "category_ids": category_id,
+            "limit": limit,
+            "offset": offset,
+        }
+        if fieldgroups:
+            params["fieldgroups"] = fieldgroups
+        response = self.client.get(SEARCH_URL, params=params, headers=self._headers())
+        response.raise_for_status()
+        return response.json()
+
+    def get_item(self, legacy_item_id: str) -> dict:
+        """One full item; spends one ledger unit before the request."""
+        self.ledger.spend(1)
+        response = self.client.get(
+            ITEM_URL,
+            params={"legacy_item_id": str(legacy_item_id)},
+            headers=self._headers(),
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+def _item_urls(item: dict) -> list[str]:
+    """Every image URL the item carries, primary first, blank entries skipped."""
+    urls = [str((item.get("image") or {}).get("imageUrl") or "")]
+    urls.extend(
+        str((entry or {}).get("imageUrl") or "") for entry in item.get("additionalImages") or []
+    )
+    return [url for url in urls if url]
+
+
+def image_urls(item: dict) -> list[str]:
+    """Primary image first, then `additionalImages`, each rewritten to `s-l1600`."""
+    out: list[str] = []
+    for url in _item_urls(item):
+        full = IMAGE_SIZE.sub(FULL_SIZE, url)
+        if full not in out:
+            out.append(full)
+    return out
+
+
+def _descriptor_values(item: dict) -> dict[str, str]:
+    """Descriptor name (lower-cased) -> its first value's content."""
+    values: dict[str, str] = {}
+    for descriptor in item.get("conditionDescriptors") or []:
+        if not isinstance(descriptor, dict):
+            continue
+        name = str(descriptor.get("name") or "").strip().casefold()
+        entries = descriptor.get("values") or []
+        content = entries[0].get("content") if entries and isinstance(entries[0], dict) else None
+        if name and content is not None and str(content).strip():
+            values.setdefault(name, str(content).strip())
+    return values
+
+
+def _grader_name(content: str) -> str | None:
+    """`"Professional Sports Authenticator (PSA)"` -> `"PSA"`; unknown services stay unknown."""
+    bracketed = GRADER_ABBREVIATION.search(content)
+    if bracketed:
+        return bracketed.group(1).strip().upper() or None
+    folded = content.casefold()
+    for name, abbreviation in GRADER_NAMES.items():
+        if folded.startswith(name):
+            return abbreviation
+    return None
+
+
+def _grade_value(content: str) -> float | None:
+    try:
+        grade = float(str(content).strip())
+    except (TypeError, ValueError):
+        return None
+    return grade if GRADE_MIN <= grade <= GRADE_MAX else None
+
+
+def parse_descriptors(item: dict) -> dict:
+    """`grader`, `grade`, `psa_cert` and `raw_condition` from `conditionDescriptors`."""
+    values = _descriptor_values(item)
+    grader_content = values.get(DESCRIPTOR_GRADER)
+    grader = _grader_name(grader_content) if grader_content else None
+    grade_content = values.get(DESCRIPTOR_GRADE)
+    grade = _grade_value(grade_content) if grade_content and grader else None
+    return {
+        "grader": grader,
+        "grade": grade,
+        "psa_cert": values.get(DESCRIPTOR_CERT) or None,
+        "raw_condition": values.get(DESCRIPTOR_CONDITION) or None,
+    }
+
+
+def _title_number(title: object) -> int | None:
+    match = TITLE_NUMBER.search("" if title is None else str(title))
+    return int(match.group(1)) if match else None
+
+
+def _local_number(local_id: object) -> int | None:
+    try:
+        return int(str(local_id).lstrip("0") or "0")
+    except (TypeError, ValueError):
+        return None
+
+
+def _match_confidence(title: object, local_id: object) -> str:
+    """`high` when the title's `NNN/198` or `#NNN` is this card, `mismatch`, else `no_number`."""
+    expected = _local_number(local_id)
+    number = _title_number(title)
+    if number is not None:
+        return "high" if expected is not None and number == expected else "mismatch"
+    hashed = TITLE_HASH.search("" if title is None else str(title))
+    if hashed and expected is not None and int(hashed.group(1)) == expected:
+        return "high"
+    return "no_number"
+
+
+def _item_id(item: dict) -> str:
+    legacy = item.get("legacyItemId")
+    if legacy:
+        return str(legacy)
+    return item_group(str(item.get("itemId") or ""))
+
+
+def _item_group(item: dict) -> str:
+    raw = item.get("itemId")
+    return item_group(str(raw)) if raw else _item_id(item)
+
+
+def _price_value(item: dict) -> float | None:
+    value = (item.get("price") or {}).get("value")
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _title_grade(title: object, descriptors: dict) -> tuple[str | None, float | None, str]:
+    """Grade precedence: descriptor, then title, then none."""
+    if descriptors["grade"] is not None:
+        return descriptors["grader"], descriptors["grade"], "descriptor"
+    from_title = parse_title_grade("" if title is None else str(title))
+    if from_title is not None:
+        return from_title[0], from_title[1], "title"
+    return None, None, "none"
+
+
+def parse_summary(item: dict, card: dict) -> list[dict]:
+    """One `CANDIDATE_COLUMNS` row per image of one Browse item summary."""
+    descriptors = parse_descriptors(item)
+    title = item.get("title")
+    grader, grade, grade_source = _title_grade(title, descriptors)
+    price = _price_value(item)
+    options = item.get("buyingOptions") or []
+    shared = {
+        "source": SOURCE,
+        "item_id": _item_id(item),
+        "item_group": _item_group(item),
+        "card_id": card.get("card_id"),
+        "card_set_id": card.get("set_id"),
+        "card_local_id": card.get("local_id"),
+        "match_confidence": _match_confidence(title, card.get("local_id")),
+        "title": None if title is None else str(title),
+        "price": price,
+        "ended_at": None,
+        "buying_format": options[0] if options else None,
+        "best_offer_accepted": None,
+        "seller": (item.get("seller") or {}).get("username"),
+        "grader": grader,
+        "grade_raw": grade,
+        "grade_source": grade_source,
+        "raw_condition": descriptors["raw_condition"],
+        "psa_cert": descriptors["psa_cert"],
+    }
+    urls = image_urls(item)
+    if not urls:
+        return []
+    return [{**shared, "position": position, "url": url} for position, url in enumerate(urls)]
+
+
+def _card_query(card: dict) -> str:
+    parts = [str(card.get(key) or "").strip() for key in ("name", "local_id")]
+    return " ".join(part for part in parts if part)
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    rows: list[dict] = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    return rows
+
+
+def read_ebay_raw(raw_dir: Path) -> pd.DataFrame:
+    """Every Browse row under `raw_dir`, de-duplicated on `(item_id, position)`."""
+    rows = [row for path in sorted(Path(raw_dir).glob("*.jsonl")) for row in _read_jsonl(path)]
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return pd.DataFrame({column: pd.Series(dtype=object) for column in CANDIDATE_COLUMNS})
+    for column in CANDIDATE_COLUMNS:
+        if column not in frame.columns:
+            frame[column] = None
+    frame = frame[CANDIDATE_COLUMNS].drop_duplicates(subset=["item_id", "position"], keep="first")
+    return frame.reset_index(drop=True)
+
+
+def _row_key(row: dict) -> tuple[object, object]:
+    return row.get("item_id"), row.get("position")
+
+
+def collect_scope(
+    client: EbayClient, cards: pd.DataFrame, settings: Settings, pages: int = 2
+) -> int:
+    """Search each card, appending new Browse rows to `raw_ebay/sv01.jsonl`.
+
+    Returns the number of rows written. A spent ledger stops the run with `DailyCapReached`;
+    rows found before that are already on disk.
+    """
+    raw_dir = settings.raw_ebay_dir
+    path = settings.guard_write(raw_dir / RAW_NAME)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seen = {_row_key(row) for row in read_ebay_raw(raw_dir).to_dict("records")}
+
+    written = 0
+    with path.open("a", encoding="utf-8") as handle:
+        for _, card in cards.iterrows():
+            card = card.to_dict()
+            query = _card_query(card)
+            if not query:
+                continue
+            for page in range(pages):
+                payload = client.search(
+                    query, offset=page * SEARCH_LIMIT, fieldgroups="EXTENDED"
+                )
+                for item in payload.get("itemSummaries") or []:
+                    for row in parse_summary(item, card):
+                        key = _row_key(row)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        handle.write(json.dumps(row) + "\n")
+                        written += 1
+                handle.flush()
+    return written
+
+
+def _descriptor_names(*payloads: dict) -> list[str]:
+    names: set[str] = set()
+    for payload in payloads:
+        for descriptor in payload.get("conditionDescriptors") or []:
+            if isinstance(descriptor, dict) and descriptor.get("name"):
+                names.add(str(descriptor["name"]))
+        for summary in payload.get("itemSummaries") or []:
+            if isinstance(summary, dict):
+                names.update(_descriptor_names(summary))
+    return sorted(names)
+
+
+def smoke(client: EbayClient, card: dict, out_dir: Path) -> dict:
+    """Three calls against the live API, saved under `out_dir`, answering four questions.
+
+    Answers: whether a plain search, an `EXTENDED` search and a full item carry additional
+    images, and which `conditionDescriptors` names the real API uses.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    query = _card_query(card)
+
+    basic = client.search(query)
+    (out_dir / "search.json").write_text(json.dumps(basic, indent=2), encoding="utf-8")
+    extended = client.search(query, fieldgroups="EXTENDED")
+    (out_dir / "search_extended.json").write_text(
+        json.dumps(extended, indent=2), encoding="utf-8"
+    )
+
+    summaries = [
+        item
+        for payload in (basic, extended)
+        for item in payload.get("itemSummaries") or []
+        if isinstance(item, dict)
+    ]
+    item: dict = {}
+    for summary in summaries:
+        legacy = _item_id(summary)
+        if legacy:
+            item = client.get_item(legacy)
+            break
+    (out_dir / "get_item.json").write_text(json.dumps(item, indent=2), encoding="utf-8")
+
+    def has_additional(payload: dict) -> bool:
+        return any(
+            item.get("additionalImages")
+            for item in payload.get("itemSummaries") or []
+            if isinstance(item, dict)
+        )
+
+    return {
+        "search_has_additional_images": has_additional(basic),
+        "extended_has_additional_images": has_additional(extended),
+        "get_item_image_count": len(image_urls(item)) if item else 0,
+        "descriptor_names": _descriptor_names(basic, extended, item),
+    }
