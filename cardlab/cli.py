@@ -252,28 +252,39 @@ def _load_newest_bundle(settings: Settings) -> ScorerBundle:
 
 @app.command()
 def score(
-    ref: str = typer.Argument(None, help="listing reference (digits, v1|<id>|0, or an ebay.com/itm URL)"),
-    photos: list[str] = typer.Option(None, "--photos", help="score local photos instead of fetching eBay (repeatable)"),
+    targets: list[str] = typer.Argument(None, help="listing reference (digits, v1|<id>|0, or an ebay.com/itm URL), or photo files when --photos is set"),
+    photos: bool = typer.Option(False, "--photos", help="score the positional photo files instead of fetching eBay"),
     title: str = typer.Option(None, "--title", help="listing title for card resolution (used with --photos)"),
 ) -> None:
     """Score one listing: the spec section 11a.4 answer as indented JSON."""
     settings: Settings = get_settings()
     bundle = _load_newest_bundle(settings)
     if photos:
+        if not targets:
+            typer.echo("--photos needs at least one photo file.")
+            raise typer.Exit(1)
         images = []
-        for path in photos:
+        for path in targets:
             image = _read_photo(path)
-            if image is not None:
-                images.append(image)
+            if image is None:
+                typer.echo(f"cannot read photo file: {path}")
+                raise typer.Exit(1)
+            images.append(image)
         cards = read_cards(settings.silver_dir)
         out = score_photos(images, title, bundle, settings, cards)
     else:
-        if not ref:
+        if not targets:
             typer.echo("provide a listing reference or --photos.")
+            raise typer.Exit(1)
+        if len(targets) > 1:
+            typer.echo(
+                f"unexpected extra argument(s) after the listing reference: "
+                f"{' '.join(targets[1:])}; pass a single reference, or use --photos to score local files."
+            )
             raise typer.Exit(1)
         _require_ebay(settings)
         client, _ = _ebay_client(settings)
-        out = score_listing(parse_listing_ref(ref), bundle, settings, client)
+        out = score_listing(parse_listing_ref(targets[0]), bundle, settings, client)
     typer.echo(json.dumps(out, indent=2))
 
 
