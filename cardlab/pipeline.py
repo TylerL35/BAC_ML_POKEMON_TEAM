@@ -9,6 +9,7 @@ and every stage adds columns rather than dropping rows.
 """
 from __future__ import annotations
 
+import json
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -25,12 +26,13 @@ from cardlab.config import Settings
 from cardlab.measure import Measurement, measure_photo
 from cardlab.pristine import PristineRef, load_pristine
 from cardlab.regions import build_sharpness_refs, cut_regions, region_gradable, tile_row
-from cardlab.register import Registration, register_photo
+from cardlab.register import Registration, _finalize_registration, register_photo
 
 #: stage 2 (registration) columns, in the order ``photo_columns`` returns them.
 STAGE2_COLUMNS = [
     "quad_xy", "warp_matrix", "native_w", "native_h", "orientation", "holder",
     "is_back", "identity_score", "aspect_error", "register_quality", "register_reason",
+    "register_method",
 ]
 
 #: stage 3 (measurement) columns, in the order ``photo_columns`` returns them.
@@ -41,7 +43,7 @@ STAGE3_COLUMNS = [
 
 #: stage 2 summary columns downstream stages read from ``measured.parquet``; they are
 #: computed by registration (their single writing stage) and carried forward here.
-MEASURED_CARRY = ["holder", "is_back", "register_quality", "register_reason"]
+MEASURED_CARRY = ["holder", "is_back", "register_quality", "register_reason", "register_method"]
 
 #: one row per photo and region in ``tiles.parquet`` / ``scores.parquet``.
 TILE_COLUMNS = [
@@ -76,9 +78,20 @@ def process_photo(
     pristine: PristineRef | None,
     holder_hint: str,
     settings: Settings,
+    grader_hint: str | None = None,
+    segmenter=None,
 ) -> PhotoResult:
     """Register, measure and cut the nine regions of one photo."""
-    reg = register_photo(img, pristine, holder_hint, settings)
+    reg = register_photo(
+        img, pristine, holder_hint, settings, grader_hint=grader_hint, segmenter=segmenter
+    )
+    return _photo_from_registration(img, reg, pristine, settings)
+
+
+def _photo_from_registration(
+    img: np.ndarray, reg: Registration, pristine: PristineRef | None, settings: Settings
+) -> PhotoResult:
+    """Measure and cut one already-registered photo (or keep a failed registration)."""
     if reg.quad is None:
         return PhotoResult(reg, None, [])
     meas = measure_photo(img, reg, pristine, settings)
@@ -102,6 +115,7 @@ def photo_columns(result: PhotoResult) -> dict:
         "aspect_error": reg.aspect_error,
         "register_quality": reg.register_quality,
         "register_reason": reg.register_reason,
+        "register_method": reg.register_method,
         "px_per_mm": meas.px_per_mm if meas is not None else None,
         "centering_lr": meas.centering_lr if meas is not None else None,
         "centering_tb": meas.centering_tb if meas is not None else None,
@@ -144,7 +158,7 @@ def _failed_registration(holder_hint: str, reason: str) -> Registration:
 
 
 def _process_task(task: tuple) -> tuple[int, dict, list[dict]]:
-    """One worker task: ``(index, local_path, card_id, holder_hint)`` -> result.
+    """One worker task: ``(index, local_path, card_id, holder_hint, grader_hint)``.
 
     Only lightweight columns come back across the process boundary (the native-warp
     whitening/outline arrays stay in the worker), which keeps the batch run fast.
@@ -153,14 +167,16 @@ def _process_task(task: tuple) -> tuple[int, dict, list[dict]]:
     ordinary ``register_reason == "error"`` row (quality 0.0, no measurement, no
     tiles) so the batch never drops a row and never aborts on one photo.
     """
-    index, local_path, card_id, holder_hint = task
+    index, local_path, card_id, holder_hint, grader_hint = task
     try:
         img = _read_image(local_path)
         if img is None:
             result = PhotoResult(_failed_registration(holder_hint, "unreadable"), None, [])
         else:
             pristine = _WORKER_PRISTINE.get(card_id)
-            result = process_photo(img, pristine, holder_hint, _WORKER_SETTINGS)
+            result = process_photo(
+                img, pristine, holder_hint, _WORKER_SETTINGS, grader_hint=grader_hint
+            )
     except Exception as exc:  # noqa: BLE001 - flag, never drop
         print(
             f"cardlab process: photo failed ({type(exc).__name__}: {exc})",
@@ -251,8 +267,124 @@ def _empty_stage_columns() -> tuple[dict, dict, dict, dict]:
     return reg, meas, carry, agg
 
 
-def run(settings: Settings) -> dict[str, Path]:
+#: failure reasons the segmentation fallback never retries.
+_SEGMENTER_SKIP_REASONS = ("multi_card", "cut_off", "no_foreground")
+
+
+def _segmenter_checkpoint(segmenter) -> str:
+    """The cache key's checkpoint: ``segmenter.checkpoint`` or ``segmenter.name``."""
+    checkpoint = getattr(segmenter, "checkpoint", None)
+    if checkpoint is not None:
+        return str(checkpoint)
+    return str(getattr(segmenter, "name", "segmenter"))
+
+
+def _load_sam_cache(path: Path) -> dict[tuple[str, str], dict]:
+    """``(sha256, checkpoint) -> entry`` from ``sam_cache.jsonl`` (later entries win)."""
+    cache: dict[tuple[str, str], dict] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "sha256" in entry and "checkpoint" in entry:
+                cache[(str(entry["sha256"]), str(entry["checkpoint"]))] = entry
+    return cache
+
+
+def _append_sam_cache(path: Path, entry: dict) -> None:
+    """Append one entry to ``sam_cache.jsonl`` (resumable across partial runs)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def _second_pass(
+    corpus: pd.DataFrame,
+    results: list,
+    card_ids: list,
+    holder_hints: list,
+    graders: list,
+    pristine_refs: dict,
+    settings: Settings,
+    segmenter,
+) -> None:
+    """Run the segmentation fallback over rules-rejected photos, cached by sha256.
+
+    Single-process on purpose: the SAM model stays in this (main) process. Only the
+    photos whose first-pass ``register_reason`` is a rescuable failure are touched;
+    a ``sam_cache.jsonl`` hit skips the model call entirely (zero model calls on a
+    re-run for cached photos).
+    """
+    cache_path = settings.guard_write(settings.cardlab_dir / "sam_cache.jsonl")
+    cache = _load_sam_cache(cache_path)
+    checkpoint = _segmenter_checkpoint(segmenter)
+    has_sha = "sha256" in corpus.columns
+
+    for i, result in enumerate(results):
+        if result is None:
+            continue
+        columns, _ = result
+        reason = columns["register_reason"]
+        if reason is None or reason in _SEGMENTER_SKIP_REASONS:
+            continue
+        img = _read_image(corpus["local_path"].iloc[i])
+        if img is None:
+            continue
+        pristine = pristine_refs.get(_id_str(card_ids[i]))
+        sha = (
+            str(corpus["sha256"].iloc[i])
+            if has_sha and pd.notna(corpus["sha256"].iloc[i])
+            else ""
+        )
+        key = (sha, checkpoint)
+        entry = cache.get(key)
+        if entry is not None and entry.get("quad") is not None:
+            quad = np.asarray(entry["quad"], dtype=np.float32).reshape(4, 2)
+            reg = _finalize_registration(
+                img, pristine, entry.get("holder", "unknown"), quad, register_method="sam"
+            )
+            result = _photo_from_registration(img, reg, pristine, settings)
+            results[i] = (photo_columns(result), result.tiles)
+            continue
+        if entry is not None:
+            # Negative cache: the segmenter already failed on this photo.
+            continue
+        result = process_photo(
+            img, pristine, holder_hints[i], settings,
+            grader_hint=graders[i], segmenter=segmenter,
+        )
+        reg = result.reg
+        if reg.register_method == "sam":
+            entry = {
+                "sha256": sha,
+                "checkpoint": checkpoint,
+                "quad": _floats(reg.quad),
+                "holder": reg.holder,
+                "reason": None,
+            }
+            results[i] = (photo_columns(result), result.tiles)
+        else:
+            entry = {
+                "sha256": sha,
+                "checkpoint": checkpoint,
+                "quad": None,
+                "holder": reg.holder,
+                "reason": reg.register_reason,
+            }
+        cache[key] = entry
+        _append_sam_cache(cache_path, entry)
+
+
+def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[str, Path]:
     """Run stages 2-5 over ``corpus.parquet`` and write the stage Parquet files.
+
+    ``workers=0`` runs the first pass in this process (tests, debugging); ``None``
+    keeps slice 1's worker pool. When ``segmenter`` is given, a second single-process
+    pass retries the rescuable failures through it, cached in ``sam_cache.jsonl``.
 
     Returns the five output paths keyed ``registered``, ``measured``, ``tiles``,
     ``scores`` and ``sharpness_refs``.
@@ -279,6 +411,7 @@ def run(settings: Settings) -> dict[str, Path]:
         else ["unknown"] * n
     )
     card_ids = corpus["card_id"].tolist() if "card_id" in corpus.columns else [None] * n
+    graders = corpus["grader"].tolist() if "grader" in corpus.columns else [None] * n
     pristine_refs = _load_pristine_refs(corpus, settings)
 
     # Pass 1 over photos: register, measure and cut every region row.
@@ -286,16 +419,29 @@ def run(settings: Settings) -> dict[str, Path]:
     for i in range(n):
         if process_mask[i]:
             tasks.append(
-                (i, corpus["local_path"].iloc[i], _id_str(card_ids[i]), holder_hints[i])
+                (i, corpus["local_path"].iloc[i], _id_str(card_ids[i]), holder_hints[i], graders[i])
             )
 
     results: list[tuple[dict, list[dict]] | None] = [None] * n
     if tasks:
-        with ProcessPoolExecutor(
-            initializer=_init_worker, initargs=(settings, pristine_refs)
-        ) as executor:
-            for index, columns, tiles in executor.map(_process_task, tasks):
+        if workers == 0:
+            _init_worker(settings, pristine_refs)
+            for task in tasks:
+                index, columns, tiles = _process_task(task)
                 results[index] = (columns, tiles)
+        else:
+            with ProcessPoolExecutor(
+                max_workers=workers,
+                initializer=_init_worker,
+                initargs=(settings, pristine_refs),
+            ) as executor:
+                for index, columns, tiles in executor.map(_process_task, tasks):
+                    results[index] = (columns, tiles)
+
+    if segmenter is not None:
+        _second_pass(
+            corpus, results, card_ids, holder_hints, graders, pristine_refs, settings, segmenter
+        )
 
     # Assemble every tile row (still ungraded) and the per-photo maps gradability
     # needs. ``card_id`` joins each tile to its sharpness reference.

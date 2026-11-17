@@ -24,6 +24,7 @@ from cardlab.dataset import run as dataset_run
 from cardlab.fetch import candidate_urls, fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
 from cardlab.qc import write_qc
+from cardlab.regcheck import registration_check, write_registration_audit
 from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
 from cardlab.scorer import ScorerBundle, train as train_scorer
 from cardlab.slabbench import run_slab_bench
@@ -190,10 +191,29 @@ def ingest() -> None:
 
 
 @app.command()
-def process() -> None:
+def process(
+    rules: str | None = typer.Option(
+        None, "--rules", help="registration rules: v1 or v2 (default from Settings)"
+    ),
+    segment: bool | None = typer.Option(
+        None, "--segment/--no-segment", help="run the segmentation fallback (default from Settings)"
+    ),
+) -> None:
     """Stages 2-5: register, measure, tile, grade and score every fetched photo."""
     settings: Settings = get_settings()
-    out = pipeline.run(settings)
+    if rules is not None:
+        if rules not in ("v1", "v2"):
+            typer.echo(f"--rules must be v1 or v2, got {rules!r}")
+            raise typer.Exit(2)
+        settings.registration_rules = rules
+    if segment is not None:
+        settings.segment_fallback = segment
+    segmenter = None
+    if settings.segment_fallback:
+        from cardlab.segment import Sam2Segmenter
+
+        segmenter = Sam2Segmenter(settings.sam_checkpoint)
+    out = pipeline.run(settings, segmenter=segmenter)
     measured = pd.read_parquet(out["measured"])
 
     fetched = measured["ingest_ok"].fillna(False).astype(bool)
@@ -337,6 +357,21 @@ def slab_bench(
     settings = get_settings()
     out = run_slab_bench(settings, Path(baseline), n=n, seed=seed)
     typer.echo(json.dumps(out, indent=2, default=str))
+
+
+@app.command()
+def regcheck(
+    baseline: str = typer.Argument(..., help="measured parquet with the existing-success baseline"),
+    candidate: str = typer.Argument(..., help="measured parquet with the candidate run"),
+) -> None:
+    """The registration correctness check: compare two measured parquet files."""
+    settings: Settings = get_settings()
+    base = pd.read_parquet(Path(baseline))
+    cand = pd.read_parquet(Path(candidate))
+    out = registration_check(base, cand)
+    path = write_registration_audit(settings, base, cand)
+    typer.echo(json.dumps(out, indent=2, default=str))
+    typer.echo(f"audit: {path}")
 
 
 @app.command()
