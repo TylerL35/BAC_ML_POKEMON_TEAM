@@ -47,6 +47,15 @@ class Settings(BaseSettings):
     focal_range: tuple[float, float] = (0.6, 2.0)
     slab_aspect: float = 0.60
     toploader_aspect: float = 0.7525
+    slab_inner: dict[str, dict] = {
+        g: {
+            "width_ratio": (0.70, 0.86),
+            "side_inset": (0.03, 0.20),
+            "top_inset": (0.10, 0.45),
+            "bottom_inset": (0.03, 0.20),
+        }
+        for g in ("PSA", "CGC", "BGS", "default")
+    }
     segment_fallback: bool = False
     sam_checkpoint: str = "facebook/sam2.1-hiera-tiny"
     embed_model: str = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
