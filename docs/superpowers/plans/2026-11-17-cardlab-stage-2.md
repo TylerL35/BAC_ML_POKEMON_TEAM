@@ -1,4 +1,4 @@
-# cardlab Stage 2 Implementation Plan (rev 2)
+# cardlab Stage 2 Implementation Plan (rev 3)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task (the method the project owner chose). Steps use checkbox (`- [ ]`) syntax for tracking. Read **Execution** before dispatching anything.
 
@@ -8,7 +8,9 @@
 
 **Tech Stack:** as slice 1 (Python 3.12 venv, OpenCV, NumPy, pandas/pyarrow, scikit-learn, scikit-image, typer, pytest, respx), plus `torch` and `transformers` (already declared), and SAM 2.1 through whichever of the official `sam2` package or `transformers` installs cleanly on the Mac.
 
-**Spec:** `docs/superpowers/specs/2026-11-17-cardlab-stage-2-design.md` (rev 2). It builds on `docs/superpowers/specs/2026-11-14-condition-corpus-factory-design.md` (rev 3.1) and `docs/superpowers/plans/2026-11-16-cardlab-slice-1-results.md`. Read all three. **Do not execute** `docs/superpowers/plans/2026-11-16-cardlab-stage-2.md`; this plan replaces it.
+**Rev 3 (2026-11-17 11:10 ET, owner-approved):** Task 5 is replaced by Task 5a (flag other-set listings) and Task 5b (find the card directly inside slabs); registration targets and the stop rule are measured on *focus photos* (Task 7); Task 6 records `register_method="direct"`; Task 11 reports accuracy on slab and non-slab test photos separately. Design §8 has the evidence. Tasks 1–4 are done and unaffected.
+
+**Spec:** `docs/superpowers/specs/2026-11-17-cardlab-stage-2-design.md` (rev 3). It builds on `docs/superpowers/specs/2026-11-14-condition-corpus-factory-design.md` (rev 3.1) and `docs/superpowers/plans/2026-11-16-cardlab-slice-1-results.md`. Read all three. **Do not execute** `docs/superpowers/plans/2026-11-16-cardlab-stage-2.md`; this plan replaces it.
 
 ## Execution
 
@@ -18,8 +20,8 @@
 
 | Tasks | Work | Model |
 |---|---|---|
-| 1, 2, 3, 12 | fetch, collector, live collection, `score` wiring | a lighter model is fine |
-| 4, 5, 6, 8 | true shape, slabs, segmentation, centering | strongest available |
+| 1, 2, 3, 5a, 12 | fetch, collector, live collection, other-set flag, `score` wiring | a lighter model is fine |
+| 4, 5b, 6, 8 | true shape, slabs, segmentation, centering | strongest available |
 | 7 | pipeline wiring and the adoption gate | strongest available |
 | 9 | embeddings | mid-tier or better |
 | 10, 11 | probes and the grader (leak-sensitive) | strongest available |
@@ -51,7 +53,9 @@
 | `cardlab/fetch.py`, `cardlab/collect.py` | modify | graded-first fetch; graded and deeper sweeps; galleries |
 | `cardlab/geometry.py` | modify | `true_aspect_error` |
 | `cardlab/synth.py` | modify | camera-projected scenes and opaque slabs for tests |
-| `cardlab/register.py` | modify | rules v2, holder-shaped outlines, slab inner search, segmentation fallback |
+| `cardlab/register.py` | modify | rules v2, holder-shaped outlines, direct card search for slabs, segmentation fallback |
+| `cardlab/sources.py`, `cardlab/dataset.py` | modify | other-set title flag; no labels for mismatches (Task 5a) |
+| `cardlab/slabbench.py` | create | real-photo slab benchmark and its contact sheet (Task 5b) |
 | `cardlab/segment.py` | create | segmentation model wrapper and mask-to-card selection |
 | `cardlab/regcheck.py` | create | registration correctness check and audit page |
 | `cardlab/pipeline.py` | modify | grader hint, rules setting, segmentation second pass |
@@ -74,20 +78,20 @@
   - **Correctness check:** the new photos' median `identity_score` within 0.05 of the existing successes'; at most 5 % of them below 0.3.
   - **Segmentation:** SAM 2.1; mask fill at least 0.90; area 5 %–99.5 %.
   - **Grading:** DINOv3 ConvNeXt-Tiny frozen, compared with `google/siglip2-base-patch16-384`; 32 principal components; at least 100 usable listings per grade; keep the network only with balanced accuracy at least 3 points above measurements-only.
-  - **Targets:** registration ≥ 80 %, stop under 60 %; slabs ≥ 80 %; centering ≥ 70 % of registered plain-border photos.
+  - **Targets:** registration ≥ 80 %, stop under 60 %, both on **focus photos** (rev 3: single photos at `position == 0` of listings not flagged `mismatch`; the overall share is still reported); slabs ≥ 80 %; centering ≥ 70 % of registered plain-border photos; Task 5b's real-photo slab benchmark ≥ 50 % (reported, not a stop).
   - **Stage 3 gate:** 3,000 labelled cards across 60 cards with 500 per grade.
 
 ## Plan clarifications of the design
 
 1. **True shape without a known focal length.** The design proposed falling back to a fixed focal length of 1.2 × the image's long side. Tested numerically (2026-11-17), that fallback is up to 14 % wrong when the camera's real focal length differs. When the focal length can be estimated from the four corners, it is used. When it cannot (tilt along one axis only), the outline is accepted if **any** focal length between 0.6× and 2.0× the long side makes it card-shaped. This can let a tilted slab pass as card-shaped, but the existing rule already handles that: a photo whose title says graded must have an inner card found.
-2. **Per-grader slab sizes become per-grader ratio ranges**, because real CGC and BGS sizes are unmeasured: the card's width as a fraction of the slab's width, and the inset ranges. PSA, CGC and BGS start with the same values, tunable in `config.py` once the audit page shows real slabs.
+2. *(Superseded by rev 3: Task 5b finds the card directly and needs no per-grader ranges.)* **Per-grader slab sizes become per-grader ratio ranges**, because real CGC and BGS sizes are unmeasured: the card's width as a fraction of the slab's width, and the inset ranges. PSA, CGC and BGS start with the same values, tunable in `config.py` once the audit page shows real slabs.
 3. **The segmentation model runs in the main process**, in a second pass after the worker pool. Model objects do not cross process boundaries well on macOS.
 4. **`multi_card` and `cut_off` photos never go to the segmentation model**, so it can never pick one card out of a lot or grade a card it cannot fully see.
 5. **The new grader lives beside the slice 1 scorer** (`grader.py`, saved under `models/grader-*`) instead of changing `scorer.train`, so slice 1's tests and bundles keep working. `score` prefers the newest grader.
 
 ## Review Focus
 
-1. **Glare across the slab plastic** → never taken for the card's edge; the card is still found or the reason is `holder_no_inner_quad` (Task 5).
+1. **Glare across the slab plastic** → never taken for the card's edge; the card is still found or the reason is `holder_no_inner_quad` (Task 5b).
 2. **A card cut off by the photo's edge** → `cut_off`, never registered (Task 4).
 3. **A graded title on the wrong card number** → not fetched as graded-first (Task 1).
 4. **DINOv3 weights gated on Hugging Face** → a clear "accept the licence and log in" stop, not a crash halfway through a run (Task 9).
@@ -451,32 +455,146 @@ def test_v1_is_unchanged_on_a_flat_card():
 
 ---
 
-### Task 5: Slabs — holder-shaped outlines and a card-seeking inner search
+### Task 5a: Flag listings from other sets (rev 3)
+
+> **Rev 3 (2026-11-17, owner-approved).** Real-data evidence: 752 of 3,082 downloaded PSA 8/9/10 listings (24 %) have titles naming another set (Japanese SV1V/SV1S/SV1a, Sword & Shield, Destined Rivals, Paldean Fates …). 89 of the 379 "usable" graded listings are among them. `identity_score` does not separate them (median 0.61 vs 0.71; every one is above 0.5), so the title is the defence. Run this task before Task 5b.
 
 **Files:**
-- Modify: `cardlab/synth.py`, `cardlab/register.py`, `cardlab/config.py`
-- Create: `tests/cardlab/test_register_slab.py`
+- Modify: `cardlab/sources.py`, `cardlab/collect.py`, `cardlab/dataset.py`
+- Create: `tests/cardlab/test_sources_stage2.py`
 
 **Interfaces:**
-- Produces `synth.Scene.holder_quad: np.ndarray | None = None` (new trailing field) and `synth.place_in_slab(card, grader="PSA", pitch_deg=0.0, roll_deg=0.0, glare=False, focal_px=2000.0, canvas=(1800, 1800), bg_bgr=(60, 90, 60)) -> Scene`.
-  - It draws an **opaque** slab 81 × 135 mm: body `(205, 205, 210)`, a dark 2 px outer edge, and a moulded ridge line 3 mm inside the edge.
-  - It draws a label block 75 × 22 mm starting 5 mm from the top: white, with black bars.
-  - The card sits 9 mm from each side and 13 mm from the bottom.
-  - `glare=True` adds a white (255) band 12 mm wide crossing the card's right edge diagonally.
-  - It returns `quad` (the card), `holder="slab"` and `holder_quad` (the slab).
-- Produces `Settings.slab_inner: dict[str, dict]`, default `{g: {"width_ratio": (0.70, 0.86), "side_inset": (0.03, 0.20), "top_inset": (0.10, 0.45), "bottom_inset": (0.03, 0.20)} for g in ("PSA", "CGC", "BGS", "default")}`. Insets are fractions of the slab's width (sides) or height (top, bottom), measured in the slab-rectified image.
-- Produces `register.find_outer_quad(img, settings) -> tuple[np.ndarray | None, float, float, str | None, str]`. Same as `find_card_quad`, plus `shape` ∈ {`"card"`, `"slab"`, `"toploader"`}. Under rules v2, an outline that fails the card check but passes `true_aspect_error(..., target=settings.slab_aspect)` or `target=settings.toploader_aspect` returns `reason=None` and that shape.
-- Produces `register.find_inner_card(img: np.ndarray, outer: np.ndarray, shape: str, grader: str | None, settings: Settings) -> np.ndarray | None`. Algorithm:
-  1. Rectify the outer outline to an upright `W × round(W / aspect)` image with `W = 800` and the holder's nominal aspect.
-  2. Mask glare: pixels with Lab `L > 250`, dilated by 5 px, contribute no gradient.
-  3. For each side, along 200 inward normals inside the side's inset range (from `slab_inner[grader or "default"]`, or sides/top/bottom `(0.02, 0.15)` for a toploader), collect **every** gradient peak above the slice 1 edge threshold, not just the first.
-  4. Fit up to 3 candidate lines per side by repeated RANSAC.
-  5. Score every combination of one line per side: the corners must be convex, the true shape within `aspect_tol` of a card, the width ratio inside `width_ratio`, and for slabs the top inset the largest. The cost is the mean line residual plus 10 × the shape error.
-  6. Map the cheapest passing outline back to image pixels, then refine it with the slice 1 line-fit in a band of ±1.5 % of the card's long side.
-  7. Return `None` when nothing passes.
-- Produces the new trailing parameters `register_photo(img, pristine, holder_hint, settings, grader_hint: str | None = None, segmenter=None)`. Under rules v2 it calls `find_outer_quad`. For `shape != "card"`, or when `holder_hint` is a holder, it tries `find_inner_card` first and falls back to slice 1's `find_inner_quad`. Rules v1 take the slice 1 path untouched.
+- Produces `sources.OTHER_SET: re.Pattern`, exactly:
+
+```python
+_OTHER_SET_CODES = r"PAL|OBF|PAR|MEW|PAF|TEF|TWM|SFA|SCR|SSP|PRE|JTG|DRI|BLK|WHT"
+OTHER_SET = re.compile(
+    r"\b(?:" + _OTHER_SET_CODES + r")\s*EN\b"
+    r"|PALDEA EVOLVED|OBSIDIAN FLAMES|PARADOX RIFT|PALDEAN FATES|TEMPORAL FORCES|TWILIGHT MASQUERADE"
+    r"|SHROUDED FABLE|STELLAR CROWN|SURGING SPARKS|PRISMATIC EVOLUTION|JOURNEY TOGETHER|DESTINED RIVALS"
+    r"|BLACK BOLT|WHITE FLARE|\bPOKEMON 151\b|\bSV ?151\b"
+    r"|\bJP\b|\bJPN\b|JAPANESE|\bSV1[VSA]\b|\bSV-P\b|CHINESE|KOREAN"
+    r"|\bSWSH\b|SWORD\s*(?:&|AND)\s*SHIELD",
+    re.IGNORECASE,
+)
+```
+
+- Produces `sources.other_set_title(title: object) -> bool` (`False` for `None`).
+- `collect._match_confidence(title, local_id)` returns `"mismatch"` when `other_set_title(title)`, before any number check.
+- `sources._listing_rows` and `sources._sale_rows` set `match_confidence = "mismatch"` on rows whose title is another set, so rows collected before this task are re-flagged at the next `ingest`.
+- `dataset.build_labels(corpus)` emits no label row for a corpus row whose `match_confidence == "mismatch"`, when that column exists. ("Flag, never drop": the photo stays in the corpus and manifest; it just carries no training label.)
 
 - [ ] **Step 1: Write the failing test**
+
+```python
+# tests/cardlab/test_sources_stage2.py
+import pandas as pd
+import pytest
+from cardlab.collect import _match_confidence
+from cardlab.dataset import build_labels
+from cardlab.sources import other_set_title
+
+
+@pytest.mark.parametrize("title", [
+    "2023 Pokemon SV1V Japanese Pachirisu Art Rare 084/078 PSA 10",
+    "2025 POKEMON DRI EN-DESTINED RIVALS ULTRA RARE #218 ARVEN'S MABOSSTIFF EX PSA 10",
+    "2022 POKEMON SWORD & SHIELD BRILLIANT STARS #147 PROFESSOR'S RESEARCH-HOLO PSA 9",
+    "GRADED PSA 9 2024 Pokemon PAF EN Kingambit Shiny Rare #187",
+    "PSA 10 Pokemon Quaquaval ex CSV2C-154/128 SAR S-Chinese 2025 Holo Gem Mint",
+    "Pokemon TCG 2020 SWSH Professor's Research F/A Trainer #201/202 PSA 9 Mint",
+])
+def test_other_sets_are_flagged(title):
+    assert other_set_title(title) is True
+
+
+@pytest.mark.parametrize("title", [
+    "2023 POKEMON SVI EN-SCARLET & VIOLET #248 IRON TREADS EX PSA 10",
+    "PSA 10 Gardevoir ex 245/198 Special Illustration Rare Scarlet & Violet Brand New",
+    "2023 Pokemon Scarlet & Violet Illustration Rare Fidough #213 PSA 9 Card",
+    "Miraidon ex 253/198 Scarlet & Violet Base Set Hyper Rare PSA 8",
+    None,
+])
+def test_sv01_titles_are_not_flagged(title):
+    assert other_set_title(title) is False
+
+
+def test_other_set_title_is_a_mismatch_even_with_the_right_number():
+    assert _match_confidence("2023 Pokemon SV1V Japanese Miraidon 253/198 PSA 10", "253") == "mismatch"
+    assert _match_confidence("Miraidon ex 253/198 Scarlet & Violet PSA 10", "253") == "high"
+
+
+def test_mismatch_rows_get_no_label():
+    corpus = pd.DataFrame({
+        "photo_id": ["a", "b"], "card_id": ["sv01-253"] * 2, "grader": ["PSA", "PSA"],
+        "grade_raw": [10.0, 9.0], "grade_source": ["title", "title"], "raw_condition": [None, None],
+        "label_source_rank": [3, 3], "match_confidence": ["high", "mismatch"],
+    })
+    assert build_labels(corpus).photo_id.tolist() == ["a"]
+```
+
+If `build_labels` needs columns this fixture lacks, add them with null values and say so in the report; do not change the asserted ids.
+
+- [ ] **Step 2: Run** → FAIL. **Step 3: Implement** to the Interfaces block. **Step 4: Run** → PASS; full suite PASS.
+- [ ] **Step 5: Live re-flag.** `.venv/bin/cardlab ingest && .venv/bin/cardlab dataset`. No eBay calls. Record under "Task 5a" in the results file: PSA 8/9/10 listings downloaded, total and flagged `mismatch`, by grade; and listings with a usable photo, by grade, excluding flagged ones.
+- [ ] **Step 6: Commit** — `git add cardlab tests/cardlab docs && git commit -m "feat(cardlab): flag listings whose title names another set"`.
+
+---
+
+### Task 5b: Slabs — find the card directly (rev 3)
+
+> **Rev 3 (2026-11-17, owner-approved). This replaces rev 2's Task 5** (holder outline → `find_inner_card` with per-grader inset ranges). Evidence from 50 random failed PSA slab photos (contact sheets reviewed by the owner):
+> - About 40 % fail because the slab **fills the photo** (sellers crop tight), so the foreground mask is the whole frame and the "outline" is the photo's own edge; about 20 % because the mask **leaks into a textured background** (wood, cloth, stands). Both break before any slab code runs, so an outer-outline-first design can only fix the remaining ~40 %, and Task 4's `cut_off` gate would reject the tight crops outright.
+> - In nearly every photo the **card itself has a crisp edge** against the slab's well. A prototype that searches the whole photo for the largest card-shaped quadrilateral found the card in 35 of 50, at 0.07 s a photo.
+> - Rev 2's `place_in_slab` drew the card's border (205, 205, 205) on a slab body of (205, 205, 210), so the card's edge was invisible. That is fixed below with a dark well.
+
+**Files:**
+- Modify: `cardlab/synth.py`, `cardlab/register.py`, `cardlab/cli.py`
+- Create: `cardlab/slabbench.py`, `tests/cardlab/test_register_slab.py`, `tests/cardlab/test_slabbench.py`
+
+**Interfaces:**
+- Produces `synth.Scene.holder_quad: np.ndarray | None = None` (new trailing field) and `synth.place_in_slab(card: np.ndarray | None, grader="PSA", pitch_deg=0.0, roll_deg=0.0, glare=False, focal_px=2000.0, canvas=(1800, 1800), bg_bgr=(60, 90, 60), fill_frame=False, bg_texture=False, seed=0) -> Scene`.
+  - Scale: the card is resized so the slab's 135 mm side is 70 % of the canvas's shorter side, then the flat slab is projected through a pinhole camera (`focal_px`, principal point at the canvas centre) after rotating it by `pitch_deg` about the horizontal axis and `roll_deg` about the vertical axis (as `place_camera` does).
+  - Slab: **opaque** 81 × 135 mm, body `(205, 205, 210)`, a dark `(40, 40, 40)` 2 px outer edge, a moulded ridge line `(170, 170, 175)` 3 mm inside the edge, and a white label block 75 × 22 mm starting 5 mm from the top with black bars.
+  - Card: 9 mm from each side and 13 mm from the bottom, in a **well** `(90, 90, 95)` that extends 1.5 mm beyond the card on every side.
+  - `card=None` draws the slab and label with no well and no card; `quad` is then all zeros.
+  - `glare=True` adds a white (255) band 12 mm wide crossing the card's right edge diagonally.
+  - `bg_texture=True` draws 120 random lines (seeded by `seed`, widths 1–5 px, colours 40–200 per channel) over the background before the slab.
+  - `fill_frame=True` crops the result to the slab's bounding box, so the slab touches all four photo edges; quads are shifted to match.
+  - Returns `quad` (the card), `holder="slab"`, `holder_quad` (the slab).
+- Produces `register.find_outer_quad(img, settings) -> tuple[np.ndarray | None, float, float, str | None, str]`: identical to `find_card_quad` plus `shape` ∈ {`"card"`, `"slab"`, `"toploader"`}. Under rules v2, an outline that fails the card check but has `true_aspect_error` within `aspect_tol` of `settings.slab_aspect` (or `settings.toploader_aspect`) returns `reason=None` and that shape. `find_card_quad` keeps its 4-tuple and behaviour (progress Ruling R4). Tasks 6 and 7 monkeypatch this function; keep the name and tuple.
+- Produces `register.find_card_direct(img: np.ndarray, settings: Settings) -> tuple[np.ndarray | None, str | None]` → `(quad, reason)`, `reason ∈ {None, "multi_card", "no_card_quad"}`. Algorithm (prototype-tested; constants are starting values the builder may tune only by measuring on Task 5b Step 5's benchmark, recording each change):
+  1. Work at long side 900 px. Grey → `bilateralFilter(d=7, sigmaColor=40, sigmaSpace=7)`. Glare mask: Lab `L > 250`, dilated by an 11 × 11 kernel.
+  2. For each Canny pair `(30, 90)`, `(50, 150)`, `(80, 200)`: edges, zeroed inside the glare mask, dilated 3 × 3; `findContours(RETR_LIST)`.
+  3. Per contour: convex hull; keep hulls covering 3 %–92 % of the image. `approxPolyDP` on the hull with ε = 0.01, 0.02, 0.03, 0.05 × perimeter until it gives 4 points; else skip.
+  4. Coarse corners: for each of the 4 sides, fit a line (`cv2.fitLine`, `DIST_HUBER`) to hull-boundary points (densified to 1 px spacing) lying between 15 % and 85 % along the side and within 4 % of the side's length from it; intersect neighbouring lines. This keeps rounded corners from pulling the quad in.
+  5. Keep the quad when, scaled back to source pixels: `true_aspect_error(quad, img.shape[:2], settings.card_aspect, settings.focal_range) <= settings.aspect_tol`; opposite sides differ in length by at most 1.35×; at least 70 % of 240 points sampled along its sides (60 per side, from 5 % to 95 % of each side) have an edge pixel within 3 px (working resolution); every corner is at least `edge_margin_px` inside the image.
+  6. **Lots:** if two or more kept quads that do not overlap (intersection under 5 % of the smaller) each have at least 40 % of the largest's area → `(None, "multi_card")`.
+  7. **Choose:** start from the largest kept quad. While a smaller kept quad lies inside it with all four side insets between 0.4 and 2.2 mm (millimetres from the outer quad's width ÷ 63), move to the largest such quad. This steps from the slab's well to the card, but not from the card to its art frame (about 3 mm in).
+  8. Refine with slice 1's `_refine_sides` in a band of ±1.5 % of the card's long side, intersect, and return. Nothing kept → `(None, "no_card_quad")`.
+- Produces the new trailing parameters `register_photo(img, pristine, holder_hint, settings, grader_hint: str | None = None, segmenter=None)` (Task 6 uses `segmenter`). Under rules v2:
+
+```text
+outer, _, _, reason, shape = find_outer_quad(img, settings)
+slabby = grader_hint is not None or holder_hint == "slab" or shape in ("slab", "toploader")
+if slabby and reason not in ("multi_card", "no_foreground"):
+    quad, why = find_card_direct(img, settings)
+    if quad is found  -> card = quad; holder = "slab" if (grader_hint or holder_hint == "slab" or shape == "slab")
+                         else "toploader" if shape == "toploader" else (_holder_outside(img, quad, settings) or "none")
+    elif why == "multi_card" -> fail "multi_card"
+    elif reason is None and shape != "card" -> slice 1 find_inner_quad(img, outer, settings) path
+    else -> fail "holder_no_inner_quad"
+else:
+    the rules-v2 path from Task 4, unchanged
+```
+
+  Rules v1 take the slice 1 path untouched. Registration then continues as today (portrait, orientation, back, identity, quality).
+- Produces `slabbench.sample_failed_slabs(measured: pd.DataFrame, n: int = 200, seed: int = 0) -> pd.DataFrame`: rows with `ingest_ok` true, `duplicate_of` null, `grader == "PSA"`, `grade_source == "title"`, `holder == "slab"`, a non-null `register_reason`, and `match_confidence != "mismatch"`; then `sample(min(n, len), random_state=seed)`.
+- Produces `slabbench.run_slab_bench(settings: Settings, baseline: Path, n: int = 200, seed: int = 0) -> dict` → `{"n", "found", "share", "median_identity_found_fronts", "reasons": {reason: count}}`. It runs `register_photo(img, pristine, "slab", settings, grader_hint=row.grader)` with `registration_rules="v2"` on each sampled photo ("found" = `register_quality >= 0.6`), and writes `dataset/slab_bench.html`: every sampled photo as a thumbnail at most 300 px wide with the found quad drawn, found ones first, then misses with their reason.
+- Produces CLI `cardlab slab-bench BASELINE [--n 200] [--seed 0]`, printing the dict.
+
+A working prototype of steps 1–7 (reference only) is at `.superpowers/sdd/2026-11-17-cardlab-stage-2/rev3-prototype-direct.py`. It differs from this spec in two ways: it uses a plain opposite-side ratio instead of `true_aspect_error`, and it does no refinement or lot check.
+
+- [ ] **Step 1: Write the failing tests**
 
 ```python
 # tests/cardlab/test_register_slab.py
@@ -484,9 +602,8 @@ import numpy as np
 import pytest
 from cardlab.config import Settings
 from cardlab.pristine import from_image
-from cardlab.register import register_photo
-from cardlab.synth import place, render_card, to_asset
-from cardlab.synth import place_in_slab
+from cardlab.register import find_card_direct, register_photo
+from cardlab.synth import place, place_in_slab, render_card, to_asset
 
 V2 = Settings(_env_file=None, registration_rules="v2")
 CARD = render_card(art_seed=3)
@@ -501,22 +618,46 @@ def test_card_inside_an_opaque_slab_is_found(pitch, roll):
     assert np.abs(r.quad - scene.quad).max() <= 4.0
 
 
+def test_slab_filling_the_whole_photo_is_found():
+    scene = place_in_slab(CARD, fill_frame=True)
+    r = register_photo(scene.image, REF, "slab", V2, grader_hint="PSA")
+    assert r.register_reason is None and np.abs(r.quad - scene.quad).max() <= 4.0
+
+
+def test_slab_on_a_textured_background_is_found():
+    scene = place_in_slab(CARD, roll_deg=5, bg_texture=True)
+    r = register_photo(scene.image, REF, "slab", V2, grader_hint="PSA")
+    assert r.register_reason is None and np.abs(r.quad - scene.quad).max() <= 4.0
+
+
 def test_glare_on_the_plastic_is_not_taken_for_the_card_edge():
     scene = place_in_slab(CARD, glare=True)
     r = register_photo(scene.image, REF, "slab", V2, grader_hint="PSA")
     assert r.register_reason is None and np.abs(r.quad - scene.quad).max() <= 4.0
 
 
-def test_unknown_grader_uses_the_default_ranges():
+def test_the_well_is_not_taken_for_the_card():
+    scene = place_in_slab(CARD)
+    quad, reason = find_card_direct(scene.image, V2)
+    assert reason is None and np.abs(quad - scene.quad).max() <= 4.0
+
+
+def test_unknown_grader_still_finds_the_card_in_a_slab():
     scene = place_in_slab(CARD, roll_deg=4)
     r = register_photo(scene.image, REF, "unknown", V2)
     assert r.register_reason is None and r.holder == "slab"
 
 
-def test_slab_with_no_visible_card_is_refused():
-    blank = np.zeros_like(CARD); blank[:] = (205, 205, 210)
-    r = register_photo(place_in_slab(blank).image, None, "slab", V2, grader_hint="PSA")
+def test_empty_slab_is_refused():
+    r = register_photo(place_in_slab(None).image, None, "slab", V2, grader_hint="PSA")
     assert r.quad is None and r.register_reason == "holder_no_inner_quad"
+
+
+def test_three_slabs_in_one_photo_are_a_lot():
+    a, b, c = (place_in_slab(CARD, canvas=(1800, 1800)).image for _ in range(3))
+    strip = np.hstack([a, b, c])
+    r = register_photo(strip, REF, "slab", V2, grader_hint="PSA")
+    assert r.quad is None and r.register_reason == "multi_card"
 
 
 @pytest.mark.parametrize("holder", ["sleeve", "toploader"])
@@ -526,10 +667,32 @@ def test_sleeves_and_toploaders_still_register_under_v2(holder):
     assert r.register_reason is None and r.holder == holder and np.abs(r.quad - scene.quad).max() <= 3.0
 ```
 
+```python
+# tests/cardlab/test_slabbench.py
+import pandas as pd
+from cardlab.slabbench import sample_failed_slabs
+
+
+def test_sample_keeps_only_failed_psa_slabs_from_sv01_titles():
+    base = dict(ingest_ok=True, duplicate_of=None, grader="PSA", grade_source="title",
+                holder="slab", register_reason="aspect", match_confidence="high")
+    rows = [dict(base, photo_id=f"ok{i}") for i in range(5)] + [
+        dict(base, photo_id="registered", register_reason=None),
+        dict(base, photo_id="bare", holder="none"),
+        dict(base, photo_id="cgc", grader="CGC"),
+        dict(base, photo_id="japanese", match_confidence="mismatch"),
+        dict(base, photo_id="dupe", duplicate_of="x"),
+    ]
+    out = sample_failed_slabs(pd.DataFrame(rows), n=3, seed=0)
+    assert len(out) == 3 and set(out.photo_id) <= {f"ok{i}" for i in range(5)}
+    assert len(sample_failed_slabs(pd.DataFrame(rows), n=50)) == 5
+```
+
 - [ ] **Step 2: Run** → FAIL.
-- [ ] **Step 3: Implement** to the Interfaces block.
+- [ ] **Step 3: Implement** to the Interfaces block. If a synthetic test fails, measure and report each corner's error against `scene.quad` before changing any constant; never loosen a test.
 - [ ] **Step 4: Run** → PASS; full suite PASS.
-- [ ] **Step 5: Commit** — `git add cardlab tests/cardlab && git commit -m "feat(cardlab): find the card inside slabs and toploaders (rules v2)"`.
+- [ ] **Step 5: Real-photo benchmark.** `.venv/bin/cardlab slab-bench ../data/cardlab/measured_rules_v1.parquet --n 200 --seed 0`. Record the dict under "Task 5b" in the results file, with the path to `slab_bench.html`. **Target: `share >= 0.50`** on these 200 photos that all fail today (the rest go to SAM in Task 6). Below target is reported, not a stop. If you tune a constant, re-run the benchmark and the full suite, and record before and after.
+- [ ] **Step 6: Commit** — `git add cardlab tests/cardlab docs && git commit -m "feat(cardlab): find the card directly inside slabs (rules v2)"`.
 
 ---
 
@@ -548,7 +711,7 @@ def test_sleeves_and_toploaders_still_register_under_v2(holder):
   - **Lots:** if two or more card-shaped masks that do not overlap are each at least 40 % of the largest's area, return `(None, "unknown", "multi_card")`.
   - **Choosing the card:** if a card-shaped mask sits at least 95 % inside a larger kept mask, take the innermost card-shaped mask, with `holder` from `register._classify_insets` on the insets in mm. Otherwise take the largest card-shaped mask with `holder="none"`.
   - **Nothing kept:** `(None, "unknown", "no_card_mask")`.
-- Produces `register.Registration.register_method: str = "rules"` (new trailing field). `register_photo(..., segmenter=s)` calls `card_from_masks(s.masks(img), ...)` only when the rules fail with a reason other than `multi_card`, `cut_off` or `no_foreground`. The result is refined with the slice 1 line-fit (±1.5 % band), and the rest of registration runs as normal with `register_method="sam"`.
+- Produces `register.Registration.register_method: str = "rules"` (new trailing field). `register_photo(..., segmenter=s)` calls `card_from_masks(s.masks(img), ...)` only when the rules fail with a reason other than `multi_card`, `cut_off` or `no_foreground`. The result is refined with the slice 1 line-fit (±1.5 % band), and the rest of registration runs as normal with `register_method="sam"`. Rev 3: a card found by Task 5b's `find_card_direct` gets `register_method="direct"`; every other rules success stays `"rules"`. Add one test to `tests/cardlab/test_segment.py`: `register_photo(place_in_slab(CARD).image, REF, "slab", V2, grader_hint="PSA").register_method == "direct"`.
 - Produces, in `tests/cardlab/fakes_stage2.py`:
   - `card_mask(shape, quad, radius_frac=3 / 88) -> np.ndarray`: a rounded-rectangle card silhouette warped onto `quad`;
   - `FakeSegmenter(masks: list[np.ndarray])`, with `name = "fake"`, `calls: int`, and `masks(img)` returning the stored masks.
@@ -642,7 +805,7 @@ def test_importing_segment_does_not_load_torch():
   - "New" means `register_quality >= 0.6` in `candidate` but not in `baseline`.
   - It uses front photos (`is_back` false) with a non-null `identity_score`.
   - It returns `n_baseline`, `n_new`, `median_baseline`, `median_new`, `share_new_below_0_3` and `passes` (`|median_new − median_baseline| <= 0.05` and `share_new_below_0_3 <= 0.05`).
-  - It also returns `by_method`, the same dict per `register_method`, and `registration` with the shares overall, by `holder`, and for slabs by grader.
+  - It also returns `by_method`, the same dict per `register_method`, and `registration` with the shares overall, on **focus photos** (rev 3: `position == 0` and `match_confidence != "mismatch"`, when those columns exist), by `holder`, and for slabs by grader.
 - Produces `regcheck.write_registration_audit(settings, baseline: pd.DataFrame, candidate: pd.DataFrame, per_bucket: int = 20, seed: int = 0) -> Path` → `dataset/registration_audit.html`. It shows thumbnails at most 400 px across, with the outline drawn, for each `register_method` among the new successes and for each remaining failure reason, plus the check's table.
 - Produces CLI: `cardlab process [--rules v1|v2] [--segment/--no-segment]` (defaults from `Settings`), and `cardlab regcheck BASELINE CANDIDATE` (paths to measured Parquet files), which prints the dict and writes the audit page.
 
@@ -721,7 +884,7 @@ Record both outputs in the results file.
   - **Segmentation:** change the default of `segment_fallback` to `True` only if `by_method["sam"]` passes.
   - Commit any change as `feat(cardlab): adopt registration rules v2 / segmentation fallback`, and record the decision with its numbers.
   - Re-run `.venv/bin/cardlab process && .venv/bin/cardlab dataset && .venv/bin/cardlab qc` with the adopted defaults.
-- [ ] **Step 8: Stop rule.** If overall registration is still under 60 %, write that at the top of the results file as the question for the owner, then stop the build. The audit page path goes with it.
+- [ ] **Step 8: Stop rule.** If registration on **focus photos** (rev 3) is still under 60 %, write that at the top of the results file as the question for the owner, then stop the build. The audit page path goes with it.
 
 ---
 
@@ -1011,6 +1174,7 @@ def test_probes_survive_a_round_trip(tmp_path):
     - **Leak rule:** the network variants use `nn[variant][f]` when evaluating fold `f`, and `nn[variant]["final"]` for the saved refit.
     - **Metrics:** per variant (`"measure"`, `"measure+dinov3"`, `"measure+siglip"`), `exact_metrics` on held-out rows, plus `seen` exact accuracy, `baseline` (always the most common training grade), `chosen` and `n_per_grade`.
     - **Keep rule:** choose the network variant with the higher held-out `balanced`, and keep it only if it is at least `settings.grader_keep_margin` above `"measure"`; otherwise `"measure"`.
+    - **Slab vs raw (rev 3, report only):** `metrics[variant]["by_holder"]` gives `exact_metrics` separately for held-out rows whose best front photo is in a slab and for the rest, plus each group's `n`. It never changes the keep rule. Add a test that the key exists and that the two `n` values sum to the held-out row count.
   - `GraderBundle` (dataclass): `model`, `variant`, `model_name`, `feature_columns`, `probes: ProbeSet | None`, `embed_model: str | None`, `sharpness_refs`, `trained_range`, `classes: list[float]`, `metrics`, `version`.
     - `predict(features) -> scorer.Prediction`: `score` is the expected grade rounded to 0.1; `probs` is `{"p8", "p9", "p10"}` (a grade not trained gets 0.0); `interval` is the lowest and highest grade among the fewest top grades whose probabilities sum to at least 0.8. The coverage rule is unchanged.
     - `save(directory)` and `GraderBundle.load(directory)`.
@@ -1161,11 +1325,14 @@ def test_measurement_only_grader_never_touches_the_encoder(env):
 | Measure | Slice 1 | Stage 2 |
 |---|---|---|
 | PSA listings with a usable photo, by grade (8 / 9 / 10) | 3 / 8 / 11 | |
-| Registration overall; slabs; slabs by grader | 43.2 %; 40.7 % | |
-| Registration method share (rules / segmentation) | 100 % / 0 % | |
+| Registration overall; on focus photos; slabs; slabs by grader | 43.2 %; —; 40.7 % | |
+| PSA 8/9/10 listings flagged as another set (Task 5a) | — | |
+| Slab benchmark share (Task 5b, 200 real failed slabs) | — | |
+| Registration method share (rules / direct / segmentation) | 100 % / 0 % / 0 % | |
 | Correctness check (rules v2; segmentation) | — | |
 | Centering measurable, registered plain-border photos | | |
 | Held-out exact and balanced accuracy, per variant | — | |
+| Balanced accuracy, slab vs non-slab test photos (and their n) | — | |
 | Confusion table of the saved grader | — | |
 | 10-vs-not accuracy; baseline | — | |
 | Variant saved, and why | — | |

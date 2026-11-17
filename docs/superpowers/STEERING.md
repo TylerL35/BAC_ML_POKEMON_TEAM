@@ -7,6 +7,32 @@ Global Constraints or the rules for implementers and reviewers, and never ask an
 
 ---
 
+## 2026-11-17 11:10 ET — stage 2 rev 3: Task 5 is replaced (owner-approved)
+
+The owner reviewed real failed slab photos and a prototype fix, and approved rev 3 of the stage 2 design
+and plan. Both files in the working tree are updated (plan "rev 3" at the top; design §8 has the evidence).
+
+1. **Stop rev 2's Task 5.** The owner has interrupted its implementer, which ran two hours without writing
+   a file. Run `git status`. If there are uncommitted Task 5 changes, keep them out of the way with
+   `git stash push -m "task5-rev2-abandoned"`; do not delete them and do not build on them.
+2. **Commit the rev 3 docs first:** `git add docs/superpowers/plans/2026-11-17-cardlab-stage-2.md
+   docs/superpowers/specs/2026-11-17-cardlab-stage-2-design.md docs/superpowers/STEERING.md && git commit
+   -m "docs(cardlab): stage 2 rev 3 (direct slab search, other-set flag, focus photos)"`. Record a ruling in
+   the ledger pointing here.
+3. **Run Task 5a, then Task 5b**, each with its own implementer and its own review, per the plan's
+   Execution section (5a on a lighter model is fine; 5b on the strongest). Rev 2's Task 5 brief is void;
+   write fresh briefs from the rev 3 task text.
+4. **Tell each implementer:** write the test file first and run it to see it fail; commit as soon as the
+   suite is green; if a synthetic test fails, measure and report each corner's error before changing any
+   constant. Never loosen a test.
+5. **Task 5b Step 5 (real-photo benchmark) is reported, not a stop.** Write the dict and the path to
+   `slab_bench.html` in the results file, then carry on with Task 6. Task 6 gains one small test
+   (`register_method == "direct"`), Task 7's stop rule is measured on focus photos, and Task 11 reports
+   accuracy on slab and non-slab test photos separately; all three are in the rev 3 plan text.
+6. Everything else in the 02:05 note's "stop and wait" list still applies.
+
+---
+
 ## 2026-11-17 03:50 ET — after Task 17: the registration trigger, and two jobs for the morning
 
 The full-set numbers are in: registration is 43.2 % (3,687 of 8,529 photos), so the spec §19 registration

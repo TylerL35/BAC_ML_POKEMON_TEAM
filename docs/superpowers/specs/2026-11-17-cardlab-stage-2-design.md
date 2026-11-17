@@ -1,7 +1,7 @@
-# cardlab Stage 2 — Design Spec (rev 2)
+# cardlab Stage 2 — Design Spec (rev 3)
 
 **Date:** 2026-11-17
-**Status:** Draft, agreed in conversation with the project owner on 2026-11-17; awaiting approval.
+**Status:** rev 2 approved by the owner on 2026-11-17. Rev 3 (§8, same day, after Tasks 1–4 ran) approved by the owner; §8 overrides B1a and the registration targets where they differ.
 **Supersedes:** `docs/superpowers/specs/2026-11-16-cardlab-stage-2-design.md` and its plan
 `docs/superpowers/plans/2026-11-16-cardlab-stage-2.md`. Slice 1's real-data results changed what stage 2
 has to do first; both files are kept for history and should not be executed.
@@ -126,7 +126,7 @@ checked with one call, and the graded search falls back to the title query alone
   least 2 px inside the image. A card cut off by the photo's edge is still rejected (`cut_off`), because
   its corners cannot be graded.
 
-**B1a. Slabs.** Slabs hold nearly all of the graded labels and register only 41 % of the time. Reading
+**B1a. Slabs.** *(Rev 3: the outer-outline-then-inner-search design below is replaced by a direct search for the card; see §8.1. The causes stay true.)* Slabs hold nearly all of the graded labels and register only 41 % of the time. Reading
 `cardlab/register.py` (2026-11-17) shows three causes:
 
 1. **The slab outline is rejected before anyone looks inside it.** `find_card_quad` applies the card-shape
@@ -319,3 +319,76 @@ compared with SigLIP 2; fine-tuning later; the DINOv3 licence.
 **Left to the builder:** the SAM checkpoint size (chosen by the correctness check); batch sizes and device
 handling; cache layout; how the audit pages look; the scorer's model type, by held-out results; command and
 argument names; module layout.
+
+## 8. Revision 3 (2026-11-17, owner-approved)
+
+Written after phase A ran (Tasks 1–3) and rules v2 for the card's own outline landed (Task 4). Phase A
+grew the corpus to 17,348 single photos and 3,123 downloaded PSA 8/9/10 listings, but registration fell
+to 29.0 % (slabs 10.3 %, PSA slabs 4.6 %), leaving 379 graded listings with a usable photo. The owner
+reviewed contact sheets of 50 random failed PSA slab photos and a prototype fix, and approved these
+changes.
+
+### 8.1 Slabs: find the card directly
+
+**Evidence (50 random failed PSA slab photos, 2026-11-17).** The failures start before any slab code runs,
+in the foreground mask (flood fill from the photo's border):
+
+| What happens | Share |
+|---|---|
+| The slab fills the photo (tight seller crops): the mask is the whole frame, and the measured "outline" is the photo's own edge (shape 0.59–0.60 = the photo's proportions) | about 40 % |
+| The mask leaks into a textured background (wood, cloth, stands) | about 20 % |
+| A clean slab outline, rejected for its shape or searched inward to the slab's frame instead of the card | about 40 % |
+
+An outer-outline-first design (rev 2's B1a) can only reach the last group, and Task 4's `cut_off` gate
+rejects tight crops outright. But in nearly every photo the card has a crisp edge against the slab's well,
+and the card is the largest card-shaped quadrilateral in the photo (the slab body and label are the wrong
+shape). A prototype that searches the whole photo for it, with glare masking, edge-support checks and a
+"step in from the well to the card" rule, found the card in 35 of the 50 at 0.07 s a photo.
+
+**Change.** When the title is graded, the holder hint is a slab, or the outer outline is slab- or
+toploader-shaped, registration searches the whole photo for the card directly (`find_card_direct`, plan
+Task 5b) and only falls back to slice 1's inner search when that finds nothing. Lots of slabs are refused
+as `multi_card`. `register_method` records `direct` for these. Per-grader slab sizes are no longer needed.
+SAM 2.1 (B2) still runs on what remains.
+
+**Real-photo benchmark.** Synthetic slabs always sit on clean backgrounds, which is why synthetic tests
+pass while real photos fail. A fixed sample of 200 real failed PSA slab photos (seed 0, from the rules-v1
+baseline, other-set listings excluded) is re-registered and drawn on a contact sheet
+(`dataset/slab_bench.html`). Target: at least 50 % found by the rules alone; reported, not a stop.
+
+The synthetic slab is also corrected: rev 2's drew the card's border in the slab body's colour, so the
+card's edge was invisible. The card now sits in a dark well 1.5 mm wide, as real slabs show it.
+
+### 8.2 Listings from other sets
+
+752 of 3,082 downloaded PSA 8/9/10 listings (24 %) have titles naming another set: Japanese (SV1V, SV1S,
+SV1a), Sword & Shield, Destined Rivals, Paldean Fates and others. 89 of the 379 "usable" listings are among
+them. They get through because their titles carry no `NNN/198` number to contradict, and `identity_score`
+does not separate them (median 0.61 against 0.71; all above 0.5), since the same Pokémon's art differs only
+slightly across sets and languages.
+
+**Change.** A title naming another set makes the listing `match_confidence = "mismatch"` (plan Task 5a has
+the exact pattern, checked on 25 random flagged titles, all correct). Mismatched listings stay in the corpus
+(flag, never drop), are not fetched as graded-first, and carry no training label. The correctness check's
+`identity_score` thresholds are kept for what they catch (non-cards, wrong shapes), but they are not a
+wrong-card filter.
+
+### 8.3 Registration targets on the photos that matter
+
+Phase A added many gallery photos (extra angles, backs, seller logos and notice cards). The registration
+targets and the stop rule (§3, §5.2) are now measured on **focus photos**: each listing's main photo
+(`position == 0`) for listings not flagged `mismatch`. The overall share is still reported.
+
+### 8.4 Slab photos in training, raw photos in use
+
+Nearly every label comes from a card photographed through slab plastic, while the listings to be scored
+are mostly bare, sleeved or toploaded. The grader is therefore also judged separately on held-out photos
+in slabs and not in slabs (`by_holder`, report only). A large gap is a finding for the results file and
+the stage 3 recommendation; it does not change the keep rule.
+
+### 8.5 Whose call
+
+**The owner's:** replace B1a with the direct search; filter other-set titles; focus photos for the targets;
+the slab-vs-raw check. **The spec writer's:** the prototype's constants as starting values (tunable only by
+the real-photo benchmark), the 50 % benchmark target, the focus-photo definition, and the title pattern.
+
