@@ -1,11 +1,9 @@
 from cardlab.config import Settings
 
 
-def test_stage2_defaults_reflect_the_adopted_rules_and_fallback():
-    # Task 7 Step 7 adopted both after the correctness check; before adoption these
-    # defaults were "v1" / False (see the results file's adoption ruling).
+def test_stage2_defaults_keep_slice1_behaviour():
     s = Settings(_env_file=None)
-    assert (s.registration_rules, s.segment_fallback) == ("v2", True)
+    assert (s.registration_rules, s.segment_fallback) == ("v1", False)
     assert (s.raw_angle_tol_deg, s.area_ratio_max_v2, s.edge_margin_px) == (25.0, 0.995, 2)
     assert s.focal_range == (0.6, 2.0) and (s.slab_aspect, s.toploader_aspect) == (0.60, 0.7525)
     assert s.embed_model == "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
