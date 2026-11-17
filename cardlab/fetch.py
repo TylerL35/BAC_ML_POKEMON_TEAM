@@ -226,15 +226,34 @@ def _item_sort_key(item_id: object) -> tuple[int, int | str]:
         return (1, text)
 
 
-def _limit_browse(browse: pd.DataFrame, limit_per_card: int) -> pd.DataFrame:
+def _limit_browse(
+    browse: pd.DataFrame,
+    limit_per_card: int | None,
+    keep: set[tuple[str, str]] | None = None,
+) -> pd.DataFrame:
     """At most `limit_per_card` distinct Browse `item_id`s per `card_id`, lowest id first.
 
-    Every URL (position) of a kept listing is retained.
+    Every URL (position) of a kept listing is retained. The `(card_id, item_id)` pairs in
+    `keep` are always retained and do not count against the cap.
     """
-    if limit_per_card is None or limit_per_card <= 0 or browse.empty:
+    if browse.empty:
         return browse
-    kept: set[tuple[object, object]] = set()
-    for card_id, group in browse.groupby("card_id", sort=False):
+    if limit_per_card is None or limit_per_card <= 0:
+        return browse
+    keep_pairs = {(str(card_id), str(item_id)) for card_id, item_id in (keep or set())}
+    card_ids = browse["card_id"].tolist()
+    item_ids = browse["item_id"].tolist()
+    pinned = [
+        (str(card_id), str(item_id)) in keep_pairs
+        for card_id, item_id in zip(card_ids, item_ids)
+    ]
+    kept: set[tuple[object, object]] = {
+        (card_id, item_id)
+        for card_id, item_id, is_pinned in zip(card_ids, item_ids, pinned)
+        if is_pinned
+    }
+    rest = browse[[not is_pinned for is_pinned in pinned]]
+    for card_id, group in rest.groupby("card_id", sort=False):
         ids = sorted(
             (value for value in group["item_id"].dropna().unique() if value is not None),
             key=_item_sort_key,
@@ -242,17 +261,42 @@ def _limit_browse(browse: pd.DataFrame, limit_per_card: int) -> pd.DataFrame:
         kept.update((card_id, item_id) for item_id in ids)
     mask = [
         (card_id, item_id) in kept
-        for card_id, item_id in zip(browse["card_id"].tolist(), browse["item_id"].tolist())
+        for card_id, item_id in zip(card_ids, item_ids)
     ]
     return browse[mask].reset_index(drop=True)
 
 
-def candidate_urls(settings: Settings, limit_per_card: int | None = None) -> list[str]:
+def graded_item_ids(
+    browse: pd.DataFrame, grades: tuple[float, ...]
+) -> set[tuple[str, str]]:
+    """`(card_id, item_id)` pairs whose title carries a PSA grade in `grades`.
+
+    The listing must name the right card number: `match_confidence != "mismatch"`.
+    """
+    if browse.empty:
+        return set()
+    grade_raw = pd.to_numeric(browse["grade_raw"], errors="coerce")
+    mask = (
+        (browse["grader"] == "PSA")
+        & (browse["match_confidence"] != "mismatch")
+        & grade_raw.isin(list(grades))
+    )
+    return {
+        (str(card_id), str(item_id))
+        for card_id, item_id in zip(browse.loc[mask, "card_id"], browse.loc[mask, "item_id"])
+    }
+
+
+def candidate_urls(
+    settings: Settings, limit_per_card: int | None = None, graded_first: bool = True
+) -> list[str]:
     """Every candidate URL in fetch order: B's silver URLs first, then collected Browse URLs.
 
     Browse URLs are de-duplicated after B's. `limit_per_card` bounds how many distinct
     Browse `item_id`s per `card_id` contribute (lowest id first, every URL of a kept
-    listing); B's rows are never limited. `None` means no limit.
+    listing); B's rows are never limited. `None` means no limit. With `graded_first`,
+    listings carrying a PSA grade in `settings.graded_grades` are always kept and do not
+    count against the cap.
     """
     urls: list[str] = [
         value
@@ -261,7 +305,8 @@ def candidate_urls(settings: Settings, limit_per_card: int | None = None) -> lis
     ]
     browse = _browse_rows(settings)
     if not browse.empty:
-        browse = _limit_browse(browse, limit_per_card)
+        keep = graded_item_ids(browse, settings.graded_grades) if graded_first else None
+        browse = _limit_browse(browse, limit_per_card, keep=keep)
         urls.extend(
             value for value in browse["url"].tolist() if isinstance(value, str) and value
         )

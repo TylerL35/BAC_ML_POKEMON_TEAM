@@ -39,6 +39,25 @@ class Settings(BaseSettings):
     sharpness_min_rel: float = 0.5
     phash_max_hamming: int = 6
 
+    # stage 2: registration rules, collection and the grader
+    registration_rules: str = "v1"
+    raw_angle_tol_deg: float = 25.0
+    area_ratio_max_v2: float = 0.995
+    edge_margin_px: int = 2
+    focal_range: tuple[float, float] = (0.6, 2.0)
+    slab_aspect: float = 0.60
+    toploader_aspect: float = 0.7525
+    segment_fallback: bool = False
+    sam_checkpoint: str = "facebook/sam2.1-hiera-tiny"
+    embed_model: str = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
+    embed_compare_model: str = "google/siglip2-base-patch16-384"
+    collect_max_pages: int = 5
+    graded_search_filter: str = "conditionIds:{2750}"
+    graded_grades: tuple[float, ...] = (8.0, 9.0, 10.0)
+    probe_components: int = 32
+    grader_min_per_grade: int = 100
+    grader_keep_margin: float = 0.03
+
     @property
     def cardlab_dir(self) -> Path:
         return self.data_root / "cardlab"
@@ -66,6 +85,10 @@ class Settings(BaseSettings):
     @property
     def models_dir(self) -> Path:
         return self.cardlab_dir / "models"
+
+    @property
+    def embeddings_dir(self) -> Path:
+        return self.cardlab_dir / "embeddings"
 
     @property
     def fetch_log_path(self) -> Path:

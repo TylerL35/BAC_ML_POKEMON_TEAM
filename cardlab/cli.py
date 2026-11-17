@@ -93,13 +93,18 @@ def fetch(
     limit_per_card: int | None = typer.Option(
         None, "--limit-per-card", help="Fetch at most N distinct Browse listings per card."
     ),
+    graded_first: bool = typer.Option(
+        True,
+        "--graded-first/--no-graded-first",
+        help="Fetch every PSA-graded listing in the graded grades regardless of --limit-per-card.",
+    ),
 ) -> None:
     """Stage 0: download every candidate image and the pristine card assets."""
     settings: Settings = get_settings()
     photos_before = _file_count(settings.photos_dir)
     pristine_before = _file_count(settings.pristine_dir, ".webp")
 
-    urls = candidate_urls(settings, limit_per_card)
+    urls = candidate_urls(settings, limit_per_card, graded_first)
     log = fetch_urls(urls, settings)
     _print_statuses("photos", log["status"], _file_count(settings.photos_dir) - photos_before)
 
