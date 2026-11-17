@@ -36,6 +36,133 @@ keeps every PSA 8/9/10 listing outside `--limit-per-card` via `--graded-first` (
 
 ## Task 3: Phase A live run — collect, fetch and the rules-v1 baseline
 
+No code changed. Every number below is read from the Parquet/JSONL files under `data/cardlab/` or printed
+by the command named next to it. Raw outputs are in
+`.superpowers/sdd/2026-11-17-cardlab-stage-2/logs/step*.log`.
+
+### Commands (each one at a time, each finished)
+
+| Step | Command | Exit | Wall time | Effect |
+|---|---|---|---|---|
+| 1 | `cardlab env-check` | 0 | 2.5 s | `EBAY_CLIENT_ID set: True`, `EBAY_CLIENT_SECRET set: True` |
+| 2 | `EbayClient.search("Miraidon ex 253 PSA", limit=50, filter="conditionIds:{2750}")` | 0 | 1.5 s | **37 items** → the graded filter works; `CARDLAB_GRADED_SEARCH_FILTER` left at `conditionIds:{2750}` |
+| 3 | `cardlab collect --graded` | 0 | 3.7 s | 0 rows, **0 calls** (the graded sweep was already complete) |
+| 3 | `cardlab collect` | 0 | 5 m 11 s | 68,031 rows, **348 calls** |
+| 3 | `cardlab ingest` | 0 | 5.0 s | corpus 167,017 rows, `ingest_ok` 9,076 |
+| 3 | `cardlab galleries` | 0 | 21 m 52 s | **3,042 item calls**, 3,044 `ok` lines in `galleries.jsonl` |
+| 4 | `cardlab fetch --limit-per-card 25` | 0 | 4 m 6 s | 17,953 photo rows `ok`, **8,819 new files**; pristine 93 `ok`, 0 new |
+| 4 | `cardlab ingest && cardlab process && cardlab dataset` | 0 | 8 m 8 s | `ingest_ok` 18,318; 17,348 single photos; manifest 45,945 rows / 5,105 photos; labels 10,023; leak check PASS |
+| 4 | `cp measured.parquet measured_rules_v1.parquet` | 0 | — | 167,017 rows, 11.5 MB, the Task 7 baseline |
+| 5 | `.venv/bin/pytest -q` | 0 | 47 s | **108 passed** |
+
+### Listings and photos per source
+
+| Source | Corpus rows | Listings in the corpus | Fetched photos (`ingest_ok`) | Listings downloaded |
+|---|---|---|---|---|
+| `ebay_browse` | 164,250 | 63,597 | 15,552 | 6,232 |
+| `soldcomps_listing` | 1,575 | 1,575 | 1,575 | 1,575 |
+| `soldcomps_sale` | 1,192 | 1,192 | 1,191 | 1,191 |
+| **total** | **167,017** | **66,364** | **18,318** | **8,998** |
+
+17,348 of the 18,318 fetched rows are single photos (970 carry `duplicate_of`), i.e. 17,348 files in
+`photos/` at 7.4 GB. Sweeps this run: 348 `general` records; `graded` stayed at 95 with 0 new calls.
+
+### PSA-graded listings by grade (grade read from the title; `grader == "PSA"`)
+
+| PSA grade | Listings collected | Listings downloaded |
+|---|---|---|
+| 8 | 393 | 388 |
+| 9 | 1,473 | 1,454 |
+| 10 | 1,291 | 1,281 |
+| **8 / 9 / 10** | **3,157** | **3,123** |
+| other PSA grades (1–7, 8.5) | 99 | 19 |
+
+Slice 1 collected 1,462 PSA 8/9/10 listings; the graded sweep plus deeper general paging plus the
+25-per-card cap with `--graded-first` brought every one of them onto disk except 34, and all 34 are the
+`match_confidence == "mismatch"` listings that graded-first is defined to skip.
+
+### Registration (rules v1; `register_quality >= 0.6`)
+
+Overall: **5,030 of 17,348 single photos = 29.0 %** (slice 1: 3,687 of 8,529 = 43.2 %; the count of
+registered photos rose 36 %, the share fell because the 8,819 new photos (gallery angles and backs, plus
+deeper general paging) are mostly extra views of one listing).
+
+By holder — denominator is the fetched single photos of that holder:
+
+| Holder | Photos | Registered | Share | Slice 1 share |
+|---|---|---|---|---|
+| none (bare) | 2,468 | 2,468 | 100.0 % | 100 % |
+| sleeve | 889 | 873 | 98.2 % | 98.9 % |
+| toploader | 919 | 885 | 96.3 % | 97.9 % |
+| slab | 7,779 | 804 | **10.3 %** | 40.7 % |
+| unknown (card not found) | 5,293 | 0 | 0.0 % | 0 % |
+
+By position, for scale: position 0 (the listing's main photo) 2,923 of 8,660 = 33.8 %; positions 1, 2 and
+3+ register at 30.2 %, 14.1 % and 14.3 %.
+
+Slabs by grader (holder `slab`, grade read from the title):
+
+| Grader | Slab photos | Registered | Share |
+|---|---|---|---|
+| PSA | 7,089 | 326 | **4.6 %** |
+| CGC | 120 | 6 | 5.0 % |
+| ACE | 37 | 7 | 18.9 % |
+| BGS | 11 | 2 | 18.2 % |
+| SGC | 32 | 1 | 3.1 % |
+| TAG | 8 | 0 | 0.0 % |
+| no title grade | 482 | 462 | 95.9 % |
+
+The last row is a classifier artefact, not a slab result: 482 photos the holder stage calls `slab` carry no
+grade in the title and 95.9 % of them register, so the holder label is too loose for bare cards with wide
+margins. It does not move the PSA rows, which are title-graded.
+
+PSA 8/9/10 photos, restriction to the graded slices this plan exists for:
+
+| Grade | Single photos | Registered | Share |
+|---|---|---|---|
+| 8 | 871 | 66 | 7.6 % |
+| 9 | 3,457 | 256 | 7.4 % |
+| 10 | 2,953 | 209 | 7.1 % |
+| **8/9/10** | **7,281** | **531** | **7.3 %** |
+
+All title-graded photos together (`grader` set, any grader): 7,521 single photos, 549 registered = 7.3 %.
+
+### Labelled listings with a usable photo, by grade
+
+"Usable" = at least one single photo with `register_quality >= 0.6`. Listed by the grade in the title:
+
+| PSA grade | Listings with a usable (registered) photo | of which with a `gradable` photo |
+|---|---|---|
+| 8 | 46 | 45 |
+| 9 | 187 | 178 |
+| 10 | 146 | 130 |
+| **8 / 9 / 10** | **379** | **353** |
+
+Goal §3 asks for 1,000 such listings; phase A reached 379 on rules v1, which is the gap tasks 5–7 exist to
+close. Centering is measurable on 199 single photos = **1.1 %** (slice 1: 1.2 %); `gradable` on 4,732 =
+27.3 %.
+
+### Cost and disk
+
+- **eBay calls used today: 3,689 of 4,800** (`raw_ebay/call_ledger.json` → `{"2026-11-17": 3689}`).
+  Arithmetic: 298 from the Task 2 run + 1 (graded-filter probe) + 0 (`collect --graded`) + 348 (`collect`)
+  + 3,042 (`galleries`) = 3,689. **1,111 calls left**; no command hit the cap.
+- **Disk free: 23 GiB before the run → 15.8 GiB after** (`shutil.disk_usage`: 17,005,019,136 bytes). The
+  5 GiB guard never latched. `data/cardlab` is 7.6 GB, of which `photos/` is 7.4 GB (3.5 GB before).
+
+### Anomalies
+
+1. `process` printed 5,105 photos with no `register_reason`, but only 5,030 pass `register_quality >= 0.6`:
+   75 photos have a quality just below the threshold with no failure reason recorded. The per-holder and
+   by-grade tables above use the 0.6 threshold throughout, matching the `registered` share `process` prints.
+2. `holder` classifies 482 ungraded photos as `slab` (95.9 % of them register) — see the note above.
+3. `psa_grade` and `psa_verified` are empty for every row, by design (`ingest.py` leaves them to the PSA cert
+   API), so every grade in this section comes from `grade_raw` where `grade_source == "title"`.
+4. `process` emitted repeated numpy `RuntimeWarning: Mean of empty slice` messages on photos with no
+   measurable border. Warnings only; the run exited 0 and `gradable`/`centering` counts are populated.
+5. `dataset` printed 48 `group N spans cards …` lines (one group spans 70 cards). The leak check still prints
+   PASS; the rows are recorded here because task 7 re-reads the same split.
+
 ## Task 4: True card shape and rules v2 for the card's own outline
 
 ## Task 5: Slabs — holder-shaped outlines and a card-seeking inner search
