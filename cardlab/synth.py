@@ -9,6 +9,7 @@ borders it reports. The arithmetic below is deliberate and must not be "improved
 * ``place`` warps at exactly that scale and returns ``quad`` in the card's OWN order
   (top-left, top-right, bottom-right, bottom-left), even when rotated or tilted.
 """
+import weakref
 from dataclasses import dataclass
 
 import cv2
@@ -29,6 +30,19 @@ CARD_W_MM = 63.0
 CARD_H_MM = 88.0
 CORNER_RADIUS_MM = 3.0
 
+# Art is coloured noise blurred with a 9x9 Gaussian (plan Step 3). Full-art cards use
+# the same noise but a quieter amplitude: loud enough to stay textured (not flat), but
+# quiet enough that the Task 6 pristine walk finds no spurious frame edge within 12 %
+# of any side (see the task report for the four measured edge distances).
+_ART_NOISE_AMPLITUDE = 255.0
+_FULL_ART_NOISE_AMPLITUDE = 40.0
+
+# BGR marker colour used to mark the transparent (nicked) corner region. Exact black
+# never appears in the blurred noise art, so it is a safe sentinel.
+_NICK_COLOR = (0, 0, 0)
+
+_DEFAULT_BORDERS = (3.0, 3.0, 3.0, 3.0)
+
 # holder (width_mm, height_mm, slab_top_offset_mm)
 _HOLDER_MM = {
     "sleeve": (66.0, 91.0, 0.0),
@@ -36,7 +50,20 @@ _HOLDER_MM = {
     "slab": (81.0, 135.0, 28.0),
 }
 
-_DEFAULT_BORDERS = (3.0, 3.0, 3.0, 3.0)
+# render_card records the borders it actually drew so place() can report them
+# truthfully (backs are 4 mm, custom borders are passed through). Keyed by id() with a
+# finalizer so entries disappear when the card is collected.
+_CARD_META: dict[int, tuple] = {}
+
+
+def _register_borders(card: np.ndarray, borders_mm: tuple) -> None:
+    key = id(card)
+    _CARD_META[key] = borders_mm
+    weakref.finalize(card, _CARD_META.pop, key, None)
+
+
+def _get_card_borders(card: np.ndarray) -> tuple:
+    return _CARD_META.get(id(card), _DEFAULT_BORDERS)
 
 
 @dataclass
@@ -57,39 +84,43 @@ def render_card(
     full_art: bool = False,
     foil_border: bool = False,
 ) -> np.ndarray:
-    """A flat BGR card, width ``round(height_px * 63 / 88)``, with a grey (or, when
-    ``back``, saturated blue) border and a dark title bar across the top 10 % of the
-    art so the card is not symmetric under 180 degrees."""
+    """A flat BGR card, width ``round(height_px * 63 / 88)``.
+
+    ``full_art`` runs the art to the edge (no frame, no title bar); ``back`` draws a
+    saturated blue 4 mm border and no title bar. Fronts get a dark title bar across
+    the top 10 % of the art so the card is not symmetric under 180 degrees.
+    """
     h = int(height_px)
     w = round(h * CARD_W_MM / CARD_H_MM)
     ppm = h / CARD_H_MM
     rng = np.random.default_rng(art_seed)
 
-    if full_art:
-        # Art runs to the edge: no frame and no title bar. Uniform so the
-        # pristine detector reads border_kind == "none" (no spurious frame edge).
-        colour = rng.integers(120, 220, size=3)
-        return np.full((h, w, 3), colour, dtype=np.uint8)
+    amplitude = _FULL_ART_NOISE_AMPLITUDE if full_art else _ART_NOISE_AMPLITUDE
+    noise = rng.random((h, w, 3), dtype=np.float32) * amplitude
+    card = cv2.GaussianBlur(noise, (9, 9), 0).astype(np.uint8)
 
-    # Art: coloured noise blurred with a 9 x 9 Gaussian.
-    noise = rng.random((h, w, 3), dtype=np.float32) * 255.0
-    card = cv2.GaussianBlur(noise, (9, 9), 0)
+    if full_art:
+        _register_borders(card, (0.0, 0.0, 0.0, 0.0))
+        return card
 
     if back:
         bl = br = bt = bb = round(4.0 * ppm)
         border_colour = (255, 0, 0)  # saturated blue
+        borders_used = (4.0, 4.0, 4.0, 4.0)
     else:
         bl = round(borders_mm[0] * ppm)
         br = round(borders_mm[1] * ppm)
         bt = round(borders_mm[2] * ppm)
         bb = round(borders_mm[3] * ppm)
         border_colour = border_bgr
+        borders_used = borders_mm
 
     # Dark title bar across the top 10 % of the art (fronts only).
-    art_top = bt
-    art_bottom = h - bb
-    title_h = max(1, round(0.10 * (art_bottom - art_top)))
-    card[art_top:art_top + title_h, bl:w - br] = (25, 25, 30)
+    if not back:
+        art_top = bt
+        art_bottom = h - bb
+        title_h = max(1, round(0.10 * (art_bottom - art_top)))
+        card[art_top:art_top + title_h, bl:w - br] = (25, 25, 30)
 
     # Border frame (L, R, T, B).
     card[:bt, :] = border_colour
@@ -109,19 +140,13 @@ def render_card(
             card[border_mask].astype(np.float32) + foil[border_mask], 0.0, 255.0
         ).astype(np.uint8)
 
-    return card.astype(np.uint8)
+    _register_borders(card, borders_used)
+    return card
 
 
 def to_asset(card: np.ndarray) -> np.ndarray:
     """Resize to 600 x 825, like a tcgdex asset."""
     return cv2.resize(card, (600, 825), interpolation=cv2.INTER_AREA)
-
-
-def _to_bgra(card: np.ndarray) -> np.ndarray:
-    if card.ndim == 3 and card.shape[2] == 4:
-        return card
-    h, w = card.shape[:2]
-    return np.dstack([card, np.full((h, w), 255, np.uint8)])
 
 
 def _rounded_rect_mask(h: int, w: int, r: float) -> np.ndarray:
@@ -141,13 +166,15 @@ def _rounded_rect_mask(h: int, w: int, r: float) -> np.ndarray:
     return mask
 
 
-def _with_rounded_alpha(card: np.ndarray, ppm: float) -> np.ndarray:
-    """Return the card as BGRA with 3 mm rounded corners marked transparent."""
+def _with_alpha(card: np.ndarray, ppm: float) -> np.ndarray:
+    """Return the card as BGRA: 3 mm rounded corners plus the nick sentinel are
+    transparent, everything else is opaque."""
     h, w = card.shape[:2]
-    bgra = _to_bgra(card).copy()
-    mask = _rounded_rect_mask(h, w, CORNER_RADIUS_MM * ppm)
-    bgra[:, :, 3] = (bgra[:, :, 3].astype(np.float32) * mask.astype(np.float32)).astype(np.uint8)
-    return bgra
+    bgr = card[:, :, :3]
+    rounded = _rounded_rect_mask(h, w, CORNER_RADIUS_MM * ppm)
+    nick = np.all(bgr == _NICK_COLOR, axis=-1)
+    alpha = np.where(rounded & ~nick, 255, 0).astype(np.uint8)
+    return np.dstack([bgr, alpha])
 
 
 def _transform(w: int, h: int, dst: np.ndarray) -> np.ndarray:
@@ -235,11 +262,15 @@ def place(
     tilt: float = 0.0,
     holder: str = "none",
     seed: int = 0,
+    borders_mm: tuple[float, float, float, float] | None = None,
 ) -> Scene:
     """Warp ``card`` onto a canvas and report the exact ground-truth quad."""
     canvas_h, canvas_w = int(canvas[0]), int(canvas[1])
     h, w = card.shape[:2]
     ppm = h / CARD_H_MM
+
+    if borders_mm is None:
+        borders_mm = _get_card_borders(card)
 
     rng = np.random.default_rng(seed)
     offset = rng.uniform(-20.0, 20.0, size=2) if seed else np.zeros(2)
@@ -252,26 +283,28 @@ def place(
     if holder in _HOLDER_MM:
         _draw_holder(image, _holder_quad(w, h, ppm, holder, m))
 
-    _composite(image, _with_rounded_alpha(card, ppm), m)
+    _composite(image, _with_alpha(card, ppm), m)
 
     return Scene(
         image=image,
         quad=dst,
         px_per_mm=ppm,
         holder=holder,
-        borders_mm=_DEFAULT_BORDERS,
+        borders_mm=tuple(borders_mm),
     )
 
 
 def nick_corner(card: np.ndarray, corner: str = "tl", size_mm: float = 1.5) -> np.ndarray:
     """Nick a corner by ``size_mm``: a 45-degree chip cut into the rounded corner.
 
-    The chip is positioned so the silhouette's deepest deviation from the ideal
-    3 mm rounded corner is exactly ``size_mm`` (visible as a straight 45-degree cut).
+    The chip is positioned so the silhouette's deepest deviation from the ideal 3 mm
+    rounded corner is exactly ``size_mm``. The nicked region is marked with the
+    module's sentinel colour and treated as transparent by ``place``; the returned
+    array is 3-channel BGR like every other card.
     """
     h, w = card.shape[:2]
     ppm = h / CARD_H_MM
-    bgra = _to_bgra(card).copy()
+    out = card[:, :, :3].copy()
 
     # Straight 45-degree cut at size_mm beyond the rounded corner's diagonal point.
     cut_mm = CORNER_RADIUS_MM * (2.0 - np.sqrt(2.0)) + np.sqrt(2.0) * size_mm
@@ -289,15 +322,16 @@ def nick_corner(card: np.ndarray, corner: str = "tl", size_mm: float = 1.5) -> n
     else:
         raise ValueError(f"unknown corner {corner!r}")
 
-    bgra[:, :, 3][d < s] = 0
-    return bgra
+    out[d < s] = _NICK_COLOR
+    _register_borders(out, _get_card_borders(card))
+    return out
 
 
 def whiten_edge(card: np.ndarray, side: str = "l", frac: float = 0.3, seed: int = 0) -> np.ndarray:
     """Whiten ``frac`` of one side's border band (the band between card edge and frame)."""
     h, w = card.shape[:2]
     ppm = h / CARD_H_MM
-    out = card.copy()
+    out = card[:, :, :3].copy()
     border_px = round(3.0 * ppm)
     rng = np.random.default_rng(seed)
 
@@ -320,6 +354,7 @@ def whiten_edge(card: np.ndarray, side: str = "l", frac: float = 0.3, seed: int 
     else:
         raise ValueError(f"unknown side {side!r}")
 
+    _register_borders(out, _get_card_borders(card))
     return out
 
 
@@ -350,9 +385,9 @@ def two_cards(seed: int = 0) -> np.ndarray:
     ppm = h / CARD_H_MM
 
     q1 = _card_quad(w, h, canvas_w, canvas_h, angle_deg=-6.0, tilt=0.0, offset=(-550.0, 0.0))
-    _composite(image, _with_rounded_alpha(c1, ppm), _transform(w, h, q1))
+    _composite(image, _with_alpha(c1, ppm), _transform(w, h, q1))
 
     q2 = _card_quad(w, h, canvas_w, canvas_h, angle_deg=5.0, tilt=0.0, offset=(550.0, 0.0))
-    _composite(image, _with_rounded_alpha(c2, ppm), _transform(w, h, q2))
+    _composite(image, _with_alpha(c2, ppm), _transform(w, h, q2))
 
     return image
