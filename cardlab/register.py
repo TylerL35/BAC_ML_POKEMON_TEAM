@@ -8,11 +8,23 @@ geometry gate.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import cv2
 import numpy as np
+from skimage.metrics import structural_similarity
 
 from cardlab.config import Settings
-from cardlab.geometry import CARD_ASPECT, QuadMetrics, order_quad, quad_metrics
+from cardlab.geometry import (
+    CARD_ASPECT,
+    QuadMetrics,
+    order_quad,
+    px_per_mm,
+    quad_metrics,
+    warp,
+    warp_matrix,
+)
+from cardlab.pristine import BACK_BAND_FRAC, CANON_H, CANON_W, PristineRef
 from cardprep.crop import foreground_mask
 
 #: fraction of the largest component's area another card-sized component needs to
@@ -259,3 +271,440 @@ def find_card_quad(
     if m.aspect_error > settings.aspect_tol:
         return None, residual, iou, "aspect"
     return quad, residual, iou, None
+
+
+# ---------------------------------------------------------------------------
+# Task 8: holders, orientation, back detection and identity.
+# ---------------------------------------------------------------------------
+
+#: nominal holder dimensions; the card is 63 x 88 mm (aspect CARD_ASPECT).
+_CARD_W_MM = 63.0
+_HOLDER_DIMS_MM = {
+    "sleeve": (66.0, 91.0),
+    "toploader": (76.0, 101.0),
+    "slab": (81.0, 135.0),
+}
+#: outer quads closer to the card aspect than this are treated as a bare card.
+_OUTER_HOLDER_ASPECT_TOL = 0.03
+#: the card's outer edge must sit this far inside the outer quad to be a holder.
+_INNER_MIN_INSET_MM = 0.5
+_INNER_MAX_INSET_MM = 40.0
+#: the inner quad must be this close to the card aspect.
+_INNER_ASPECT_TOL = 0.04
+#: the inner quad's width (mm) must bracket the true card width, which also
+#: rejects the border->art loop inside a bare card (63 - 2 x 3 mm = 57 mm).
+_INNER_CARD_W_MIN_MM = 58.0
+_INNER_CARD_W_MAX_MM = 68.0
+#: gradient magnitude separating a card edge from holder fill and art texture.
+_EDGE_GRAD_THRESH = 200.0
+#: orientation/identity SSIM comparison size.
+_SSIM_W, _SSIM_H = 64, 90
+#: "undecided" orientation is reported when the SSIM margin is below this.
+_ORIENT_MARGIN_MIN = 0.05
+#: minimum foreground extension (mm) beyond the card to call it a holder.
+_HOLDER_OUTSIDE_MIN_MM = 2.0
+
+
+@dataclass
+class Registration:
+    quad: np.ndarray | None
+    native_w: int | None
+    native_h: int | None
+    warp: np.ndarray | None
+    orientation: int | None
+    holder: str
+    is_back: bool | None
+    identity_score: float | None
+    aspect_error: float | None
+    register_quality: float
+    register_reason: str | None
+
+
+def _side_lengths(quad: np.ndarray) -> tuple[float, float, float, float]:
+    """(top, bottom, left, right) of a TL, TR, BR, BL quad."""
+    q = np.asarray(quad, dtype=np.float64).reshape(4, 2)
+    top = float(np.linalg.norm(q[1] - q[0]))
+    bottom = float(np.linalg.norm(q[2] - q[3]))
+    left = float(np.linalg.norm(q[3] - q[0]))
+    right = float(np.linalg.norm(q[2] - q[1]))
+    return top, bottom, left, right
+
+
+def _rot90_cw(img: np.ndarray) -> np.ndarray:
+    return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+
+
+def _map_rot90_cw_back(pts: np.ndarray, src_shape: tuple) -> np.ndarray:
+    """Map points found in the 90-deg-CW rotated image back to source pixels."""
+    h = src_shape[0]
+    p = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+    return np.stack([p[:, 1], h - 1 - p[:, 0]], axis=1).astype(np.float32)
+
+
+def _outer_ppm(outer: np.ndarray) -> float:
+    """px-per-mm of ``outer``, assuming it is the nominal holder/card for its aspect."""
+    top, bottom, left, right = _side_lengths(outer)
+    w = (top + bottom) / 2.0
+    h = (left + right) / 2.0
+    if w <= 0 or h <= 0:
+        return 0.0
+    aspect = w / h
+    best_w = _CARD_W_MM
+    best_err = abs(aspect - CARD_ASPECT)
+    for hw, hh in _HOLDER_DIMS_MM.values():
+        err = abs(aspect - hw / hh)
+        if err < best_err:
+            best_err = err
+            best_w = hw
+    return w / best_w
+
+
+def _outer_aspect_error(outer: np.ndarray) -> float:
+    """Card-aspect error of ``outer``, accepting portrait or landscape orientation."""
+    top, bottom, left, right = _side_lengths(outer)
+    w = (top + bottom) / 2.0
+    h = (left + right) / 2.0
+    if h <= 0 or w <= 0:
+        return float("inf")
+    aspect = w / h
+    err_portrait = abs(aspect - CARD_ASPECT) / CARD_ASPECT
+    landscape = 1.0 / CARD_ASPECT
+    err_landscape = abs(aspect - landscape) / landscape
+    return min(err_portrait, err_landscape)
+
+
+def _outer_is_holder(outer: np.ndarray) -> bool:
+    return _outer_aspect_error(outer) > _OUTER_HOLDER_ASPECT_TOL
+
+
+def _sample_inward_first_edge(
+    mag: np.ndarray,
+    p0: np.ndarray,
+    p1: np.ndarray,
+    normal: np.ndarray,
+    start_px: float,
+    end_px: float,
+    n_samples: int,
+    thresh: float,
+) -> np.ndarray:
+    """First inward gradient step above ``thresh`` along each side normal."""
+    ts = (np.arange(n_samples) + 0.5) / n_samples
+    centers = p0[None, :] + ts[:, None] * (p1 - p0)[None, :]
+
+    n_off = max(2, int(np.ceil(end_px - start_px)) + 1)
+    n_off = min(n_off, 800)
+    offsets = np.linspace(start_px, end_px, n_off)
+    samples = centers[:, None, :] + offsets[None, :, None] * normal[None, None, :]
+    map_x = samples[..., 0].astype(np.float32)
+    map_y = samples[..., 1].astype(np.float32)
+    vals = cv2.remap(
+        mag, map_x, map_y, cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=0.0,
+    )
+
+    above = vals > thresh
+    idx = np.argmax(above, axis=1)
+    found = above[np.arange(n_samples), idx]
+
+    g = vals[np.arange(n_samples), idx]
+    gl = vals[np.arange(n_samples), np.clip(idx - 1, 0, n_off - 1)]
+    gr = vals[np.arange(n_samples), np.clip(idx + 1, 0, n_off - 1)]
+    denom = gl - 2.0 * g + gr
+    with np.errstate(divide="ignore", invalid="ignore"):
+        delta = 0.5 * (gl - gr) / denom
+    delta = np.where(np.abs(denom) > 1e-9, delta, 0.0)
+    delta = np.clip(delta, -0.5, 0.5)
+    spacing = float(offsets[1] - offsets[0])
+    pos = offsets[idx] + delta * spacing
+    pts = centers + pos[:, None] * normal[None, :]
+    return pts[found]
+
+
+def _side_insets_mm(outer: np.ndarray, inner: np.ndarray, ppm: float) -> list[float]:
+    """Per-side (top, right, bottom, left) insets of ``inner`` inside ``outer`` in mm."""
+    o = np.asarray(outer, dtype=np.float64).reshape(4, 2)
+    i = np.asarray(inner, dtype=np.float64).reshape(4, 2)
+    centroid = o.mean(axis=0)
+    insets: list[float] = []
+    for k in range(4):
+        a0, a1 = o[k], o[(k + 1) % 4]
+        b0, b1 = i[k], i[(k + 1) % 4]
+        mid_o = (a0 + a1) / 2.0
+        mid_i = (b0 + b1) / 2.0
+        d = a1 - a0
+        length = float(np.linalg.norm(d))
+        if length < 1e-6:
+            return [float("inf")] * 4
+        d = d / length
+        n = np.array([-d[1], d[0]], dtype=np.float64)
+        if np.dot(n, centroid - mid_o) < 0:
+            n = -n
+        insets.append(float(np.dot(mid_i - mid_o, n)) / ppm)
+    return insets
+
+
+def _classify_insets(insets: list[float]) -> str:
+    top, right, bottom, left = insets
+    mean = (top + right + bottom + left) / 4.0
+    if top > 2.0 * bottom or mean > 10.0:
+        return "slab"
+    if mean > 3.0:
+        return "toploader"
+    return "sleeve"
+
+
+def find_inner_quad(
+    img: np.ndarray, outer: np.ndarray, settings: Settings
+) -> tuple[np.ndarray | None, str]:
+    """Locate the card inside ``outer``; ``(inner_quad, holder)``.
+
+    ``holder`` is ``"sleeve"``/``"toploader"``/``"slab"`` when an inner card is
+    found, ``"none"`` when no inner exists and ``outer`` is card-shaped, else
+    ``"unknown"`` (the caller turns that into ``"holder_no_inner_quad"``).
+    """
+    q = order_quad(outer).astype(np.float64)
+    top, bottom, left, right = _side_lengths(q)
+    if (top + bottom) > (left + right):
+        q = np.roll(q, 1, axis=0)  # normalise a landscape quad to portrait
+    ppm = _outer_ppm(q)
+    if ppm <= 0:
+        return None, "none" if not _outer_is_holder(q) else "unknown"
+
+    mag = _gradient_magnitude(img)
+    centroid = q.mean(axis=0)
+    sides = [(q[0], q[1]), (q[1], q[2]), (q[2], q[3]), (q[3], q[0])]
+    lines: list[tuple[np.ndarray, np.ndarray]] = []
+    for p0, p1 in sides:
+        d = p1 - p0
+        length = float(np.linalg.norm(d))
+        if length < 1e-6:
+            return None, "none" if not _outer_is_holder(q) else "unknown"
+        d = d / length
+        normal = np.array([-d[1], d[0]], dtype=np.float64)
+        if np.dot(normal, centroid - (p0 + p1) / 2.0) < 0:
+            normal = -normal
+        pts = _sample_inward_first_edge(
+            mag, p0, p1, normal,
+            _INNER_MIN_INSET_MM * ppm, _INNER_MAX_INSET_MM * ppm,
+            _NORMALS_PER_SIDE, _EDGE_GRAD_THRESH,
+        )
+        if len(pts) < 10:
+            return None, "none" if not _outer_is_holder(q) else "unknown"
+        line, _ = _fit_line_ransac(pts)
+        lines.append(line)
+
+    tl = _line_intersection(lines[3], lines[0])
+    tr = _line_intersection(lines[0], lines[1])
+    br = _line_intersection(lines[1], lines[2])
+    bl = _line_intersection(lines[2], lines[3])
+    if any(c is None for c in (tl, tr, br, bl)):
+        return None, "none" if not _outer_is_holder(q) else "unknown"
+    inner = order_quad(np.stack([tl, tr, br, bl]).astype(np.float32))
+
+    m = quad_metrics(inner, img.shape[:2])
+    if m.aspect_error > _INNER_ASPECT_TOL:
+        return None, "none" if not _outer_is_holder(q) else "unknown"
+
+    insets_mm = _side_insets_mm(q, inner, ppm)
+    if any(i < _INNER_MIN_INSET_MM or i > _INNER_MAX_INSET_MM for i in insets_mm):
+        return None, "none" if not _outer_is_holder(q) else "unknown"
+
+    w_mm = (float(np.linalg.norm(inner[1] - inner[0])) + float(np.linalg.norm(inner[2] - inner[3]))) / 2.0 / ppm
+    if not (_INNER_CARD_W_MIN_MM <= w_mm <= _INNER_CARD_W_MAX_MM):
+        return None, "none" if not _outer_is_holder(q) else "unknown"
+
+    return inner, _classify_insets(insets_mm)
+
+
+def _holder_outside(img: np.ndarray, card_quad: np.ndarray, settings: Settings) -> str | None:
+    """Classify a holder that surrounds an already-found card (the slab case)."""
+    mask, s = foreground_mask(img)
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    fg_x0 = float(xs.min()) / s
+    fg_x1 = float(xs.max() + 1) / s
+    fg_y0 = float(ys.min()) / s
+    fg_y1 = float(ys.max() + 1) / s
+
+    c = np.asarray(order_quad(card_quad), dtype=np.float64)
+    cx0, cx1 = float(c[:, 0].min()), float(c[:, 0].max())
+    cy0, cy1 = float(c[:, 1].min()), float(c[:, 1].max())
+    ppm = px_per_mm(card_quad)
+    if ppm <= 0:
+        return None
+    insets = [
+        (cy0 - fg_y0) / ppm,   # top
+        (fg_x1 - cx1) / ppm,   # right
+        (fg_y1 - cy1) / ppm,   # bottom
+        (cx0 - fg_x0) / ppm,   # left
+    ]
+    if max(insets) < _HOLDER_OUTSIDE_MIN_MM:
+        return None
+    return _classify_insets(insets)
+
+
+def detect_back(canon_bgr: np.ndarray) -> bool | None:
+    """``True`` when the card's outer 2.5 % band is blue/chromatic on all four sides."""
+    lab = cv2.cvtColor(canon_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    h, w = lab.shape[:2]
+    bt = max(1, int(round(BACK_BAND_FRAC * h)))
+    bl = max(1, int(round(BACK_BAND_FRAC * w)))
+    bands = [lab[:bt], lab[h - bt:], lab[:, :bl], lab[:, w - bl:]]
+    hits = 0
+    for band in bands:
+        med = np.median(band.reshape(-1, 3), axis=0)
+        chroma = float(np.sqrt((med[1] - 128.0) ** 2 + (med[2] - 128.0) ** 2))
+        if med[2] <= 108.0 and chroma >= 25.0:
+            hits += 1
+    if hits == 4:
+        return True
+    if hits == 0:
+        return False
+    return None
+
+
+def _grey_64x90(bgr: np.ndarray) -> np.ndarray:
+    grey = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    return cv2.resize(grey, (_SSIM_W, _SSIM_H), interpolation=cv2.INTER_AREA)
+
+
+def orient(canon_bgr: np.ndarray, pristine: PristineRef | None) -> tuple[int | None, float]:
+    """Best of 0/180 deg vs the pristine; ``(None, margin)`` when undecided."""
+    if pristine is None:
+        return None, 0.0
+    g = _grey_64x90(canon_bgr)
+    g180 = np.rot90(g, 2)
+    pg = _grey_64x90(pristine.canon_bgr)
+    s0 = float(structural_similarity(g, pg))
+    s180 = float(structural_similarity(g180, pg))
+    margin = abs(s0 - s180)
+    if margin < _ORIENT_MARGIN_MIN:
+        return None, margin
+    return (0 if s0 > s180 else 180), margin
+
+
+def identity_score(canon_bgr: np.ndarray, pristine: PristineRef) -> float:
+    """Mean of grey SSIM (0-1) and 1 - normalised LAB-histogram distance."""
+    s = float(structural_similarity(_grey_64x90(canon_bgr), _grey_64x90(pristine.canon_bgr)))
+    ssim_01 = (s + 1.0) / 2.0
+
+    lab1 = cv2.cvtColor(canon_bgr, cv2.COLOR_BGR2LAB)
+    lab2 = cv2.cvtColor(pristine.canon_bgr, cv2.COLOR_BGR2LAB)
+    bc = 0.0
+    for c in range(3):
+        h1 = np.histogram(lab1[..., c], bins=8, range=(0, 256))[0].astype(np.float64)
+        h2 = np.histogram(lab2[..., c], bins=8, range=(0, 256))[0].astype(np.float64)
+        h1 /= h1.sum()
+        h2 /= h2.sum()
+        bc += float(np.sum(np.sqrt(h1 * h2)))
+    bc /= 3.0
+    hist_dist = float(np.sqrt(max(0.0, 1.0 - bc)))
+    return float(np.clip(0.5 * ssim_01 + 0.5 * (1.0 - hist_dist), 0.0, 1.0))
+
+
+def _portrait_quad(quad: np.ndarray) -> np.ndarray:
+    """Rotate a (possibly landscape) quad so its long side is vertical."""
+    q = order_quad(quad).astype(np.float32)
+    top, bottom, left, right = _side_lengths(q)
+    if (top + bottom) > (left + right):
+        return np.roll(q, 1, axis=0)
+    return q
+
+
+def _measure_quad(img: np.ndarray, quad: np.ndarray) -> tuple[float, float]:
+    """Recompute the line-fit residual and mask IoU for an arbitrary quad."""
+    q = order_quad(quad).astype(np.float64)
+    top, bottom, left, right = _side_lengths(q)
+    long_side = max((top + bottom) / 2.0, (left + right) / 2.0)
+    half = _BAND_FRAC * long_side
+    mag = _gradient_magnitude(img)
+    _, residuals = _refine_sides(mag, q, half)
+    residual = float(np.mean(residuals)) if residuals else 0.0
+
+    mask, s = foreground_mask(img)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        mask.astype(np.uint8), connectivity=8
+    )
+    if n <= 1:
+        iou = 0.0
+    else:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        largest = int(np.argmax(areas)) + 1
+        iou = _mask_iou(q, labels == largest, s)
+    return residual, iou
+
+
+def _failed(reason: str, holder_hint: str) -> Registration:
+    holder = holder_hint if holder_hint in _HOLDER_DIMS_MM else "unknown"
+    return Registration(None, None, None, None, None, holder, None, None, None, 0.0, reason)
+
+
+def register_photo(
+    img: np.ndarray,
+    pristine: PristineRef | None,
+    holder_hint: str,
+    settings: Settings,
+) -> Registration:
+    """Register the card inside a photo, resolving holder, orientation, back and identity."""
+    quad, _, _, reason = find_card_quad(img, settings)
+
+    # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
+    if reason == "aspect":
+        quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
+        if reason_r is None:
+            quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
+            reason = None
+
+    if reason is not None:
+        return _failed(reason, holder_hint)
+
+    outer = quad
+    inner, holder = find_inner_quad(img, outer, settings)
+    if inner is not None:
+        card = inner
+    else:
+        outside = _holder_outside(img, outer, settings)
+        if outside is not None:
+            card = outer
+            holder = outside
+        elif _outer_is_holder(outer) or holder_hint in _HOLDER_DIMS_MM:
+            return _failed("holder_no_inner_quad", holder_hint)
+        else:
+            card = outer
+            holder = "none"
+
+    portrait = _portrait_quad(card)
+    canon = warp(img, warp_matrix(portrait, (CANON_W, CANON_H)), (CANON_W, CANON_H))
+    is_back = detect_back(canon)
+    orientation, _ = orient(canon, pristine)
+
+    final_quad = np.roll(portrait, 2, axis=0) if orientation == 180 else portrait
+
+    # The card is rendered at an integer pixel size; the sub-pixel edge fit lands
+    # within ~0.05 px of it, so round to recover the exact native size rather than
+    # flooring it away (which would also resample the native warp down by a pixel).
+    top, bottom, left, right = _side_lengths(final_quad)
+    long_side = max((left + right) / 2.0, (top + bottom) / 2.0)
+    nh = int(round(long_side))
+    nw = int(round(nh * CARD_ASPECT))
+    wm = warp_matrix(final_quad, (nw, nh))
+    m = quad_metrics(final_quad, img.shape[:2])
+    resid, miou = _measure_quad(img, final_quad)
+    q = quality(resid, m, miou)
+
+    ident = None if (is_back or pristine is None) else identity_score(canon, pristine)
+
+    return Registration(
+        quad=final_quad.astype(np.float32),
+        native_w=nw,
+        native_h=nh,
+        warp=wm,
+        orientation=orientation,
+        holder=holder,
+        is_back=is_back,
+        identity_score=ident,
+        aspect_error=float(m.aspect_error),
+        register_quality=q,
+        register_reason=None,
+    )
