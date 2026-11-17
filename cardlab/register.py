@@ -249,21 +249,24 @@ def _coarse_quad_from_contour(
     return None
 
 
-def find_card_quad(
+def find_outer_quad(
     img: np.ndarray, settings: Settings
-) -> tuple[np.ndarray | None, float, float, str | None]:
-    """Locate the card's four corners; ``(quad, residual, iou, reason)``.
+) -> tuple[np.ndarray | None, float, float, str | None, str]:
+    """Locate the outer card/holder quad; ``(quad, residual, iou, reason, shape)``.
 
-    ``quad`` is ordered TL, TR, BR, BL in source pixels. ``reason`` is ``None`` on
-    success, else the first failing gate: ``no_foreground``, ``multi_card``,
-    ``not_convex``, ``angle``, ``area`` or ``aspect``.
+    The pipeline is ``find_card_quad``'s, plus ``shape`` in
+    ``{"card", "slab", "toploader"}``. Under rules v2 an outline whose true shape
+    fails the card gate but matches ``settings.slab_aspect`` or
+    ``settings.toploader_aspect`` is admitted as a holder outline with
+    ``reason=None`` (a well-formed holder outline, not a registered card). Rules
+    v1 keep the slice 1 behaviour: ``shape`` is always ``"card"``.
     """
     mask, scale = foreground_mask(img)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(
         mask.astype(np.uint8), connectivity=8
     )
     if n <= 1:
-        return None, 0.0, 0.0, "no_foreground"
+        return None, 0.0, 0.0, "no_foreground", "card"
 
     areas = stats[1:, cv2.CC_STAT_AREA].astype(np.int64)
     order = np.argsort(-areas)
@@ -279,7 +282,7 @@ def find_card_quad(
         w = int(stats[cidx, cv2.CC_STAT_WIDTH])
         h = int(stats[cidx, cv2.CC_STAT_HEIGHT])
         if _is_card_shaped(w, h):
-            return None, 0.0, 0.0, "multi_card"
+            return None, 0.0, 0.0, "multi_card", "card"
 
     # Coarse rectangle from the largest component, scaled back to source pixels.
     # v1 keeps the minAreaRect path byte-for-byte; v2 seeds from the component's
@@ -288,7 +291,7 @@ def find_card_quad(
     if settings.registration_rules == "v2":
         coarse = _coarse_quad_from_contour(largest_mask, scale)
         if coarse is None:
-            return None, 0.0, 0.0, "not_convex"
+            return None, 0.0, 0.0, "not_convex", "card"
         quad_coarse, long_side = coarse
     else:
         ys, xs = np.nonzero(largest_mask)
@@ -302,14 +305,14 @@ def find_card_quad(
     mag = _gradient_magnitude(img)
     lines, residuals = _refine_sides(mag, quad_coarse, half)
     if lines is None:
-        return None, 0.0, 0.0, "not_convex"
+        return None, 0.0, 0.0, "not_convex", "card"
 
     tr = _line_intersection(lines[0], lines[1])
     br = _line_intersection(lines[1], lines[2])
     bl = _line_intersection(lines[2], lines[3])
     tl = _line_intersection(lines[3], lines[0])
     if any(c is None for c in (tl, tr, br, bl)):
-        return None, 0.0, 0.0, "not_convex"
+        return None, 0.0, 0.0, "not_convex", "card"
     quad = order_quad(np.stack([tl, tr, br, bl]).astype(np.float32))
 
     residual = float(np.mean(residuals)) if residuals else 0.0
@@ -317,7 +320,7 @@ def find_card_quad(
     iou = _mask_iou(quad, largest_mask, scale)
 
     if not m.convex:
-        return None, residual, iou, "not_convex"
+        return None, residual, iou, "not_convex", "card"
     if settings.registration_rules == "v2":
         margin = float(settings.edge_margin_px)
         h_img, w_img = img.shape[:2]
@@ -327,26 +330,59 @@ def find_card_quad(
             or float(quad[:, 1].min()) < margin
             or float(quad[:, 1].max()) > h_img - 1.0 - margin
         ):
-            return None, residual, iou, "cut_off"
+            return None, residual, iou, "cut_off", "card"
         if m.max_angle_err_deg > settings.raw_angle_tol_deg:
-            return None, residual, iou, "angle"
+            return None, residual, iou, "angle", "card"
         if not (settings.area_ratio_min <= m.area_ratio <= settings.area_ratio_max_v2):
-            return None, residual, iou, "area"
+            return None, residual, iou, "area", "card"
+        shape = img.shape[:2]
         if (
             true_aspect_error(
-                quad, img.shape[:2], settings.card_aspect, settings.focal_range
+                quad, shape, settings.card_aspect, settings.focal_range
             )
-            > settings.aspect_tol
+            <= settings.aspect_tol
         ):
-            return None, residual, iou, "aspect"
-        return quad, residual, iou, None
+            return quad, residual, iou, None, "card"
+        if (
+            true_aspect_error(
+                quad, shape, settings.slab_aspect, settings.focal_range
+            )
+            <= settings.aspect_tol
+        ):
+            return quad, residual, iou, None, "slab"
+        if (
+            true_aspect_error(
+                quad, shape, settings.toploader_aspect, settings.focal_range
+            )
+            <= settings.aspect_tol
+        ):
+            return quad, residual, iou, None, "toploader"
+        return None, residual, iou, "aspect", "card"
     if m.max_angle_err_deg > settings.angle_tol_deg:
-        return None, residual, iou, "angle"
+        return None, residual, iou, "angle", "card"
     if not (settings.area_ratio_min <= m.area_ratio <= settings.area_ratio_max):
-        return None, residual, iou, "area"
+        return None, residual, iou, "area", "card"
     if m.aspect_error > settings.aspect_tol:
+        return None, residual, iou, "aspect", "card"
+    return quad, residual, iou, None, "card"
+
+
+def find_card_quad(
+    img: np.ndarray, settings: Settings
+) -> tuple[np.ndarray | None, float, float, str | None]:
+    """Locate the card's four corners; ``(quad, residual, iou, reason)``.
+
+    ``quad`` is ordered TL, TR, BR, BL in source pixels. ``reason`` is ``None`` on
+    success, else the first failing gate: ``no_foreground``, ``multi_card``,
+    ``not_convex``, ``angle``, ``area`` or ``aspect``. Delegates to
+    :func:`find_outer_quad`; a well-formed holder outline (shape ``"slab"`` or
+    ``"toploader"``) is reported as ``"aspect"`` so slice 1 and Task 4 behaviour
+    are unchanged.
+    """
+    quad, residual, iou, reason, shape = find_outer_quad(img, settings)
+    if shape != "card":
         return None, residual, iou, "aspect"
-    return quad, residual, iou, None
+    return quad, residual, iou, reason
 
 
 # ---------------------------------------------------------------------------
