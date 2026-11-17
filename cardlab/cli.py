@@ -332,6 +332,13 @@ def _align_nested(nested: dict, table: pd.DataFrame, manifest: pd.DataFrame) -> 
     for fold, frame in nested.items():
         joined = pd.concat([keys, frame.reset_index(drop=True)], axis=1)
         merged = manifest_key.merge(joined, on=["photo_id", "tile_name"], how="left")
+        if len(merged) != len(manifest):
+            raise ValueError(
+                f"cardlab.cli._align_nested: {len(merged)} aligned rows for "
+                f"{len(manifest)} manifest rows; the embedding index contains "
+                "duplicate (photo_id, tile_name) rows, so the merge fans out and "
+                "the probe frames would misalign against the manifest"
+            )
         aligned[fold] = merged[list(frame.columns)]
     return aligned
 

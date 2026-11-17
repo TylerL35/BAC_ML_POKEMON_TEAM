@@ -370,7 +370,14 @@ def train_grader(
     X_measure = pd.DataFrame([r["features"] for r in records], columns=FEATURE_COLUMNS)
 
     def _nn_matrix(encoder: str, key) -> pd.DataFrame:
-        frame = nn[encoder][key]
+        frames = nn[encoder]
+        if key not in frames:
+            shown = int(key) if isinstance(key, (int, np.integer)) else key
+            raise KeyError(
+                f"grader.train_grader: nn[{encoder!r}] is missing the {shown!r} frame: "
+                f"fold {shown!r} produced no embeddings for encoder {encoder!r}"
+            )
+        frame = frames[key]
         rows: list[dict] = []
         for r in records:
             row: dict[str, float] = {}
