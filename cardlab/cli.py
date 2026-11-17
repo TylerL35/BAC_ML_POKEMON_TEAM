@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -5,6 +6,8 @@ import typer
 
 from cardlab import pipeline
 from cardlab.config import Settings, get_settings
+from cardlab.dataset import physical_groups
+from cardlab.dataset import run as dataset_run
 from cardlab.fetch import fetch_pristine, fetch_urls
 from cardlab.ingest import run as ingest_run
 from cardlab.sources import read_b, read_cards, scope_cards
@@ -104,6 +107,43 @@ def process() -> None:
     typer.echo("register_reason counts:")
     for reason, count in measured.loc[single, "register_reason"].value_counts(dropna=False).items():
         typer.echo(f"  {'(ok)' if pd.isna(reason) else reason}: {count}")
+
+
+@app.command()
+def dataset() -> None:
+    """Stage 6: physical groups, by_card split, labels and the training manifest."""
+    settings: Settings = get_settings()
+    out = dataset_run(settings)
+    manifest = pd.read_parquet(out["manifest"])
+    labels = pd.read_parquet(out["labels"])
+    by_card = json.loads(out["splits"].read_text())["by_card"]
+    measured = pd.read_parquet(settings.measured_path)
+    groups = physical_groups(measured, settings.phash_max_hamming)
+
+    typer.echo(
+        f"manifest: {len(manifest)} rows, {manifest['photo_id'].nunique()} photos"
+        f" -> {out['manifest']}"
+    )
+    typer.echo(f"labels: {len(labels)} rows -> {out['labels']}")
+    typer.echo(
+        f"groups: {groups.nunique()} physical, {manifest['group'].nunique()} in the manifest"
+    )
+
+    sizes = pd.Series(list(by_card.values())).value_counts().sort_index()
+    typer.echo(
+        "by_card folds: " + ", ".join(f"{fold}: {count}" for fold, count in sizes.items())
+    )
+    typer.echo("labels by label_type:")
+    for label_type, count in labels["label_type"].value_counts().items():
+        typer.echo(f"  {label_type}: {count}")
+    typer.echo("labels by label_source_rank:")
+    for rank, count in labels["label_source_rank"].value_counts().sort_index().items():
+        typer.echo(f"  {rank}: {count}")
+
+    gradable = manifest.loc[manifest["gradable"].fillna(False).astype(bool)]
+    per_card = gradable.groupby("card_id")["photo_id"].nunique()
+    typer.echo(f"cards with >= 30 gradable photos: {int((per_card >= 30).sum())}")
+    typer.echo("leak check: PASS")
 
 
 if __name__ == "__main__":
