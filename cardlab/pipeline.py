@@ -302,6 +302,29 @@ def _append_sam_cache(path: Path, entry: dict) -> None:
         fh.write(json.dumps(entry) + "\n")
 
 
+def _is_transient_exc(exc: BaseException) -> bool:
+    """Whether a segmenter failure is transient (a re-run should retry it).
+
+    Memory/GPU exhaustion and network/download failures are transient: they are
+    recorded in the cache with ``"transient": true`` so a re-run retries the photo
+    instead of skipping it. Every other exception is treated as a deterministic
+    crash and cached as a permanent negative entry.
+    """
+    if isinstance(exc, (MemoryError, ConnectionError, TimeoutError)):
+        return True
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if "out of memory" in msg or "outofmemory" in name:
+        return True
+    if "connection" in msg or "connectionerror" in name:
+        return True
+    if "timed out" in msg or "timeout" in msg or "timeouterror" in name:
+        return True
+    if "download" in msg or "network" in msg:
+        return True
+    return False
+
+
 def _second_pass(
     corpus: pd.DataFrame,
     results: list,
@@ -317,7 +340,9 @@ def _second_pass(
     Single-process on purpose: the SAM model stays in this (main) process. Only the
     photos whose first-pass ``register_reason`` is a rescuable failure are touched;
     a ``sam_cache.jsonl`` hit skips the model call entirely (zero model calls on a
-    re-run for cached photos).
+    re-run for cached photos). Every photo is isolated here exactly like the first
+    pass: a segmenter crash marks the photo ``register_reason == "error"`` and the
+    pass continues, so one bad photo can never abort the run or lose the first pass.
     """
     cache_path = settings.guard_write(settings.cardlab_dir / "sam_cache.jsonl")
     cache = _load_sam_cache(cache_path)
@@ -342,21 +367,56 @@ def _second_pass(
         )
         key = (sha, checkpoint)
         entry = cache.get(key)
-        if entry is not None and entry.get("quad") is not None:
-            quad = np.asarray(entry["quad"], dtype=np.float32).reshape(4, 2)
-            reg = _finalize_registration(
-                img, pristine, entry.get("holder", "unknown"), quad, register_method="sam"
+        try:
+            if entry is not None and entry.get("quad") is not None:
+                quad = np.asarray(entry["quad"], dtype=np.float32).reshape(4, 2)
+                reg = _finalize_registration(
+                    img, pristine, entry.get("holder", "unknown"), quad,
+                    register_method="sam",
+                )
+                result = _photo_from_registration(img, reg, pristine, settings)
+                results[i] = (photo_columns(result), result.tiles)
+                continue
+        except Exception as exc:  # noqa: BLE001 - a cached quad must not abort the run
+            print(
+                f"cardlab process: cached quad failed ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
             )
-            result = _photo_from_registration(img, reg, pristine, settings)
-            results[i] = (photo_columns(result), result.tiles)
+            failed = _failed_registration(holder_hints[i], "error")
+            results[i] = (photo_columns(PhotoResult(failed, None, [])), [])
             continue
-        if entry is not None:
-            # Negative cache: the segmenter already failed on this photo.
+
+        if entry is not None and not entry.get("transient"):
+            # Deterministic negative cache: the segmenter already failed here.
             continue
-        result = process_photo(
-            img, pristine, holder_hints[i], settings,
-            grader_hint=graders[i], segmenter=segmenter,
-        )
+
+        # Cache miss, or a transient failure a re-run should retry.
+        try:
+            result = process_photo(
+                img, pristine, holder_hints[i], settings,
+                grader_hint=graders[i], segmenter=segmenter,
+            )
+        except Exception as exc:  # noqa: BLE001 - flag, never drop (second pass)
+            print(
+                f"cardlab process: photo failed ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
+            failed = _failed_registration(holder_hints[i], "error")
+            results[i] = (photo_columns(PhotoResult(failed, None, [])), [])
+            entry = {
+                "sha256": sha,
+                "checkpoint": checkpoint,
+                "quad": None,
+                "holder": failed.holder,
+                "reason": "error",
+                "transient": _is_transient_exc(exc),
+            }
+            cache[key] = entry
+            _append_sam_cache(cache_path, entry)
+            continue
+
         reg = result.reg
         if reg.register_method == "sam":
             entry = {
