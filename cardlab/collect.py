@@ -36,7 +36,13 @@ SEARCH_LIMIT = 200
 SOURCE = "ebay_browse"
 LEDGER_NAME = "call_ledger.json"
 RAW_NAME = "sv01.jsonl"
+SWEEPS_NAME = "sweeps.jsonl"
+GALLERIES_NAME = "galleries.jsonl"
 SMOKE_DIR = "smoke"
+
+SWEEP_GENERAL = "general"
+SWEEP_GRADED = "graded"
+GRADED_QUERY_SUFFIX = "PSA"
 
 # sv01 holds 198 cards. A title's `NNN/198` number is the strongest identity signal eBay gives.
 SET_TOTAL = 198
@@ -71,6 +77,10 @@ class DailyCapReached(RuntimeError):
 
 def _utc_today() -> str:
     return datetime.now(timezone.utc).date().isoformat()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 class CallLedger:
@@ -185,6 +195,7 @@ class EbayClient:
         offset: int = 0,
         category_id: str = CATEGORY_POKEMON,
         fieldgroups: str | None = None,
+        filter: str | None = None,
     ) -> dict:
         """One item-summary search; spends one ledger unit before the request."""
         self.ledger.spend(1)
@@ -196,6 +207,8 @@ class EbayClient:
         }
         if fieldgroups:
             params["fieldgroups"] = fieldgroups
+        if filter:
+            params["filter"] = filter
         response = self.client.get(SEARCH_URL, params=params, headers=self._headers())
         response.raise_for_status()
         return response.json()
@@ -390,8 +403,17 @@ def _read_jsonl(path: Path) -> list[dict]:
 
 
 def read_ebay_raw(raw_dir: Path) -> pd.DataFrame:
-    """Every Browse row under `raw_dir`, de-duplicated on `(item_id, position)`."""
-    rows = [row for path in sorted(Path(raw_dir).glob("*.jsonl")) for row in _read_jsonl(path)]
+    """Every Browse row under `raw_dir`, de-duplicated on `(item_id, position)`.
+
+    The sweep and gallery logs share the directory but carry no photo, so any line without
+    both an `item_id` and a `position` is not a row and is skipped.
+    """
+    rows = [
+        row
+        for path in sorted(Path(raw_dir).glob("*.jsonl"))
+        for row in _read_jsonl(path)
+        if "item_id" in row and "position" in row
+    ]
     frame = pd.DataFrame(rows)
     if frame.empty:
         return pd.DataFrame({column: pd.Series(dtype=object) for column in CANDIDATE_COLUMNS})
@@ -406,40 +428,205 @@ def _row_key(row: dict) -> tuple[object, object]:
     return row.get("item_id"), row.get("position")
 
 
+def _sweep_key(row: dict) -> tuple[object, object, object]:
+    return row.get("card_id"), row.get("sweep"), row.get("offset")
+
+
+def _int_or_none(value: object) -> int | None:
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _append_jsonl(handle, row: dict) -> None:
+    handle.write(json.dumps(row) + "\n")
+    handle.flush()
+
+
+def _sweep_query(card: dict, graded: bool) -> str:
+    query = _card_query(card)
+    return f"{query} {GRADED_QUERY_SUFFIX}" if graded and query else query
+
+
+def _page_done(n: int, total: int | None, offset: int) -> bool:
+    """A short page, or a page that reaches eBay's reported total, ends the paging."""
+    if n < SEARCH_LIMIT:
+        return True
+    return total is not None and offset + SEARCH_LIMIT >= total
+
+
 def collect_scope(
-    client: EbayClient, cards: pd.DataFrame, settings: Settings, pages: int = 2
+    client: EbayClient,
+    cards: pd.DataFrame,
+    settings: Settings,
+    pages: int | None = None,
+    graded: bool = False,
+    refresh: bool = False,
 ) -> int:
     """Search each card, appending new Browse rows to `raw_ebay/sv01.jsonl`.
 
-    Returns the number of rows written. A spent ledger stops the run with `DailyCapReached`;
-    rows found before that are already on disk.
+    `pages` defaults to `settings.collect_max_pages`; paging also stops as soon as eBay runs
+    out of results. `graded` searches `"<name> <local_id> PSA"` with
+    `settings.graded_search_filter`. Every request is logged to `raw_ebay/sweeps.jsonl`, and
+    without `refresh` a `(card_id, sweep, offset)` already in that log is not requested again,
+    so a complete sweep makes no calls. Returns the number of rows written. A spent ledger
+    stops the run with `DailyCapReached`; rows found before that are already on disk.
     """
     raw_dir = settings.raw_ebay_dir
     path = settings.guard_write(raw_dir / RAW_NAME)
     path.parent.mkdir(parents=True, exist_ok=True)
+    sweeps_path = settings.guard_write(raw_dir / SWEEPS_NAME)
+    sweep = SWEEP_GRADED if graded else SWEEP_GENERAL
+    budget = settings.collect_max_pages if pages is None else int(pages)
+    filter_value = (settings.graded_search_filter if graded else None) or None
+
+    done = {} if refresh else {_sweep_key(row): row for row in _read_jsonl(sweeps_path)}
     seen = {_row_key(row) for row in read_ebay_raw(raw_dir).to_dict("records")}
 
     written = 0
-    with path.open("a", encoding="utf-8") as handle:
+    with path.open("a", encoding="utf-8") as handle, sweeps_path.open(
+        "a", encoding="utf-8"
+    ) as sweeps_handle:
         for _, card in cards.iterrows():
             card = card.to_dict()
-            query = _card_query(card)
+            query = _sweep_query(card, graded)
             if not query:
                 continue
-            for page in range(pages):
+            for page in range(budget):
+                offset = page * SEARCH_LIMIT
+                key = (card.get("card_id"), sweep, offset)
+                stored = done.get(key)
+                if stored is not None:
+                    # Already swept: its recorded page still decides whether paging goes on.
+                    if _page_done(
+                        _int_or_none(stored.get("n")) or 0,
+                        _int_or_none(stored.get("total")),
+                        offset,
+                    ):
+                        break
+                    continue
                 payload = client.search(
-                    query, offset=page * SEARCH_LIMIT, fieldgroups="EXTENDED"
+                    query,
+                    offset=offset,
+                    fieldgroups="EXTENDED",
+                    filter=filter_value,
                 )
-                for item in payload.get("itemSummaries") or []:
+                items = [
+                    item
+                    for item in payload.get("itemSummaries") or []
+                    if isinstance(item, dict)
+                ]
+                for item in items:
                     for row in parse_summary(item, card):
-                        key = _row_key(row)
-                        if key in seen:
+                        row_key = _row_key(row)
+                        if row_key in seen:
                             continue
-                        seen.add(key)
+                        seen.add(row_key)
                         handle.write(json.dumps(row) + "\n")
                         written += 1
                 handle.flush()
+                total = _int_or_none(payload.get("total"))
+                record = {
+                    "card_id": card.get("card_id"),
+                    "sweep": sweep,
+                    "offset": offset,
+                    "n": len(items),
+                    "total": total,
+                    "at": _now(),
+                }
+                _append_jsonl(sweeps_handle, record)
+                done[key] = record
+                if _page_done(len(items), total, offset):
+                    break
     return written
+
+
+def _galleries_done(raw_dir: Path) -> set[str]:
+    """Every `item_group` already recorded in `galleries.jsonl`, whatever its status."""
+    return {
+        str(row.get("item_group"))
+        for row in _read_jsonl(Path(raw_dir) / GALLERIES_NAME)
+        if row.get("item_group") is not None
+    }
+
+
+def _gallery_grade(row: dict, grades: set[float]) -> bool:
+    """True when the row names a PSA grade in `grades` for a listing that is this card."""
+    if row.get("grader") != "PSA" or row.get("match_confidence") == "mismatch":
+        return False
+    try:
+        return float(row.get("grade_raw")) in grades
+    except (TypeError, ValueError):
+        return False
+
+
+def _gallery_card(row: dict) -> dict:
+    """The `parse_summary` card a stored row was collected for."""
+    return {
+        "card_id": row.get("card_id"),
+        "set_id": row.get("card_set_id"),
+        "local_id": row.get("card_local_id"),
+    }
+
+
+def collect_galleries(
+    client: EbayClient, settings: Settings, max_calls: int | None = None
+) -> int:
+    """One `get_item` per graded Browse listing, adding its other photos.
+
+    A listing is fetched when its rows are `ebay_browse`, carry a PSA grade in
+    `settings.graded_grades`, are not a `mismatch`, and its `item_group` is not yet in
+    `raw_ebay/galleries.jsonl`. The payload's rows go through `parse_summary`, skipping
+    `(item_id, position)` keys already in `raw_ebay/`, and `{"item_group", "status": "ok"}`
+    is recorded; an HTTP 404 records `"missing"`. Returns the number of calls made, stopping
+    before any call the daily cap would refuse and after `max_calls`.
+    """
+    raw_dir = settings.raw_ebay_dir
+    path = settings.guard_write(raw_dir / RAW_NAME)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log_path = settings.guard_write(raw_dir / GALLERIES_NAME)
+
+    done = _galleries_done(raw_dir)
+    rows = read_ebay_raw(raw_dir).to_dict("records")
+    seen = {_row_key(row) for row in rows}
+    grades = {float(grade) for grade in settings.graded_grades}
+
+    wanted: dict[str, dict] = {}
+    for row in rows:
+        group = row.get("item_group")
+        if row.get("source") != SOURCE or group is None or str(group) in done:
+            continue
+        if _gallery_grade(row, grades):
+            wanted.setdefault(str(group), row)
+
+    calls = 0
+    with path.open("a", encoding="utf-8") as handle, log_path.open(
+        "a", encoding="utf-8"
+    ) as log:
+        for group, row in wanted.items():
+            if max_calls is not None and calls >= int(max_calls):
+                break
+            try:
+                payload = client.get_item(group)
+            except DailyCapReached:
+                break
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 404:
+                    raise
+                calls += 1
+                _append_jsonl(log, {"item_group": group, "status": "missing"})
+                continue
+            calls += 1
+            for new in parse_summary(payload, _gallery_card(row)):
+                new_key = _row_key(new)
+                if new_key in seen:
+                    continue
+                seen.add(new_key)
+                handle.write(json.dumps(new) + "\n")
+            handle.flush()
+            _append_jsonl(log, {"item_group": group, "status": "ok"})
+    return calls
 
 
 def _descriptor_names(*payloads: dict) -> list[str]:

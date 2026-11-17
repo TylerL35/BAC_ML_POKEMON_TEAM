@@ -13,6 +13,7 @@ from cardlab.collect import (
     CallLedger,
     DailyCapReached,
     EbayClient,
+    collect_galleries,
     collect_scope,
     read_ebay_raw,
 )
@@ -129,19 +130,48 @@ def smoke() -> None:
 
 
 @app.command()
-def collect(pages: int = 2) -> None:
+def collect(
+    pages: int | None = typer.Option(
+        None, "--pages", help="Pages per card; defaults to the collect_max_pages setting."
+    ),
+    graded: bool = typer.Option(
+        False, "--graded", help="Sweep only PSA-graded listings (the graded_search_filter)."
+    ),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Request pages sweeps.jsonl already records, adding new listings."
+    ),
+) -> None:
     """Stage 0: search eBay Browse for every in-scope card and append rows for ingest."""
     settings: Settings = get_settings()
     _require_ebay(settings)
     cards = _scope(settings)
     client, ledger = _ebay_client(settings)
     try:
-        written = collect_scope(client, cards, settings, pages=pages)
+        written = collect_scope(
+            client, cards, settings, pages=pages, graded=graded, refresh=refresh
+        )
         typer.echo(f"browse rows written: {written}")
     except DailyCapReached as error:
         typer.echo(f"stopped early: {error}")
         typer.echo(f"browse rows in the raw log: {len(read_ebay_raw(settings.raw_ebay_dir))}")
-    typer.echo(f"cards searched: {len(cards)} x {pages} pages")
+    budget = settings.collect_max_pages if pages is None else pages
+    sweep = "graded" if graded else "general"
+    typer.echo(f"cards searched: {len(cards)} x {budget} pages ({sweep} sweep{', refreshed' if refresh else ''})")
+    typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
+
+
+@app.command()
+def galleries(
+    max_calls: int | None = typer.Option(
+        None, "--max-calls", help="Stop after N item calls; the daily cap bounds the run either way."
+    ),
+) -> None:
+    """Stage 0: fetch the full photo gallery of every graded Browse listing (backs included)."""
+    settings: Settings = get_settings()
+    _require_ebay(settings)
+    client, ledger = _ebay_client(settings)
+    calls = collect_galleries(client, settings, max_calls=max_calls)
+    typer.echo(f"gallery item calls made: {calls}")
     typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
 
 
