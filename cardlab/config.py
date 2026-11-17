@@ -57,7 +57,7 @@ class Settings(BaseSettings):
         for g in ("PSA", "CGC", "BGS", "default")
     }
     segment_fallback: bool = False
-    sam_checkpoint: str = "facebook/sam2.1-hiera-tiny"
+    sam_checkpoint: str = "facebook/sam2.1-hiera-small"
     embed_model: str = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
     embed_compare_model: str = "google/siglip2-base-patch16-384"
     collect_max_pages: int = 5

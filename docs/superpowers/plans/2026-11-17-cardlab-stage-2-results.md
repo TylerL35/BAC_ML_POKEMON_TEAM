@@ -255,6 +255,35 @@ unchanged — the synthetic-only overshoot did not reproduce on real slabs).
 
 ## Task 6: Segmentation fallback (SAM 2.1)
 
+Implemented: `cardlab/segment.py` (`Segmenter` protocol, `Sam2Segmenter`, `card_from_masks`),
+`tests/cardlab/fakes_stage2.py` (`card_mask`, `FakeSegmenter`), `tests/cardlab/test_segment.py` (7 tests),
+and the `register_photo` hook: `Registration.register_method` (`"rules"` default, `"direct"` for
+`find_card_direct`, `"sam"` for the segmenter), a ±1.5 % slice-1 line-fit refinement of the segmenter
+quad, and the `find_outer_quad`-rejection trigger (everything but `multi_card`/`cut_off`/`no_foreground`).
+`sam_checkpoint` default moved to `facebook/sam2.1-hiera-small` (see Step 5).
+Full suite after the change: **163 passed** (156 + 7 new).
+
+### Step 5: real model on 20 rejected photos
+
+Package/device: **`sam2` 1.1.0** (PyPI, Apache-2.0, the facebookresearch SAM 2 code; the CUDA extension
+build was skipped with `SAM2_BUILD_CUDA=0` since this Mac runs MPS) + `torchvision 0.29.2`, on
+**device `mps`**. Chosen over `transformers`' SAM 2 support because transformers 5.23.0 ships
+`Sam2Model`/`Sam2Processor` but no automatic mask generator, so `sam2`'s `SAM2AutomaticMaskGenerator`
+is the ready-made path and installed cleanly. First use downloaded the checkpoints from Hugging Face
+(unauthenticated, not gated).
+
+20 photos sampled from `measured.parquet` with `register_reason ∈ {aspect, holder_no_inner_quad}`,
+`seed=0`. Per-photo wall time = `Sam2Segmenter.masks` + `card_from_masks` after warm-up.
+
+| Checkpoint | Quads found | Mean s/photo | Min–max s/photo |
+|---|---|---|---|
+| `facebook/sam2.1-hiera-tiny` | **2 of 20** | 2.33 | 1.98–2.83 |
+| `facebook/sam2.1-hiera-small` | **6 of 20** | 2.38 | 1.97–2.87 |
+
+Tiny found fewer than half, so per the brief the small checkpoint was tried on the same 20; it found
+more (6 vs 2), so `settings.sam_checkpoint` is set to `facebook/sam2.1-hiera-small`. Reasons for the
+20 under small: 14 `no_card_mask`, 6 quads. Model load + warm-up: tiny 4.3 s, small 7.1 s.
+
 ## Task 7: Pipeline wiring, the correctness check, the audit page, and adoption
 
 ## Task 8: Make centering measurable on real photos

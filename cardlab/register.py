@@ -703,6 +703,7 @@ class Registration:
     aspect_error: float | None
     register_quality: float
     register_reason: str | None
+    register_method: str = "rules"
 
 
 def _side_lengths(quad: np.ndarray) -> tuple[float, float, float, float]:
@@ -1025,11 +1026,37 @@ def _failed(reason: str, holder_hint: str) -> Registration:
     return Registration(None, None, None, None, None, holder, None, None, None, 0.0, reason)
 
 
+#: Task 6 refinement band half-width, as a fraction of the card's long side.
+_SEGMENT_REFINE_BAND_FRAC = 0.015
+
+
+def _refine_segment_quad(img: np.ndarray, quad: np.ndarray) -> np.ndarray:
+    """Refine a segmenter quad with the slice 1 line fit in a ±1.5 % band."""
+    q = order_quad(quad).astype(np.float64)
+    top, bottom, left, right = _side_lengths(q)
+    long_side = max((top + bottom) / 2.0, (left + right) / 2.0)
+    if long_side <= 0.0:
+        return order_quad(q)
+    half = _SEGMENT_REFINE_BAND_FRAC * long_side
+    mag = _gradient_magnitude(img)
+    lines, _ = _refine_sides(mag, q, half)
+    if lines is None:
+        return order_quad(q)
+    tl = _line_intersection(lines[3], lines[0])
+    tr = _line_intersection(lines[0], lines[1])
+    br = _line_intersection(lines[1], lines[2])
+    bl = _line_intersection(lines[2], lines[3])
+    if any(c is None for c in (tl, tr, br, bl)):
+        return order_quad(q)
+    return order_quad(np.stack([tl, tr, br, bl]).astype(np.float32))
+
+
 def _finalize_registration(
     img: np.ndarray,
     pristine: PristineRef | None,
     holder: str,
     card: np.ndarray,
+    register_method: str = "rules",
 ) -> Registration:
     """Warp, orient, back-detect and score an already-found card quad."""
     portrait = _portrait_quad(card)
@@ -1065,56 +1092,18 @@ def _finalize_registration(
         aspect_error=float(m.aspect_error),
         register_quality=q,
         register_reason=None,
+        register_method=register_method,
     )
 
 
-def register_photo(
+def _register_rules_v2(
     img: np.ndarray,
     pristine: PristineRef | None,
     holder_hint: str,
     settings: Settings,
-    grader_hint: str | None = None,
-    segmenter=None,
+    grader_hint: str | None,
 ) -> Registration:
-    """Register the card inside a photo, resolving holder, orientation, back and identity.
-
-    Rules v2 search for the card directly when the scene is slab-like (a slab, a
-    toploader outline, or a grader hint) and only fall back to the Task 4 outline
-    path otherwise; rules v1 keep the slice 1 path untouched. ``segmenter`` is
-    accepted for Task 6 and inert until then.
-    """
-    # Rules v1: the slice 1 path, byte-for-byte.
-    if settings.registration_rules != "v2":
-        quad, _, _, reason = find_card_quad(img, settings)
-
-        # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
-        if reason == "aspect":
-            quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
-            if reason_r is None:
-                quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
-                reason = None
-
-        if reason is not None:
-            return _failed(reason, holder_hint)
-
-        outer = quad
-        inner, holder = find_inner_quad(img, outer, settings)
-        outer_is_holder = _outer_is_holder(outer)
-        if inner is not None:
-            card = inner
-        else:
-            outside = _holder_outside(img, outer, settings)
-            if outside is not None:
-                card = outer
-                holder = outside
-            elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
-                return _failed("holder_no_inner_quad", holder_hint)
-            else:
-                card = outer
-                holder = "none"
-        return _finalize_registration(img, pristine, holder, card)
-
-    # Rules v2: search for the card directly when the scene is slab-like.
+    """Rules v2: search for the card directly when the scene is slab-like."""
     outer, _, _, reason, shape = find_outer_quad(img, settings)
     slabby = (
         grader_hint is not None
@@ -1130,7 +1119,9 @@ def register_photo(
                 holder = "toploader"
             else:
                 holder = _holder_outside(img, quad, settings) or "none"
-            return _finalize_registration(img, pristine, holder, quad)
+            return _finalize_registration(
+                img, pristine, holder, quad, register_method="direct"
+            )
         if why == "multi_card":
             return _failed("multi_card", holder_hint)
         if reason is None and shape != "card":
@@ -1186,3 +1177,68 @@ def register_photo(
             card = outer
             holder = "none"
     return _finalize_registration(img, pristine, holder, card)
+
+
+def register_photo(
+    img: np.ndarray,
+    pristine: PristineRef | None,
+    holder_hint: str,
+    settings: Settings,
+    grader_hint: str | None = None,
+    segmenter=None,
+) -> Registration:
+    """Register the card inside a photo, resolving holder, orientation, back and identity.
+
+    Rules v2 search for the card directly when the scene is slab-like (a slab, a
+    toploader outline, or a grader hint) and only fall back to the Task 4 outline
+    path otherwise; rules v1 keep the slice 1 path untouched. ``segmenter`` runs
+    only when the rules reject the photo, as a last-resort fallback.
+    """
+    # Rules v1: the slice 1 path, byte-for-byte.
+    if settings.registration_rules != "v2":
+        quad, _, _, reason = find_card_quad(img, settings)
+
+        # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
+        if reason == "aspect":
+            quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
+            if reason_r is None:
+                quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
+                reason = None
+
+        if reason is not None:
+            return _failed(reason, holder_hint)
+
+        outer = quad
+        inner, holder = find_inner_quad(img, outer, settings)
+        outer_is_holder = _outer_is_holder(outer)
+        if inner is not None:
+            card = inner
+        else:
+            outside = _holder_outside(img, outer, settings)
+            if outside is not None:
+                card = outer
+                holder = outside
+            elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
+                return _failed("holder_no_inner_quad", holder_hint)
+            else:
+                card = outer
+                holder = "none"
+        return _finalize_registration(img, pristine, holder, card)
+
+    result = _register_rules_v2(img, pristine, holder_hint, settings, grader_hint)
+    if (
+        segmenter is not None
+        and result.register_reason is not None
+        and result.register_reason not in ("multi_card", "cut_off", "no_foreground")
+    ):
+        from cardlab.segment import card_from_masks
+
+        quad, holder, _ = card_from_masks(
+            segmenter.masks(img), img.shape[:2], settings
+        )
+        if quad is not None:
+            quad = _refine_segment_quad(img, quad)
+            return _finalize_registration(
+                img, pristine, holder, quad, register_method="sam"
+            )
+    return result
