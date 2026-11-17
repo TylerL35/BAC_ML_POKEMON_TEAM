@@ -161,7 +161,7 @@ def _registration_shares(candidate: pd.DataFrame) -> dict:
 
     return {
         "overall": _share_within(single, registered),
-        "focus": _share(single & _focus_mask(candidate) & registered),
+        "focus": _share_within(single & _focus_mask(candidate), registered),
         "by_holder": by_holder,
         "slabs_by_grader": slabs_by_grader,
     }
