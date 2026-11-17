@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     phash_max_hamming: int = 6
 
     # stage 2: registration rules, collection and the grader
-    registration_rules: str = "v1"
+    registration_rules: str = "v2"
     raw_angle_tol_deg: float = 25.0
     area_ratio_max_v2: float = 0.995
     edge_margin_px: int = 2
@@ -56,7 +56,7 @@ class Settings(BaseSettings):
         }
         for g in ("PSA", "CGC", "BGS", "default")
     }
-    segment_fallback: bool = False
+    segment_fallback: bool = True
     sam_checkpoint: str = "facebook/sam2.1-hiera-small"
     embed_model: str = "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"
     embed_compare_model: str = "google/siglip2-base-patch16-384"

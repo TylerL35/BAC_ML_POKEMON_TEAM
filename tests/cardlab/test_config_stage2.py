@@ -3,7 +3,8 @@ from cardlab.config import Settings
 
 def test_stage2_defaults_keep_slice1_behaviour():
     s = Settings(_env_file=None)
-    assert (s.registration_rules, s.segment_fallback) == ("v1", False)
+    # Task 7 adoption: rules v2 and the segmentation fallback are now the defaults.
+    assert (s.registration_rules, s.segment_fallback) == ("v2", True)
     assert (s.raw_angle_tol_deg, s.area_ratio_max_v2, s.edge_margin_px) == (25.0, 0.995, 2)
     assert s.focal_range == (0.6, 2.0) and (s.slab_aspect, s.toploader_aspect) == (0.60, 0.7525)
     assert s.embed_model == "facebook/dinov3-convnext-tiny-pretrain-lvd1689m"

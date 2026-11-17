@@ -11,7 +11,7 @@ from cardlab.pristine import from_image
 from cardlab.register import find_card_quad, find_outer_quad, register_photo
 from cardlab.synth import place, render_card, to_asset
 
-V1 = Settings(_env_file=None)
+V1 = Settings(_env_file=None, registration_rules="v1")
 V2 = Settings(_env_file=None, registration_rules="v2")
 CARD = render_card(art_seed=3)
 REF = from_image(to_asset(CARD))

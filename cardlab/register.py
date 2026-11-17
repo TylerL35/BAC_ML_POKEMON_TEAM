@@ -214,8 +214,13 @@ def _coarse_quad_from_contour(
     A tilted card projects to a trapezoid, which ``cv2.minAreaRect`` collapses to
     an axis-aligned box. Instead the component's outer contour is hulled and
     approximated with an epsilon sweep until exactly four convex points remain;
-    that quad seeds the existing band refine. Returns ``(quad, long_side)`` in
-    source pixels, or ``None`` when the silhouette is too degenerate to seed one.
+    those corners only supply the side directions/ordering: one line is then fit
+    per side to the contour's own points between 15 % and 85 % along that side and
+    within ~4 % of the side's length from it, and neighbouring lines are
+    intersected (the same side fit :func:`find_card_direct` uses). That keeps a
+    corner nick from pulling a corner inward the way ``approxPolyDP`` does. The
+    quad seeds the existing band refine. Returns ``(quad, long_side)`` in source
+    pixels, or ``None`` when the silhouette is too degenerate to seed one.
     """
     contours, _ = cv2.findContours(
         component_mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
@@ -234,11 +239,16 @@ def _coarse_quad_from_contour(
         return None
     # The rounded 3 mm corners collapse into single vertices around 2-3 % of the
     # long side; sweep upward from below that and take the first exact four-point
-    # convex polygon.
+    # convex polygon as the seed for the per-side line fit.
     for frac in np.arange(0.005, 0.30, 0.005):
         ap = cv2.approxPolyDP(hull, frac * long_side_mask, True)
         if len(ap) == 4 and cv2.isContourConvex(ap):
-            quad = order_quad(ap.reshape(4, 2).astype(np.float32) / scale)
+            seed = order_quad(ap.reshape(4, 2).astype(np.float32))
+            fitted = _direct_sidefit(contour, seed)
+            # Degenerate (too few inlier points or near-parallel neighbouring
+            # lines): keep the approxPolyDP corner positions, the pre-fix answer.
+            quad_mask = seed if fitted is None else fitted
+            quad = order_quad(quad_mask.astype(np.float32) / scale)
             top = float(np.linalg.norm(quad[1] - quad[0]))
             bottom = float(np.linalg.norm(quad[2] - quad[3]))
             left = float(np.linalg.norm(quad[3] - quad[0]))
