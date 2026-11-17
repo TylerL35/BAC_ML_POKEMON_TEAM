@@ -1096,6 +1096,70 @@ def _finalize_registration(
     )
 
 
+def _register_rules_v1(
+    img: np.ndarray,
+    pristine: PristineRef | None,
+    holder_hint: str,
+    settings: Settings,
+    register_method: str = "rules",
+) -> Registration:
+    """The slice-1 registration path, byte-for-byte.
+
+    Uses v1 gates regardless of ``settings.registration_rules`` so the v2
+    rejection fallback can call it unchanged.
+    """
+    v1 = settings
+    if settings.registration_rules == "v2":
+        v1 = settings.model_copy(update={"registration_rules": "v1"})
+
+    quad, _, _, reason = find_card_quad(img, v1)
+
+    # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
+    if reason == "aspect":
+        quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), v1)
+        if reason_r is None:
+            quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
+            reason = None
+
+    if reason is not None:
+        return _failed(reason, holder_hint)
+
+    outer = quad
+    inner, holder = find_inner_quad(img, outer, v1)
+    outer_is_holder = _outer_is_holder(outer)
+    if inner is not None:
+        card = inner
+    else:
+        outside = _holder_outside(img, outer, v1)
+        if outside is not None:
+            card = outer
+            holder = outside
+        elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
+            return _failed("holder_no_inner_quad", holder_hint)
+        else:
+            card = outer
+            holder = "none"
+    return _finalize_registration(
+        img, pristine, holder, card, register_method=register_method
+    )
+
+
+def _v1_fallback(
+    img: np.ndarray,
+    pristine: PristineRef | None,
+    holder_hint: str,
+    settings: Settings,
+    v2_reason: str,
+) -> Registration:
+    """Retry a v2 rejection through the slice-1 path, keeping v2's own reason."""
+    reg = _register_rules_v1(
+        img, pristine, holder_hint, settings, register_method="rules_v1"
+    )
+    if reg.register_reason is None:
+        return reg
+    return _failed(v2_reason, holder_hint)
+
+
 def _register_rules_v2(
     img: np.ndarray,
     pristine: PristineRef | None,
@@ -1123,7 +1187,7 @@ def _register_rules_v2(
                 img, pristine, holder, quad, register_method="direct"
             )
         if why == "multi_card":
-            return _failed("multi_card", holder_hint)
+            return _v1_fallback(img, pristine, holder_hint, settings, "multi_card")
         if reason is None and shape != "card":
             inner, holder = find_inner_quad(img, outer, settings)
             if inner is not None:
@@ -1138,7 +1202,7 @@ def _register_rules_v2(
             if outside is not None:
                 return _finalize_registration(img, pristine, outside, outer)
             if outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
-                return _failed("holder_no_inner_quad", holder_hint)
+                return _v1_fallback(img, pristine, holder_hint, settings, "holder_no_inner_quad")
             return _finalize_registration(img, pristine, "none", outer)
         # The direct search found no card and the outer shape is card-like (or
         # otherwise unusable here): fall through to the Task 4 outline path below
@@ -1154,7 +1218,7 @@ def _register_rules_v2(
             reason = None
 
     if reason is not None:
-        return _failed(reason, holder_hint)
+        return _v1_fallback(img, pristine, holder_hint, settings, reason)
 
     outer = quad
     inner, holder = find_inner_quad(img, outer, settings)
@@ -1174,7 +1238,7 @@ def _register_rules_v2(
             card = outer
             holder = outside
         elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
-            return _failed("holder_no_inner_quad", holder_hint)
+            return _v1_fallback(img, pristine, holder_hint, settings, "holder_no_inner_quad")
         else:
             card = outer
             holder = "none"
@@ -1205,34 +1269,7 @@ def register_photo(
 
     # Rules v1: the slice 1 path, byte-for-byte.
     if settings.registration_rules != "v2":
-        quad, _, _, reason = find_card_quad(img, settings)
-
-        # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
-        if reason == "aspect":
-            quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
-            if reason_r is None:
-                quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
-                reason = None
-
-        if reason is not None:
-            return _failed(reason, holder_hint)
-
-        outer = quad
-        inner, holder = find_inner_quad(img, outer, settings)
-        outer_is_holder = _outer_is_holder(outer)
-        if inner is not None:
-            card = inner
-        else:
-            outside = _holder_outside(img, outer, settings)
-            if outside is not None:
-                card = outer
-                holder = outside
-            elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
-                return _failed("holder_no_inner_quad", holder_hint)
-            else:
-                card = outer
-                holder = "none"
-        return _finalize_registration(img, pristine, holder, card)
+        return _register_rules_v1(img, pristine, holder_hint, settings)
 
     result = _register_rules_v2(img, pristine, holder_hint, settings, grader_hint)
     if (

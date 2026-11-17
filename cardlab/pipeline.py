@@ -43,7 +43,7 @@ STAGE3_COLUMNS = [
 
 #: stage 2 summary columns downstream stages read from ``measured.parquet``; they are
 #: computed by registration (their single writing stage) and carried forward here.
-MEASURED_CARRY = ["holder", "is_back", "register_quality", "register_reason", "register_method"]
+MEASURED_CARRY = ["holder", "is_back", "register_quality", "register_reason", "register_method", "identity_score"]
 
 #: one row per photo and region in ``tiles.parquet`` / ``scores.parquet``.
 TILE_COLUMNS = [

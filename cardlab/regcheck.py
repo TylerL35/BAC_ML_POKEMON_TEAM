@@ -134,6 +134,12 @@ def _share(mask: pd.Series) -> float:
     return float(mask.sum()) / total if total else 0.0
 
 
+def _share_within(base: pd.Series, registered: pd.Series) -> float:
+    """Share of ``base`` rows that register (0.0 on an empty base)."""
+    n = int(base.sum())
+    return float((base & registered).sum()) / n if n else 0.0
+
+
 def _registration_shares(candidate: pd.DataFrame) -> dict:
     single = _single_mask(candidate)
     registered = _success(candidate)
@@ -154,7 +160,7 @@ def _registration_shares(candidate: pd.DataFrame) -> dict:
             )
 
     return {
-        "overall": _share(single & registered),
+        "overall": _share_within(single, registered),
         "focus": _share(single & _focus_mask(candidate) & registered),
         "by_holder": by_holder,
         "slabs_by_grader": slabs_by_grader,
