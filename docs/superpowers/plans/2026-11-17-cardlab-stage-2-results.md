@@ -165,6 +165,58 @@ close. Centering is measurable on 199 single photos = **1.1 %** (slice 1: 1.2 %)
 
 ## Task 4: True card shape and rules v2 for the card's own outline
 
+## Task 5a: Flag listings from other sets (rev 3)
+
+Implemented: `sources.OTHER_SET` / `sources.other_set_title`, the other-set check first in
+`collect._match_confidence`, the re-flag in `sources._listing_rows` / `_sale_rows` and in
+`collect.read_ebay_raw`, and the `match_confidence == "mismatch"` skip in `dataset.build_labels`.
+Full suite after the change: **142 passed**.
+
+### Command
+
+```
+.venv/bin/cardlab ingest && .venv/bin/cardlab dataset
+```
+
+Exit 0, no eBay call (the ledger stayed at `{"2026-11-17": 3689}`). `ingest`: corpus 167,017 rows,
+`ingest_ok` 18,318, `duplicate_of` 970. `dataset`: manifest 45,945 rows / 5,105 photos, **labels 9,939**
+(Task 3's run wrote 10,023; the 84 rows removed are the mismatch-flagged ones that were labelled then),
+leak check PASS.
+
+### PSA 8/9/10 listings downloaded, and how many name another set
+
+A listing = one `item_group` with `grader == "PSA"` and `grade_raw` in 8/9/10; *downloaded* = at least
+one of its photos has `ingest_ok`. Counted on `corpus.parquet` after the re-flag.
+
+| PSA grade | Listings collected | Listings downloaded | …flagged `mismatch` | Share of downloaded |
+|---|---|---|---|---|
+| 8 | 393 | 388 | 44 | 11.3 % |
+| 9 | 1,473 | 1,454 | 193 | 13.3 % |
+| 10 | 1,291 | 1,281 | 537 | 41.9 % |
+| **8 / 9 / 10** | **3,157** | **3,123** | **774** | **24.8 %** |
+
+The rev 3 evidence said 752 of 3,082 (24 %); the corpus has grown slightly since and the share is the
+same. Before this task only 36 of the 3,080 downloaded Browse listings carried the flag, all from the
+`NNN/198` number check; the re-flag raised that to 774, i.e. it is the title pattern, not the number,
+that finds them.
+
+### Listings with a usable photo, by grade, excluding the flagged ones
+
+"Usable" = at least one single photo (`duplicate_of` null) with `register_quality >= 0.6`; the grade and
+the flag come from the re-flagged corpus, joined on `photo_id`. `measured.parquet` still holds the
+confidence written by the previous `process` run, so it cannot be used for this table.
+
+| PSA grade | Usable listings (all) | …flagged `mismatch` | Usable, excluding flagged | of those, with a `gradable` photo |
+|---|---|---|---|---|
+| 8 | 46 | 6 | 40 | 39 |
+| 9 | 187 | 19 | 168 | 160 |
+| 10 | 146 | 65 | 81 | 75 |
+| **8 / 9 / 10** | **379** | **90** | **289** | **274** |
+
+The rev 3 evidence said 89 of the 379; the measured 90 is the same population one photo later. So the
+training goal's denominator drops from 379 to 289 usable graded listings until tasks 5b–7 recover it —
+the flag removes 24 % of the only graded signal the corpus had, which is the honest number.
+
 ## Task 5: Slabs — holder-shaped outlines and a card-seeking inner search
 
 ## Task 6: Segmentation fallback (SAM 2.1)

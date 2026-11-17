@@ -7,6 +7,7 @@ that leaves `cardlab/`.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -47,6 +48,23 @@ CARD_COLUMNS = [
 LISTING_SOURCE = "soldcomps_listing"
 SALE_SOURCE = "soldcomps_sale"
 CARD_SET_ID = "sv01"
+
+#: set codes and names that name a set other than sv01; a title that matches is another card.
+_OTHER_SET_CODES = r"PAL|OBF|PAR|MEW|PAF|TEF|TWM|SFA|SCR|SSP|PRE|JTG|DRI|BLK|WHT"
+OTHER_SET = re.compile(
+    r"\b(?:" + _OTHER_SET_CODES + r")\s*EN\b"
+    r"|PALDEA EVOLVED|OBSIDIAN FLAMES|PARADOX RIFT|PALDEAN FATES|TEMPORAL FORCES|TWILIGHT MASQUERADE"
+    r"|SHROUDED FABLE|STELLAR CROWN|SURGING SPARKS|PRISMATIC EVOLUTION|JOURNEY TOGETHER|DESTINED RIVALS"
+    r"|BLACK BOLT|WHITE FLARE|\bPOKEMON 151\b|\bSV ?151\b"
+    r"|\bJP\b|\bJPN\b|JAPANESE|\bSV1[VSA]\b|\bSV-P\b|CHINESE|KOREAN"
+    r"|\bSWSH\b|SWORD\s*(?:&|AND)\s*SHIELD",
+    re.IGNORECASE,
+)
+
+
+def other_set_title(title: object) -> bool:
+    """True when the title names another set, a non-English print, or a different SV1 subset."""
+    return title is not None and OTHER_SET.search(str(title)) is not None
 
 
 def item_group(item_id: str) -> str:
@@ -97,12 +115,19 @@ def _empty_candidates() -> pd.DataFrame:
     return pd.DataFrame({column: pd.Series(dtype=object) for column in CANDIDATE_COLUMNS})
 
 
+def _confidence(confidence: pd.Series, titles: pd.Series) -> pd.Series:
+    """Stored `match_confidence`, overridden to `mismatch` where the title names another set."""
+    flagged = titles.map(other_set_title)
+    return confidence.mask(flagged, "mismatch")
+
+
 def _listing_rows(listings: pd.DataFrame) -> pd.DataFrame:
     if listings.empty:
         return _empty_candidates()
     item_ids = _column(listings, "item_id")
     graders = _column(listings, "grader")
     card_ids = _column(listings, "card_id")
+    titles = _column(listings, "title")
     return pd.DataFrame(
         {
             "source": LISTING_SOURCE,
@@ -113,8 +138,8 @@ def _listing_rows(listings: pd.DataFrame) -> pd.DataFrame:
             "card_id": card_ids,
             "card_set_id": CARD_SET_ID,
             "card_local_id": card_ids.map(_local_id),
-            "match_confidence": _column(listings, "match_confidence"),
-            "title": _column(listings, "title"),
+            "match_confidence": _confidence(_column(listings, "match_confidence"), titles),
+            "title": titles,
             "price": _numeric_column(listings, "price"),
             "ended_at": None,
             "buying_format": _column(listings, "listing_type"),
@@ -136,6 +161,7 @@ def _sale_rows(sales: pd.DataFrame) -> pd.DataFrame:
     item_ids = _column(sales, "sale_id")
     graders = _column(sales, "grader")
     card_ids = _column(sales, "card_id")
+    titles = _column(sales, "title")
     return pd.DataFrame(
         {
             "source": SALE_SOURCE,
@@ -146,8 +172,8 @@ def _sale_rows(sales: pd.DataFrame) -> pd.DataFrame:
             "card_id": card_ids,
             "card_set_id": CARD_SET_ID,
             "card_local_id": card_ids.map(_local_id),
-            "match_confidence": _column(sales, "match_confidence"),
-            "title": _column(sales, "title"),
+            "match_confidence": _confidence(_column(sales, "match_confidence"), titles),
+            "title": titles,
             "price": _numeric_column(sales, "sold_price"),
             "ended_at": _column(sales, "ended_at"),
             "buying_format": _column(sales, "buying_format"),

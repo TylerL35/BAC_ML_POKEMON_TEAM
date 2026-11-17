@@ -209,10 +209,16 @@ def build_labels(corpus: pd.DataFrame) -> pd.DataFrame:
     (`grade_source` and `label_source_rank`); `tile_name` stays null because these labels
     belong to the photo/card, not to one region. Human annotation columns are empty until
     the rubric labels exist.
+
+    A row flagged `match_confidence == "mismatch"` (its title names another set) carries no
+    label: the photo stays in the corpus and manifest, but its grade is not this card's.
     """
     has_rank = "label_source_rank" in corpus.columns
+    has_confidence = "match_confidence" in corpus.columns
     rows: list[dict] = []
     for record in corpus.to_dict("records"):
+        if has_confidence and record.get("match_confidence") == "mismatch":
+            continue
         grader = _text(record.get("grader"))
         grade = _none(record.get("grade_raw"))
         raw_condition = _text(record.get("raw_condition"))

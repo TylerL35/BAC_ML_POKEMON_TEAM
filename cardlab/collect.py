@@ -22,7 +22,7 @@ import pandas as pd
 
 from cardlab.config import Settings
 from cardlab.labels import GRADE_MAX, GRADE_MIN, parse_title_grade
-from cardlab.sources import CANDIDATE_COLUMNS, item_group
+from cardlab.sources import CANDIDATE_COLUMNS, item_group, other_set_title
 
 TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
 SEARCH_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
@@ -306,7 +306,10 @@ def _local_number(local_id: object) -> int | None:
 
 
 def _match_confidence(title: object, local_id: object) -> str:
-    """`high` when the title's `NNN/198` or `#NNN` is this card, `mismatch`, else `no_number`."""
+    """`mismatch` when the title names another set; else `high` for the right `NNN/198` or
+    `#NNN`, `mismatch` for another card's number, `no_number` when the title has none."""
+    if other_set_title(title):
+        return "mismatch"
     expected = _local_number(local_id)
     number = _title_number(title)
     if number is not None:
@@ -421,7 +424,12 @@ def read_ebay_raw(raw_dir: Path) -> pd.DataFrame:
         if column not in frame.columns:
             frame[column] = None
     frame = frame[CANDIDATE_COLUMNS].drop_duplicates(subset=["item_id", "position"], keep="first")
-    return frame.reset_index(drop=True)
+    frame = frame.reset_index(drop=True)
+    # Rows collected before the other-set flag existed still carry the old confidence; the
+    # next `ingest` re-flags them here, so the corpus never keeps a foreign card's label.
+    foreign = frame["title"].map(other_set_title).fillna(False).astype(bool)
+    frame.loc[foreign, "match_confidence"] = "mismatch"
+    return frame
 
 
 def _row_key(row: dict) -> tuple[object, object]:

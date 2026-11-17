@@ -73,3 +73,19 @@ def test_galleries_add_photos_stop_at_the_cap_and_skip_dead_listings(tmp_path):
     assert sorted(df[df.item_id == "1"].position) == [0, 1] and "3" in set(df.item_id)
     statuses = [json.loads(l)["status"] for l in (s.raw_ebay_dir / "galleries.jsonl").read_text().splitlines()]
     assert sorted(statuses) == ["missing", "ok"]
+
+
+def test_read_ebay_raw_reflags_rows_whose_title_names_another_set(tmp_path):
+    s = Settings(_env_file=None, data_root=tmp_path)
+    s.raw_ebay_dir.mkdir(parents=True)
+    rows = [
+        {"source": "ebay_browse", "item_id": "1", "item_group": "1", "position": 0, "url": "u1",
+         "card_id": "sv01-253", "card_local_id": "253", "match_confidence": "high",
+         "title": "2023 Pokemon SV1V Japanese Miraidon 253/198 PSA 10"},
+        {"source": "ebay_browse", "item_id": "2", "item_group": "2", "position": 0, "url": "u2",
+         "card_id": "sv01-253", "card_local_id": "253", "match_confidence": "high",
+         "title": "Miraidon ex 253/198 Scarlet & Violet PSA 10"},
+    ]
+    (s.raw_ebay_dir / "sv01.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    raw = read_ebay_raw(s.raw_ebay_dir).set_index("item_id")
+    assert (raw.loc["1", "match_confidence"], raw.loc["2", "match_confidence"]) == ("mismatch", "high")
