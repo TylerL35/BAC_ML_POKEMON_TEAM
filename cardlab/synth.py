@@ -54,19 +54,20 @@ _HOLDER_MM = {
 }
 
 # place_in_slab constants (all lengths in mm unless noted). The slab body colour
-# is the exact BGR triple the opacity test samples; the ridge is deliberately only
-# a few units off it so a mould line is visible without breaking that test's
-# "slab body colour within a small tolerance" assertion.
+# is the exact BGR triple the opacity test samples; the ridge is a mould line a
+# few units off it, and the card sits in a dark well so its edge is genuinely
+# visible against the plastic (rev 3 rendering).
 _SLAB_W_MM = 81.0
 _SLAB_H_MM = 135.0
 _SLAB_BODY_BGR = (205, 205, 210)
-_SLAB_EDGE_BGR = (35, 35, 35)
-_SLAB_RIDGE_BGR = (202, 202, 207)
+_SLAB_EDGE_BGR = (40, 40, 40)
+_SLAB_RIDGE_BGR = (170, 170, 175)
+_SLAB_WELL_BGR = (90, 90, 95)
+_SLAB_WELL_EXTEND_MM = 1.5
 _SLAB_CARD_INSET_SIDE_MM = 9.0
 _SLAB_CARD_INSET_BOTTOM_MM = 13.0
-#: apparent pixel height of the 135 mm slab on the canvas (passed as project_rect's
-#: ``card_px``); also fixes ``px_per_mm = _SLAB_PROJECTED_H_PX / 135``.
-_SLAB_PROJECTED_H_PX = 1650
+#: the slab's 135 mm side is this fraction of the canvas's shorter side (rev 3),
+#: which also fixes ``px_per_mm = slab_px_h / 135``.
 
 # render_card records the borders it actually drew so place() can report them
 # truthfully (backs are 4 mm, custom borders are passed through). Keyed by id() with a
@@ -415,7 +416,7 @@ def _draw_slab_glare(image: np.ndarray, h: np.ndarray) -> None:
 
 
 def place_in_slab(
-    card: np.ndarray,
+    card: np.ndarray | None,
     grader: str = "PSA",
     pitch_deg: float = 0.0,
     roll_deg: float = 0.0,
@@ -423,19 +424,28 @@ def place_in_slab(
     focal_px: float = 2000.0,
     canvas: tuple[int, int] = (1800, 1800),
     bg_bgr=(60, 90, 60),
+    fill_frame: bool = False,
+    bg_texture: bool = False,
+    seed: int = 0,
 ) -> Scene:
-    """Render an opaque 81 x 135 mm slab with ``card`` seated inside it.
+    """Render an opaque 81 x 135 mm slab with ``card`` seated in a dark well.
 
-    The slab is projected with the same pinhole machinery as ``place_camera`` and
-    drawn opaquely first, so the card's artwork can never show through the plastic
-    outside the card's own quad. ``quad`` is the card, ``holder_quad`` the slab.
+    The slab is projected with the same pinhole machinery as ``place_camera``; its
+    135 mm side is 70 % of the canvas's shorter side. The slab is drawn opaquely
+    first, so the card's artwork can never show through the plastic outside the
+    card's own quad, and the card sits in a ``(90, 90, 95)`` well extending 1.5 mm
+    beyond it on every side so its edge is visible. ``quad`` is the card,
+    ``holder_quad`` the slab; ``card=None`` draws the slab with no well and no
+    card and reports an all-zero ``quad``. ``fill_frame`` crops to the slab's
+    bounding box so the slab touches all four photo edges.
     """
     canvas_h, canvas_w = int(canvas[0]), int(canvas[1])
-    h, w = card.shape[:2]
 
+    # The slab's 135 mm side is 70 % of the canvas's shorter side (rev 3).
+    slab_px_h = 0.70 * float(min(canvas_h, canvas_w))
     slab_corners = project_rect(
         _SLAB_W_MM, _SLAB_H_MM, pitch_deg, 0.0, roll_deg,
-        focal_px, canvas, _SLAB_PROJECTED_H_PX,
+        focal_px, canvas, slab_px_h,
     )
     slab_mm = np.array(
         [[0.0, 0.0], [_SLAB_W_MM, 0.0], [_SLAB_W_MM, _SLAB_H_MM], [0.0, _SLAB_H_MM]],
@@ -445,21 +455,25 @@ def place_in_slab(
 
     image = np.full((canvas_h, canvas_w, 3), bg_bgr, dtype=np.uint8)
 
+    # Textured background: 120 random lines (seeded by ``seed``) over the
+    # background only; the opaque slab body is drawn over them afterwards.
+    if bg_texture:
+        rng = np.random.default_rng(seed)
+        for _ in range(120):
+            x0 = int(rng.integers(0, canvas_w))
+            y0 = int(rng.integers(0, canvas_h))
+            x1 = int(rng.integers(0, canvas_w))
+            y1 = int(rng.integers(0, canvas_h))
+            thickness = int(rng.integers(1, 6))
+            colour = tuple(int(v) for v in rng.integers(40, 201, size=3))
+            cv2.line(image, (x0, y0), (x1, y1), colour, thickness, cv2.LINE_AA)
+
     # Opaque slab body first: nothing of the background or card shows through it.
     cv2.fillPoly(image, [np.round(slab_corners).astype(np.int32)], _SLAB_BODY_BGR)
 
-    # Moulded ridge line 3 mm inside the edge.
-    ridge_mm = np.array(
-        [[3.0, 3.0], [_SLAB_W_MM - 3.0, 3.0], [_SLAB_W_MM - 3.0, _SLAB_H_MM - 3.0],
-         [3.0, _SLAB_H_MM - 3.0]],
-        dtype=np.float32,
-    )
-    cv2.polylines(
-        image, [np.round(_project_mm(ridge_mm, hmap)).astype(np.int32)],
-        True, _SLAB_RIDGE_BGR, 2, cv2.LINE_AA,
-    )
-
-    # Label block: 75 x 22 mm, 5 mm from the top, white with black bars.
+    # Label block: 75 x 22 mm, 5 mm from the top, white with black bars. Drawn
+    # before the ridge so the ridge stays a closed 0.58-aspect rectangle (rejected
+    # by the card-shape gate) instead of a card-shaped "below the label" region.
     label_mm = np.array(
         [[3.0, 5.0], [_SLAB_W_MM - 3.0, 5.0], [_SLAB_W_MM - 3.0, 27.0], [3.0, 27.0]],
         dtype=np.float32,
@@ -472,36 +486,74 @@ def place_in_slab(
         )
         cv2.fillPoly(image, [np.round(_project_mm(bar, hmap)).astype(np.int32)], (0, 0, 0))
 
+    # Moulded ridge line 3 mm inside the edge.
+    ridge_mm = np.array(
+        [[3.0, 3.0], [_SLAB_W_MM - 3.0, 3.0], [_SLAB_W_MM - 3.0, _SLAB_H_MM - 3.0],
+         [3.0, _SLAB_H_MM - 3.0]],
+        dtype=np.float32,
+    )
+    cv2.polylines(
+        image, [np.round(_project_mm(ridge_mm, hmap)).astype(np.int32)],
+        True, _SLAB_RIDGE_BGR, 2, cv2.LINE_AA,
+    )
+
     # Dark 2 px outer edge, drawn last so it stays crisp on the silhouette.
     cv2.polylines(
         image, [np.round(slab_corners).astype(np.int32)],
         True, _SLAB_EDGE_BGR, 2, cv2.LINE_AA,
     )
 
-    # The card sits 9 mm from each side and 13 mm from the bottom.
-    y_top = _SLAB_H_MM - _SLAB_CARD_INSET_BOTTOM_MM - CARD_H_MM
-    card_mm = np.array(
-        [
-            [_SLAB_CARD_INSET_SIDE_MM, y_top],
-            [_SLAB_CARD_INSET_SIDE_MM + CARD_W_MM, y_top],
-            [_SLAB_CARD_INSET_SIDE_MM + CARD_W_MM, _SLAB_H_MM - _SLAB_CARD_INSET_BOTTOM_MM],
-            [_SLAB_CARD_INSET_SIDE_MM, _SLAB_H_MM - _SLAB_CARD_INSET_BOTTOM_MM],
-        ],
-        dtype=np.float32,
-    )
-    card_quad = _project_mm(card_mm, hmap).astype(np.float32)
+    if card is None:
+        card_quad = np.zeros((4, 2), dtype=np.float32)
+        borders_mm = tuple(_DEFAULT_BORDERS)
+    else:
+        h, w = card.shape[:2]
+        # The card sits 9 mm from each side and 13 mm from the bottom, in a dark
+        # well extending 1.5 mm beyond the card on every side.
+        y_top = _SLAB_H_MM - _SLAB_CARD_INSET_BOTTOM_MM - CARD_H_MM
+        card_mm = np.array(
+            [
+                [_SLAB_CARD_INSET_SIDE_MM, y_top],
+                [_SLAB_CARD_INSET_SIDE_MM + CARD_W_MM, y_top],
+                [_SLAB_CARD_INSET_SIDE_MM + CARD_W_MM, _SLAB_H_MM - _SLAB_CARD_INSET_BOTTOM_MM],
+                [_SLAB_CARD_INSET_SIDE_MM, _SLAB_H_MM - _SLAB_CARD_INSET_BOTTOM_MM],
+            ],
+            dtype=np.float32,
+        )
+        well_mm = card_mm + np.array(
+            [
+                [-_SLAB_WELL_EXTEND_MM, -_SLAB_WELL_EXTEND_MM],
+                [_SLAB_WELL_EXTEND_MM, -_SLAB_WELL_EXTEND_MM],
+                [_SLAB_WELL_EXTEND_MM, _SLAB_WELL_EXTEND_MM],
+                [-_SLAB_WELL_EXTEND_MM, _SLAB_WELL_EXTEND_MM],
+            ],
+            dtype=np.float32,
+        )
+        cv2.fillPoly(image, [np.round(_project_mm(well_mm, hmap)).astype(np.int32)], _SLAB_WELL_BGR)
 
-    _composite(image, _with_alpha(card, h / CARD_H_MM), _transform(w, h, card_quad))
+        card_quad = _project_mm(card_mm, hmap).astype(np.float32)
+        _composite(image, _with_alpha(card, h / CARD_H_MM), _transform(w, h, card_quad))
+        borders_mm = tuple(_get_card_borders(card))
 
     if glare:
         _draw_slab_glare(image, hmap)
 
+    if fill_frame:
+        x0 = int(np.floor(slab_corners[:, 0].min()))
+        x1 = int(np.ceil(slab_corners[:, 0].max()))
+        y0 = int(np.floor(slab_corners[:, 1].min()))
+        y1 = int(np.ceil(slab_corners[:, 1].max()))
+        image = image[y0:y1, x0:x1]
+        shift = np.array([x0, y0], dtype=np.float32)
+        card_quad = card_quad - shift
+        slab_corners = slab_corners - shift
+
     return Scene(
         image=image,
         quad=card_quad,
-        px_per_mm=_SLAB_PROJECTED_H_PX / _SLAB_H_MM,
+        px_per_mm=slab_px_h / _SLAB_H_MM,
         holder="slab",
-        borders_mm=tuple(_get_card_borders(card)),
+        borders_mm=borders_mm,
         holder_quad=slab_corners.astype(np.float32),
     )
 

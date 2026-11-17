@@ -34,29 +34,51 @@ def test_slab_is_opaque_outside_the_card():
 
     hx0, hx1, hy0, hy1 = _rect(scene.holder_quad)
     cx0, cx1, cy0, cy1 = _rect(scene.quad)
+    ppm = scene.px_per_mm
 
     yy, xx = np.mgrid[0:scene.image.shape[0], 0:scene.image.shape[1]]
     inward = np.minimum.reduce(
         [xx - hx0, hx1 - xx, yy - hy0, hy1 - yy]
     )
-    band = (inward >= 20) & (inward <= 60)
-    near_card = (
-        (xx >= cx0 - 10) & (xx <= cx1 + 10) & (yy >= cy0 - 10) & (yy <= cy1 + 10)
-    )
-    band &= ~near_card
-    # The label block (75 x 22 mm, 5 mm from the top) is a deliberate slab feature,
-    # not card art bleeding through the plastic, so exclude it from the body check.
-    ppm = scene.px_per_mm
-    label = (
-        (xx >= np.round(hx0 + 3.0 * ppm)) & (xx <= np.round(hx0 + 78.0 * ppm))
-        & (yy >= np.round(hy0 + 5.0 * ppm)) & (yy <= np.round(hy0 + 27.0 * ppm))
-    )
-    band &= ~label
-    assert band.any()
 
-    pixels = scene.image[band]
+    # Opaque body band between the 2 px outer edge and the 3 mm ridge (rev 3 draws
+    # the ridge at (170, 170, 175), so the old 20-60 px band would sample it).
+    band = (inward >= 4) & (inward <= 20)
+    assert band.any()
     body = np.array([205, 205, 210], dtype=np.int16)
-    assert np.abs(pixels.astype(np.int16) - body).max() <= 5
+    assert np.abs(scene.image[band].astype(np.int16) - body).max() <= 5
+
+    # The dark well is a 1.5 mm ring around the card, so the card's edge is real.
+    well_top = (
+        (yy >= cy0 - 12) & (yy <= cy0 - 3)
+        & (xx >= cx0 + 20) & (xx <= cx1 - 20)
+    )
+    well_bottom = (
+        (yy >= cy1 + 3) & (yy <= cy1 + 12)
+        & (xx >= cx0 + 20) & (xx <= cx1 - 20)
+    )
+    well_left = (
+        (xx >= cx0 - 12) & (xx <= cx0 - 3)
+        & (yy >= cy0 + 20) & (yy <= cy1 - 20)
+    )
+    well_right = (
+        (xx >= cx1 + 3) & (xx <= cx1 + 12)
+        & (yy >= cy0 + 20) & (yy <= cy1 - 20)
+    )
+    well_ring = well_top | well_bottom | well_left | well_right
+    assert well_ring.any()
+    well = np.array([90, 90, 95], dtype=np.int16)
+    assert np.abs(scene.image[well_ring].astype(np.int16) - well).max() <= 5
+
+    # The card's own border differs from both the well and the body: it is the
+    # custom border colour drawn at the card's edge.
+    card_border = (
+        (yy >= cy0 + 2) & (yy <= cy0 + 8)
+        & (xx >= cx0 + 20) & (xx <= cx1 - 20)
+    )
+    assert card_border.any()
+    border = np.array([10, 200, 240], dtype=np.int16)
+    assert np.abs(scene.image[card_border].astype(np.int16) - border).max() <= 5
 
 
 def test_glare_crosses_the_cards_right_edge():

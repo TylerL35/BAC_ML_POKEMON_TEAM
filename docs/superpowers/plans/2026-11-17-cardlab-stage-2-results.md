@@ -219,6 +219,40 @@ the flag removes 24 % of the only graded signal the corpus had, which is the hon
 
 ## Task 5: Slabs — holder-shaped outlines and a card-seeking inner search
 
+## Task 5b: Slabs — find the card directly (rev 3)
+
+Implemented: `synth.place_in_slab` rev 3 rendering (card in a dark `(90,90,95)` well extending
+1.5 mm beyond the card, `(40,40,40)` outer edge, `(170,170,175)` ridge at 3 mm, the 135 mm side at
+70 % of the canvas's shorter side, plus `card=None`, `fill_frame`, `bg_texture` and `seed`);
+`register.find_card_direct` (the brief's eight steps) and the rev-2 `register_photo` slab branch;
+`slabbench.sample_failed_slabs` / `slabbench.run_slab_bench`; the `cardlab slab-bench` CLI.
+Full suite after the change: **156 passed** (142 + 14 new).
+
+### Step 5 benchmark
+
+```
+.venv/bin/cardlab slab-bench ../data/cardlab/measured_rules_v1.parquet --n 200 --seed 0
+```
+
+```json
+{"n": 200, "found": 132, "share": 0.66, "median_identity_found_fronts": 0.6303482769391191,
+ "reasons": {"ok": 160, "multi_card": 6, "holder_no_inner_quad": 34}}
+```
+
+Target `share >= 0.50` **met** (0.66). `reasons["ok"]` (160) counts photos where a quad was
+found (`register_reason is None`); 132 of those also pass `register_quality >= 0.6` (`found`).
+Contact sheet: `../data/cardlab/dataset/slab_bench.html` (found first, then misses with reason).
+
+### Constant tuned
+
+`register._DIRECT_REFINE_BAND_FRAC` 0.015 → 0.012. At 0.015 the ±band plus the coarse seed's
+~4 px offset reached the well's 1.5 mm gap on tilted synthetic slabs, so the equally strong well
+edge won the gradient peak and pulled corners ~15 px out (pitch-25 case 16.1 px, glare 14.8 px,
+fill-frame 14.5 px, all `<= 4.0` required). 0.012 keeps the band inside the well gap while still
+correcting the seed; all seven synthetic slab scenes then refine to `<= 0.74` px. Benchmark
+before/after: **share 0.665 → 0.66** (133 → 132 of 200; the real-photo result is effectively
+unchanged — the synthetic-only overshoot did not reproduce on real slabs).
+
 ## Task 6: Segmentation fallback (SAM 2.1)
 
 ## Task 7: Pipeline wiring, the correctness check, the audit page, and adoption

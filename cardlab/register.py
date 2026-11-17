@@ -386,6 +386,279 @@ def find_card_quad(
 
 
 # ---------------------------------------------------------------------------
+# Task 5b: direct whole-photo card search inside slabs (rev 3).
+# ---------------------------------------------------------------------------
+
+#: working resolution's long side, in pixels.
+_DIRECT_LONG_SIDE = 900.0
+#: bilateral filter parameters on the grey working image.
+_DIRECT_BILATERAL_D = 7
+_DIRECT_BILATERAL_SIGMA_COLOR = 40.0
+_DIRECT_BILATERAL_SIGMA_SPACE = 7.0
+#: glare mask: Lab L above this is glare, dilated by this square kernel.
+_DIRECT_GLARE_L = 250.0
+_DIRECT_GLARE_KERNEL = 11
+#: Canny threshold pairs tried in order.
+_DIRECT_CANNY_PAIRS = ((30, 90), (50, 150), (80, 200))
+#: edge dilation before findContours.
+_DIRECT_DILATE = 3
+#: hulls must cover this fraction of the working image (open interval).
+_DIRECT_AREA_MIN_FRAC = 0.03
+_DIRECT_AREA_MAX_FRAC = 0.92
+#: approxPolyDP epsilon sweep, as a fraction of the hull perimeter.
+_DIRECT_EPSILONS = (0.01, 0.02, 0.03, 0.05)
+#: per-side line fit uses hull points between these fractions along the side
+#: and within this fraction of the side's length from it (keeps rounded corners
+#: from pulling the quad in).
+_DIRECT_SIDE_T_MIN = 0.15
+_DIRECT_SIDE_T_MAX = 0.85
+_DIRECT_SIDE_DIST_FRAC = 0.04
+_DIRECT_SIDE_MIN_POINTS = 10
+#: opposite sides may differ in length by at most this ratio.
+_DIRECT_OPPOSITE_MAX_RATIO = 1.35
+#: at least this share of the 240 sampled side points must see an edge nearby.
+_DIRECT_SUPPORT_MIN = 0.70
+_DIRECT_SUPPORT_PER_SIDE = 60
+_DIRECT_SUPPORT_RADIUS = 3
+#: lot (multi-card) gate: a second non-overlapping quad needs this share of the
+#: largest kept quad's area, with intersection under this share of the smaller.
+_DIRECT_MULTI_AREA_FRAC = 0.4
+_DIRECT_MULTI_OVERLAP_FRAC = 0.05
+#: choose step: move to a smaller inner quad whose per-side insets (in mm from
+#: the outer quad's width / 63) all fall in this open interval.
+_DIRECT_INSET_MIN_MM = 0.4
+_DIRECT_INSET_MAX_MM = 2.2
+#: final refinement band half-width, as a fraction of the card's long side.
+#: Tuned down from the brief's starting 0.015: at 0.015 the ±band plus the coarse
+#: seed's ~4 px offset reaches the slab well's 1.5 mm gap on tilted cards and the
+#: equally strong well edge wins the gradient peak, pulling corners ~15 px out.
+#: 0.012 keeps the band inside the well gap while still correcting the seed.
+_DIRECT_REFINE_BAND_FRAC = 0.012
+
+
+def _direct_sidefit(hull: np.ndarray, q: np.ndarray) -> np.ndarray | None:
+    """Fit a line to each side's hull boundary and intersect neighbours.
+
+    ``hull`` is the convex hull boundary (N x 2) and ``q`` the ordered (TL, TR,
+    BR, BL) seed quad. The hull is densified to ~1 px spacing first. Returns the
+    intersected quad or ``None``.
+    """
+    hull = np.asarray(hull, dtype=np.float64).reshape(-1, 2)
+    if len(hull) < 4:
+        return None
+    dense_parts: list[np.ndarray] = []
+    for i in range(len(hull)):
+        a, b = hull[i], hull[(i + 1) % len(hull)]
+        n = max(2, int(np.linalg.norm(b - a)))
+        dense_parts.append(a + np.linspace(0, 1, n, endpoint=False)[:, None] * (b - a))
+    dense = np.concatenate(dense_parts)
+
+    lines: list[tuple[np.ndarray, np.ndarray]] = []
+    for i in range(4):
+        a, b = q[i], q[(i + 1) % 4]
+        length = float(np.linalg.norm(b - a))
+        if length < 1e-6:
+            return None
+        u = (b - a) / length
+        nrm = np.array([-u[1], u[0]], dtype=np.float64)
+        rel = dense.astype(np.float64) - a
+        t = rel @ u
+        dist = np.abs(rel @ nrm)
+        sel = (
+            (t > _DIRECT_SIDE_T_MIN * length)
+            & (t < _DIRECT_SIDE_T_MAX * length)
+            & (dist < _DIRECT_SIDE_DIST_FRAC * length)
+        )
+        if int(sel.sum()) < _DIRECT_SIDE_MIN_POINTS:
+            return None
+        vx, vy, x0, y0 = cv2.fitLine(
+            dense[sel], cv2.DIST_HUBER, 0, 0.01, 0.01
+        ).ravel()
+        lines.append((np.array([x0, y0], dtype=np.float64), np.array([vx, vy], dtype=np.float64)))
+
+    out: list[np.ndarray] = []
+    for i in range(4):
+        (p1, d1), (p2, d2) = lines[i - 1], lines[i]
+        a_mat = np.array([d1, -d2]).T
+        det = float(np.linalg.det(a_mat))
+        if abs(det) < 1e-6:
+            return None
+        s = np.linalg.solve(a_mat, p2 - p1)
+        out.append(p1 + s[0] * d1)
+    return np.array(out, dtype=np.float32)
+
+
+def _direct_edge_support(e: np.ndarray, q: np.ndarray) -> float:
+    """Share of 240 side sample points with an edge pixel within 3 px."""
+    h_img, w_img = e.shape
+    hits = 0
+    total = 0
+    for i in range(4):
+        p, p2 = q[i], q[(i + 1) % 4]
+        for t in np.linspace(0.05, 0.95, _DIRECT_SUPPORT_PER_SIDE):
+            x, y = (p + t * (p2 - p)).astype(int)
+            total += 1
+            window = e[
+                max(0, y - _DIRECT_SUPPORT_RADIUS):min(h_img, y + _DIRECT_SUPPORT_RADIUS + 1),
+                max(0, x - _DIRECT_SUPPORT_RADIUS):min(w_img, x + _DIRECT_SUPPORT_RADIUS + 1),
+            ]
+            if window.any():
+                hits += 1
+    return hits / total if total else 0.0
+
+
+def _direct_overlap_fraction(a: np.ndarray, b: np.ndarray) -> float:
+    """Intersection area of two convex quads, as a share of the smaller."""
+    pa = np.asarray(a, dtype=np.float32).reshape(4, 1, 2)
+    pb = np.asarray(b, dtype=np.float32).reshape(4, 1, 2)
+    area, inter = cv2.intersectConvexConvex(pa, pb)
+    if area <= 0.0 or inter is None or len(inter) < 3:
+        return 0.0
+    smaller = min(
+        float(cv2.contourArea(pa)), float(cv2.contourArea(pb))
+    )
+    return float(area) / smaller if smaller > 0.0 else 0.0
+
+
+def find_card_direct(
+    img: np.ndarray, settings: Settings
+) -> tuple[np.ndarray | None, str | None]:
+    """Search the whole photo for the card itself; ``(quad, reason)``.
+
+    Searches for the largest card-shaped quadrilateral at a 900 px long side and
+    steps inward from the slab's well to the card, then refines with the slice 1
+    side fitter. ``reason`` is ``None``, ``"multi_card"`` or ``"no_card_quad"``.
+    """
+    h_img, w_img = img.shape[:2]
+    scale = _DIRECT_LONG_SIDE / float(max(h_img, w_img))
+    sw, sh = int(round(w_img * scale)), int(round(h_img * scale))
+    small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    gray = cv2.bilateralFilter(
+        gray, _DIRECT_BILATERAL_D, _DIRECT_BILATERAL_SIGMA_COLOR,
+        _DIRECT_BILATERAL_SIGMA_SPACE,
+    )
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
+    glare = cv2.dilate(
+        (lab[:, :, 0] > _DIRECT_GLARE_L).astype(np.uint8),
+        np.ones((_DIRECT_GLARE_KERNEL, _DIRECT_GLARE_KERNEL), np.uint8),
+    ) > 0
+
+    kept: list[np.ndarray] = []
+    for lo, hi in _DIRECT_CANNY_PAIRS:
+        edges = cv2.Canny(gray, lo, hi)
+        edges[glare] = 0
+        edges = cv2.dilate(edges, np.ones((_DIRECT_DILATE, _DIRECT_DILATE), np.uint8))
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            hull = cv2.convexHull(contour)
+            area = float(cv2.contourArea(hull))
+            frac = area / float(sh * sw)
+            if not (_DIRECT_AREA_MIN_FRAC < frac < _DIRECT_AREA_MAX_FRAC):
+                continue
+            peri = cv2.arcLength(hull, True)
+            seed = None
+            for eps in _DIRECT_EPSILONS:
+                ap = cv2.approxPolyDP(hull, eps * peri, True)
+                if len(ap) == 4:
+                    seed = ap.reshape(4, 2).astype(np.float32)
+                    break
+            if seed is None:
+                continue
+            seed = order_quad(seed)
+            coarse = _direct_sidefit(hull.reshape(-1, 2).astype(np.float32), seed)
+            if coarse is None:
+                continue
+            coarse = order_quad(coarse)
+            if _direct_edge_support(edges, coarse) < _DIRECT_SUPPORT_MIN:
+                continue
+
+            # Scale back to source pixels and apply the geometry gates.
+            qs = order_quad(coarse / scale)
+            if (
+                true_aspect_error(
+                    qs, img.shape[:2], settings.card_aspect, settings.focal_range
+                )
+                > settings.aspect_tol
+            ):
+                continue
+            top, bottom, left, right = _side_lengths(qs)
+            if min(top, bottom, left, right) <= 0.0:
+                continue
+            if max(top, bottom) / min(top, bottom) > _DIRECT_OPPOSITE_MAX_RATIO:
+                continue
+            if max(left, right) / min(left, right) > _DIRECT_OPPOSITE_MAX_RATIO:
+                continue
+            margin = float(settings.edge_margin_px)
+            if (
+                float(qs[:, 0].min()) < margin
+                or float(qs[:, 0].max()) > w_img - 1.0 - margin
+                or float(qs[:, 1].min()) < margin
+                or float(qs[:, 1].max()) > h_img - 1.0 - margin
+            ):
+                continue
+            kept.append(qs)
+
+    if not kept:
+        return None, "no_card_quad"
+
+    # Lot check: two non-overlapping quads each at least 40 % of the largest.
+    areas = [float(cv2.contourArea(q.reshape(4, 1, 2).astype(np.float32))) for q in kept]
+    largest = max(areas)
+    big = [i for i, a in enumerate(areas) if a >= _DIRECT_MULTI_AREA_FRAC * largest]
+    for i in range(len(big)):
+        for j in range(i + 1, len(big)):
+            if (
+                _direct_overlap_fraction(kept[big[i]], kept[big[j]])
+                < _DIRECT_MULTI_OVERLAP_FRAC
+            ):
+                return None, "multi_card"
+
+    # Choose: largest kept quad, stepping inward across 0.4-2.2 mm side insets.
+    ordered = sorted(kept, key=lambda q: float(cv2.contourArea(q.reshape(4, 1, 2).astype(np.float32))), reverse=True)
+    best = ordered[0]
+    while True:
+        q = order_quad(best)
+        w_px = float(np.linalg.norm(q[1] - q[0]))
+        if w_px <= 0.0:
+            break
+        ppm = w_px / 63.0
+        best_area = float(cv2.contourArea(best.reshape(4, 1, 2).astype(np.float32)))
+        inner: np.ndarray | None = None
+        inner_area = 0.0
+        for cand in ordered:
+            cand_area = float(cv2.contourArea(cand.reshape(4, 1, 2).astype(np.float32)))
+            if cand_area >= best_area * 0.999:
+                continue
+            insets = _side_insets_mm(q, order_quad(cand), ppm)
+            if all(_DIRECT_INSET_MIN_MM < i < _DIRECT_INSET_MAX_MM for i in insets):
+                if inner is None or cand_area > inner_area:
+                    inner = cand
+                    inner_area = cand_area
+        if inner is None:
+            break
+        best = inner
+
+    # Refine with the slice 1 side fitter in a band of ±1.5 % of the long side.
+    q = order_quad(best)
+    top, bottom, left, right = _side_lengths(q)
+    long_side = max((top + bottom) / 2.0, (left + right) / 2.0)
+    half = _DIRECT_REFINE_BAND_FRAC * long_side
+    mag = _gradient_magnitude(img)
+    lines, _ = _refine_sides(mag, q, half)
+    if lines is None:
+        return None, "no_card_quad"
+    tl = _line_intersection(lines[3], lines[0])
+    tr = _line_intersection(lines[0], lines[1])
+    br = _line_intersection(lines[1], lines[2])
+    bl = _line_intersection(lines[2], lines[3])
+    if any(c is None for c in (tl, tr, br, bl)):
+        return None, "no_card_quad"
+    quad = order_quad(np.stack([tl, tr, br, bl]).astype(np.float32))
+    return quad, None
+
+
+# ---------------------------------------------------------------------------
 # Task 8: holders, orientation, back detection and identity.
 # ---------------------------------------------------------------------------
 
@@ -752,51 +1025,13 @@ def _failed(reason: str, holder_hint: str) -> Registration:
     return Registration(None, None, None, None, None, holder, None, None, None, 0.0, reason)
 
 
-def register_photo(
+def _finalize_registration(
     img: np.ndarray,
     pristine: PristineRef | None,
-    holder_hint: str,
-    settings: Settings,
+    holder: str,
+    card: np.ndarray,
 ) -> Registration:
-    """Register the card inside a photo, resolving holder, orientation, back and identity."""
-    quad, _, _, reason = find_card_quad(img, settings)
-
-    # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
-    if reason == "aspect":
-        quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
-        if reason_r is None:
-            quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
-            reason = None
-
-    if reason is not None:
-        return _failed(reason, holder_hint)
-
-    outer = quad
-    inner, holder = find_inner_quad(img, outer, settings)
-    # v2 measures the outer shape's true (perspective-corrected) proportions, so a
-    # tilted bare card is not mistaken for a holder; v1 keeps the flat-aspect check.
-    if settings.registration_rules == "v2":
-        outer_is_holder = (
-            true_aspect_error(
-                outer, img.shape[:2], settings.card_aspect, settings.focal_range
-            )
-            > _OUTER_HOLDER_ASPECT_TOL
-        )
-    else:
-        outer_is_holder = _outer_is_holder(outer)
-    if inner is not None:
-        card = inner
-    else:
-        outside = _holder_outside(img, outer, settings)
-        if outside is not None:
-            card = outer
-            holder = outside
-        elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
-            return _failed("holder_no_inner_quad", holder_hint)
-        else:
-            card = outer
-            holder = "none"
-
+    """Warp, orient, back-detect and score an already-found card quad."""
     portrait = _portrait_quad(card)
     canon = warp(img, warp_matrix(portrait, (CANON_W, CANON_H)), (CANON_W, CANON_H))
     is_back = detect_back(canon)
@@ -831,3 +1066,123 @@ def register_photo(
         register_quality=q,
         register_reason=None,
     )
+
+
+def register_photo(
+    img: np.ndarray,
+    pristine: PristineRef | None,
+    holder_hint: str,
+    settings: Settings,
+    grader_hint: str | None = None,
+    segmenter=None,
+) -> Registration:
+    """Register the card inside a photo, resolving holder, orientation, back and identity.
+
+    Rules v2 search for the card directly when the scene is slab-like (a slab, a
+    toploader outline, or a grader hint) and only fall back to the Task 4 outline
+    path otherwise; rules v1 keep the slice 1 path untouched. ``segmenter`` is
+    accepted for Task 6 and inert until then.
+    """
+    # Rules v1: the slice 1 path, byte-for-byte.
+    if settings.registration_rules != "v2":
+        quad, _, _, reason = find_card_quad(img, settings)
+
+        # A landscape card fails the portrait-only aspect gate; retry after a 90-deg turn.
+        if reason == "aspect":
+            quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
+            if reason_r is None:
+                quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
+                reason = None
+
+        if reason is not None:
+            return _failed(reason, holder_hint)
+
+        outer = quad
+        inner, holder = find_inner_quad(img, outer, settings)
+        outer_is_holder = _outer_is_holder(outer)
+        if inner is not None:
+            card = inner
+        else:
+            outside = _holder_outside(img, outer, settings)
+            if outside is not None:
+                card = outer
+                holder = outside
+            elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
+                return _failed("holder_no_inner_quad", holder_hint)
+            else:
+                card = outer
+                holder = "none"
+        return _finalize_registration(img, pristine, holder, card)
+
+    # Rules v2: search for the card directly when the scene is slab-like.
+    outer, _, _, reason, shape = find_outer_quad(img, settings)
+    slabby = (
+        grader_hint is not None
+        or holder_hint == "slab"
+        or shape in ("slab", "toploader")
+    )
+    if slabby and reason not in ("multi_card", "no_foreground"):
+        quad, why = find_card_direct(img, settings)
+        if quad is not None:
+            if grader_hint is not None or holder_hint == "slab" or shape == "slab":
+                holder = "slab"
+            elif shape == "toploader":
+                holder = "toploader"
+            else:
+                holder = _holder_outside(img, quad, settings) or "none"
+            return _finalize_registration(img, pristine, holder, quad)
+        if why == "multi_card":
+            return _failed("multi_card", holder_hint)
+        if reason is None and shape != "card":
+            inner, holder = find_inner_quad(img, outer, settings)
+            if inner is not None:
+                return _finalize_registration(img, pristine, holder, inner)
+            outer_is_holder = (
+                true_aspect_error(
+                    outer, img.shape[:2], settings.card_aspect, settings.focal_range
+                )
+                > _OUTER_HOLDER_ASPECT_TOL
+            )
+            outside = _holder_outside(img, outer, settings)
+            if outside is not None:
+                return _finalize_registration(img, pristine, outside, outer)
+            if outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
+                return _failed("holder_no_inner_quad", holder_hint)
+            return _finalize_registration(img, pristine, "none", outer)
+        return _failed("holder_no_inner_quad", holder_hint)
+
+    # Rules v2 fallback: the Task 4 outline path, unchanged.
+    quad, _, _, reason = find_card_quad(img, settings)
+
+    if reason == "aspect":
+        quad_r, _, _, reason_r = find_card_quad(_rot90_cw(img), settings)
+        if reason_r is None:
+            quad = order_quad(_map_rot90_cw_back(quad_r, img.shape))
+            reason = None
+
+    if reason is not None:
+        return _failed(reason, holder_hint)
+
+    outer = quad
+    inner, holder = find_inner_quad(img, outer, settings)
+    # v2 measures the outer shape's true (perspective-corrected) proportions, so a
+    # tilted bare card is not mistaken for a holder.
+    outer_is_holder = (
+        true_aspect_error(
+            outer, img.shape[:2], settings.card_aspect, settings.focal_range
+        )
+        > _OUTER_HOLDER_ASPECT_TOL
+    )
+    if inner is not None:
+        card = inner
+    else:
+        outside = _holder_outside(img, outer, settings)
+        if outside is not None:
+            card = outer
+            holder = outside
+        elif outer_is_holder or holder_hint in _HOLDER_DIMS_MM:
+            return _failed("holder_no_inner_quad", holder_hint)
+        else:
+            card = outer
+            holder = "none"
+    return _finalize_registration(img, pristine, holder, card)

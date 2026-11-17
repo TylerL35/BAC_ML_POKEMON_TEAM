@@ -26,6 +26,7 @@ from cardlab.ingest import run as ingest_run
 from cardlab.qc import write_qc
 from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
 from cardlab.scorer import ScorerBundle, train as train_scorer
+from cardlab.slabbench import run_slab_bench
 from cardlab.sources import read_cards, scope_cards
 
 app = typer.Typer(no_args_is_help=True)
@@ -324,6 +325,18 @@ def score(
         client, _ = _ebay_client(settings)
         out = score_listing(parse_listing_ref(targets[0]), bundle, settings, client)
     typer.echo(json.dumps(out, indent=2))
+
+
+@app.command()
+def slab_bench(
+    baseline: str = typer.Argument(..., help="measured parquet with the rules-v1 baseline"),
+    n: int = typer.Option(200, "--n", help="sample size"),
+    seed: int = typer.Option(0, "--seed", help="sampling seed"),
+) -> None:
+    """Task 5b: benchmark the direct slab search on photos that fail rules v1."""
+    settings = get_settings()
+    out = run_slab_bench(settings, Path(baseline), n=n, seed=seed)
+    typer.echo(json.dumps(out, indent=2, default=str))
 
 
 @app.command()
