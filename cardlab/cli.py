@@ -22,6 +22,7 @@ from cardlab.config import Settings, get_settings
 from cardlab.dataset import physical_groups
 from cardlab.dataset import run as dataset_run
 from cardlab.fetch import candidate_urls, fetch_pristine, fetch_urls
+from cardlab.grader import GraderBundle
 from cardlab.ingest import run as ingest_run
 from cardlab.qc import write_qc
 from cardlab.regcheck import registration_check, write_registration_audit
@@ -385,12 +386,21 @@ def _read_photo(path: str) -> np.ndarray | None:
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
-def _load_newest_bundle(settings: Settings) -> ScorerBundle:
-    """The newest saved ``models/scorer-*`` directory; fail with a hint when none exists."""
+def _load_newest_bundle(settings: Settings) -> ScorerBundle | GraderBundle:
+    """The newest saved ``models/grader-*`` directory, else the newest ``models/scorer-*``.
+
+    A grader wins: stage 2's answer is a better one than slice 1's scorer's.
+    """
     models_dir = settings.models_dir
+    graders = sorted(models_dir.glob("grader-*")) if models_dir.exists() else []
+    if graders:
+        return GraderBundle.load(graders[-1])
     candidates = sorted(models_dir.glob("scorer-*")) if models_dir.exists() else []
     if not candidates:
-        typer.echo(f"no saved scorer under {models_dir}; run `cardlab train` first.")
+        typer.echo(
+            f"no saved grader or scorer under {models_dir}; "
+            "run `cardlab train-grader` or `cardlab train` first."
+        )
         raise typer.Exit(1)
     return ScorerBundle.load(candidates[-1])
 
@@ -404,6 +414,11 @@ def score(
     """Score one listing: the spec section 11a.4 answer as indented JSON."""
     settings: Settings = get_settings()
     bundle = _load_newest_bundle(settings)
+    segmenter = None
+    if settings.segment_fallback:
+        from cardlab.segment import Sam2Segmenter
+
+        segmenter = Sam2Segmenter(settings.sam_checkpoint)
     if photos:
         if not targets:
             typer.echo("--photos needs at least one photo file.")
@@ -416,7 +431,7 @@ def score(
                 raise typer.Exit(1)
             images.append(image)
         cards = read_cards(settings.silver_dir)
-        out = score_photos(images, title, bundle, settings, cards)
+        out = score_photos(images, title, bundle, settings, cards, segmenter=segmenter)
     else:
         if not targets:
             typer.echo("provide a listing reference or --photos.")
@@ -429,7 +444,9 @@ def score(
             raise typer.Exit(1)
         _require_ebay(settings)
         client, _ = _ebay_client(settings)
-        out = score_listing(parse_listing_ref(targets[0]), bundle, settings, client)
+        out = score_listing(
+            parse_listing_ref(targets[0]), bundle, settings, client, segmenter=segmenter
+        )
     typer.echo(json.dumps(out, indent=2))
 
 

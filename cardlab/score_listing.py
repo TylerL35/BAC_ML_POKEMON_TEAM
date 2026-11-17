@@ -11,6 +11,13 @@ files -> ``score_photos``.
 The returned dict is the spec section 11a.4 shape: a 1-10 ``score`` (or ``None``)
 plus everything that made the number honest -- the per-region accounting, centering,
 holder, resolved card identity and the in-scope flag.
+
+Stage 2: the same path takes the 8/9/10 grader as well as slice 1's scorer. A grader
+whose saved variant uses the network embeds every gradable tile with that variant's
+encoder, adds the per-region ``nn_grade`` and predicts from ``grader_features``; the
+answer then also carries ``p8`` / ``p9`` / ``p10`` and the per-photo
+``register_methods``. The encoder is made only when a gradable tile exists, so a
+measurement-only grader never loads a model.
 """
 from __future__ import annotations
 
@@ -26,9 +33,11 @@ from cardlab.anomaly import score_tiles
 from cardlab.collect import image_urls
 from cardlab.config import Settings
 from cardlab.fetch import fetch_urls
+from cardlab.grader import GraderBundle, grader_features
+from cardlab.labels import parse_title_grade
 from cardlab.pipeline import photo_columns, process_photo
 from cardlab.pristine import load_pristine
-from cardlab.regions import REGION_NAMES, region_gradable
+from cardlab.regions import REGION_NAMES, cut_regions, region_gradable
 from cardlab.scorer import ScorerBundle, listing_features
 from cardlab.sources import read_cards
 
@@ -53,6 +62,9 @@ _TILE_COLUMNS = [
 ]
 
 _SIDES = ("front", "back")
+
+#: the per-tile probe columns a network grader reads (``cardlab.grader.NN_COLUMNS``).
+_NN_TILE_COLUMNS = ("nn_p8", "nn_p9", "nn_p10", "nn_grade")
 
 
 def parse_listing_ref(ref: str) -> str:
@@ -149,9 +161,25 @@ def _identity_mismatch(results: list) -> bool:
     return all(s < _IDENTITY_MIN for s in scores)
 
 
-def _tile_rows(images: list, pristine, settings: Settings) -> tuple[list[dict], list]:
+def _tile_rows(
+    images: list,
+    pristine,
+    settings: Settings,
+    segmenter=None,
+    grader_hint: str | None = None,
+) -> tuple[list[dict], list]:
     """``process_photo`` every image, then flatten the (ungraded) tiles into rows."""
-    results = [process_photo(img, pristine, "unknown", settings) for img in images]
+    results = [
+        process_photo(
+            img,
+            pristine,
+            "unknown",
+            settings,
+            grader_hint=grader_hint,
+            segmenter=segmenter,
+        )
+        for img in images
+    ]
     rows: list[dict] = []
     for index, result in enumerate(results):
         columns = photo_columns(result)
@@ -177,8 +205,12 @@ def _tile_rows(images: list, pristine, settings: Settings) -> tuple[list[dict], 
     return rows, results
 
 
-def _regions(tiles: pd.DataFrame) -> dict:
-    """Per ``"<side>:<region>"`` the gradability and the chosen view's accounting."""
+def _regions(tiles: pd.DataFrame, with_nn: bool = False) -> dict:
+    """Per ``"<side>:<region>"`` the gradability and the chosen view's accounting.
+
+    ``with_nn`` adds the chosen view's ``nn_grade`` (``None`` when that region has no
+    probe output); slice 1's scorer keeps its slice 1 region shape.
+    """
     regions: dict[str, dict] = {}
     if tiles.empty:
         return regions
@@ -208,6 +240,8 @@ def _regions(tiles: pd.DataFrame) -> dict:
                     "anomaly_border": _finite(row["anomaly_border"]),
                     "anomaly_silhouette": _finite(row["anomaly_silhouette"]),
                 }
+                if with_nn:
+                    regions[key]["nn_grade"] = _finite(row.get("nn_grade"))
     return regions
 
 
@@ -254,38 +288,162 @@ def _lot_reason(rows: list[dict], results: list) -> str:
     return f"lot listing: {suffix}" if suffix else "lot listing"
 
 
-def _empty_result(bundle: ScorerBundle, card_id: str | None, in_scope: bool, reason: str) -> dict:
+def _label_basis(bundle) -> list[int] | None:
+    """Slice 1's label ranks; the 8/9/10 grader trains on point labels only, so ``None``."""
+    return getattr(bundle, "label_basis", None)
+
+
+def _register_methods(results: list) -> list[str]:
+    """The registration method of each photo, in the order the photos were given."""
+    return [str(result.reg.register_method) for result in results]
+
+
+def _grader_keys(is_grader: bool, probs: dict | None, methods: list[str]) -> dict:
+    """The stage 2 trailing keys (probabilities, methods); none at all for the scorer.
+
+    Slice 1's ``test_score_listing.py`` compares the scorer's key set exactly, so a
+    scorer's answer keeps its slice 1 shape and only a grader gains these keys.
+    """
+    if not is_grader:
+        return {}
+    probs = probs or {}
+    return {
+        "p8": probs.get("p8"),
+        "p9": probs.get("p9"),
+        "p10": probs.get("p10"),
+        "register_methods": list(methods),
+    }
+
+
+def _title_grader(title: str | None) -> str | None:
+    """The grader a title states (``"PSA"``), or ``None`` when it states none."""
+    parsed = parse_title_grade(title)
+    return None if parsed is None else parsed[0]
+
+
+def _encoder_for(model_name: str):
+    """The frozen encoder for ``model_name``: SigLIP 2 by name, DINOv3 otherwise."""
+    from cardlab.embed import DinoV3Encoder, SiglipEncoder
+
+    if "siglip" in str(model_name).lower():
+        return SiglipEncoder(model_name)
+    return DinoV3Encoder(model_name)
+
+
+def _gradable_tiles(
+    rows: list[dict], images: list, results: list, settings: Settings
+) -> list[tuple[int, object]]:
+    """``(row index, RegionTile)`` for every gradable tile of every registered photo.
+
+    ``process_photo`` keeps only each tile's measurements, so the region is cut again
+    from the registered photo, exactly as ``cardlab.embed`` cuts it.
+    """
+    from cardlab.embed import KIND
+
+    wanted: dict[str, list[tuple[int, str]]] = {}
+    for index, row in enumerate(rows):
+        if row.get("gradable") and row["tile_name"] in KIND:
+            wanted.setdefault(row["photo_id"], []).append((index, row["tile_name"]))
+
+    pairs: list[tuple[int, object]] = []
+    for photo_id, entries in wanted.items():
+        position = int(photo_id)
+        reg = results[position].reg
+        if reg.quad is None:
+            continue
+        cut = {
+            tile.name: tile
+            for tile in cut_regions(images[position], reg, settings)
+        }
+        for index, name in entries:
+            tile = cut.get(name)
+            if tile is not None:
+                pairs.append((index, tile))
+    return pairs
+
+
+def _attach_nn(
+    rows: list[dict],
+    images: list,
+    results: list,
+    bundle: GraderBundle,
+    settings: Settings,
+    encoder,
+) -> None:
+    """Give every gradable tile its probe output (``nn_p8`` ... ``nn_grade``).
+
+    The encoder is created only when there is at least one gradable tile to embed, so a
+    measurement-only grader (no probes) and a listing with nothing gradable never load
+    a model. The tiles are embedded exactly as ``cardlab.embed`` embeds them, so a
+    scored region sees the same vector its probe was trained on.
+    """
+    from cardlab.embed import KIND, _tile_vectors
+
+    pairs = _gradable_tiles(rows, images, results, settings)
+    if not pairs:
+        return
+    if encoder is None:
+        encoder = _encoder_for(bundle.embed_model)
+    for (index, tile), vector in zip(
+        pairs, _tile_vectors([tile for _, tile in pairs], encoder)
+    ):
+        frame = bundle.probes.predict(KIND[tile.name], np.asarray(vector).reshape(1, -1))
+        for column in _NN_TILE_COLUMNS:
+            rows[index][column] = float(frame[column].iloc[0])
+
+
+def _empty_result(
+    bundle: ScorerBundle,
+    card_id: str | None,
+    in_scope: bool,
+    reason: str,
+    is_grader: bool = False,
+) -> dict:
     return {
         "score": None,
         "interval": None,
         "trained_range": bundle.trained_range,
         "can_tell": False,
         "reason": reason,
-        "label_basis": bundle.label_basis,
+        "label_basis": _label_basis(bundle),
         "regions": {},
         "centering": {"unmeasurable": "no photos"},
         "holder": None,
         "card_id": card_id,
         "in_scope": in_scope,
+        **_grader_keys(is_grader, None, []),
     }
 
 
 def score_photos(
     images: list[np.ndarray],
     title: str | None,
-    bundle: ScorerBundle,
+    bundle: ScorerBundle | GraderBundle,
     settings: Settings,
     cards: pd.DataFrame,
+    segmenter=None,
+    encoder=None,
 ) -> dict:
-    """Score one listing's photos; ``images`` is a list of BGR arrays."""
+    """Score one listing's photos; ``images`` is a list of BGR arrays.
+
+    ``bundle`` is slice 1's scorer or the stage 2 8/9/10 grader. ``segmenter`` is the
+    registration fallback (used only by rules v2) and ``encoder`` overrides the frozen
+    encoder the grader's network variant would otherwise create for itself.
+    """
+    is_grader = isinstance(bundle, GraderBundle)
+    with_nn = is_grader and bundle.probes is not None and bundle.embed_model is not None
+    grader_hint = _title_grader(title)
+
     card_id = resolve_card(title, cards)
     in_scope = card_id is not None
     pristine = _load_pristine(card_id, cards, settings) if card_id is not None else None
 
     if not images:
-        return _empty_result(bundle, card_id, in_scope, "no photos")
+        return _empty_result(bundle, card_id, in_scope, "no photos", is_grader)
 
-    rows, results = _tile_rows(images, pristine, settings)
+    rows, results = _tile_rows(
+        images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint
+    )
 
     # Drop-to-unrecognised: when the title resolved a card but no front photo
     # actually matches it, forget the card and re-measure without a pristine.
@@ -293,7 +451,9 @@ def score_photos(
         card_id = None
         in_scope = False
         pristine = None
-        rows, results = _tile_rows(images, pristine, settings)
+        rows, results = _tile_rows(
+            images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint
+        )
 
     for row in rows:
         gradable, reason = region_gradable(
@@ -303,11 +463,15 @@ def score_photos(
         row["gradable"] = gradable
         row["gradable_reason"] = reason
 
+    if with_nn:
+        _attach_nn(rows, images, results, bundle, settings, encoder)
+
     tiles = pd.DataFrame(rows) if rows else pd.DataFrame(columns=_TILE_COLUMNS)
     tiles = score_tiles(tiles)
 
     centering, holder = _centering_and_holder(tiles)
-    regions = _regions(tiles)
+    regions = _regions(tiles, with_nn)
+    methods = _register_methods(results)
 
     if _is_lot(title):
         return {
@@ -316,15 +480,17 @@ def score_photos(
             "trained_range": bundle.trained_range,
             "can_tell": False,
             "reason": _lot_reason(rows, results),
-            "label_basis": bundle.label_basis,
+            "label_basis": _label_basis(bundle),
             "regions": regions,
             "centering": centering,
             "holder": holder,
             "card_id": card_id,
             "in_scope": in_scope,
+            **_grader_keys(is_grader, None, methods),
         }
 
-    prediction = bundle.predict(listing_features(tiles))
+    features = grader_features(tiles, with_nn) if is_grader else listing_features(tiles)
+    prediction = bundle.predict(features)
     reason = None if prediction.can_tell else _cannot_tell_reason(prediction.reason, rows, results)
 
     return {
@@ -333,12 +499,13 @@ def score_photos(
         "trained_range": bundle.trained_range,
         "can_tell": prediction.can_tell,
         "reason": reason,
-        "label_basis": bundle.label_basis,
+        "label_basis": _label_basis(bundle),
         "regions": regions,
         "centering": centering,
         "holder": holder,
         "card_id": card_id,
         "in_scope": in_scope,
+        **_grader_keys(is_grader, prediction.probs, methods),
     }
 
 
@@ -366,13 +533,16 @@ def _fetched_images(log: pd.DataFrame, urls: list[str]) -> list[np.ndarray]:
 
 def score_listing(
     ref: str,
-    bundle: ScorerBundle,
+    bundle: ScorerBundle | GraderBundle,
     settings: Settings,
     client,
+    segmenter=None,
 ) -> dict:
     """Fetch one listing's gallery and score it; ``client`` needs ``get_item``."""
     item = client.get_item(ref)
     urls = image_urls(item)
     images = _fetched_images(fetch_urls(urls, settings), urls)
     cards = read_cards(settings.silver_dir)
-    return score_photos(images, item.get("title"), bundle, settings, cards)
+    return score_photos(
+        images, item.get("title"), bundle, settings, cards, segmenter=segmenter
+    )
