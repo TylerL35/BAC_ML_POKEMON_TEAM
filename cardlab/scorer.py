@@ -196,6 +196,7 @@ class Prediction:
     interval: tuple[float, float] | None
     can_tell: bool
     reason: str | None
+    probs: dict[str, float] | None = None
 
 
 def _round_half(value: float) -> float:

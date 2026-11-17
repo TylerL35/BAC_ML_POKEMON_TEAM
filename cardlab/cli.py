@@ -324,6 +324,54 @@ def train() -> None:
     typer.echo(json.dumps(bundle.metrics, indent=2, default=str))
 
 
+def _align_nested(nested: dict, table: pd.DataFrame, manifest: pd.DataFrame) -> dict:
+    """Reindex ``nested_outputs`` frames onto the manifest rows (NaN where no embedding)."""
+    keys = table[["photo_id", "tile_name"]].astype(str).reset_index(drop=True)
+    manifest_key = manifest[["photo_id", "tile_name"]].astype(str).reset_index(drop=True)
+    aligned: dict = {}
+    for fold, frame in nested.items():
+        joined = pd.concat([keys, frame.reset_index(drop=True)], axis=1)
+        merged = manifest_key.merge(joined, on=["photo_id", "tile_name"], how="left")
+        aligned[fold] = merged[list(frame.columns)]
+    return aligned
+
+
+@app.command()
+def train_grader() -> None:
+    """Stage 11: train the 8/9/10 grader with network variants and save the bundle."""
+    settings: Settings = get_settings()
+    from cardlab.embed import _load_index, _load_vectors, _model_dir
+    from cardlab.grader import train_grader as _train_grader
+    from cardlab.probe import fit_all, nested_outputs, training_table
+
+    manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
+
+    nn: dict[str, dict] = {}
+    probes: dict = {}
+    for name, model_name in (
+        ("dinov3", settings.embed_model),
+        ("siglip", settings.embed_compare_model),
+    ):
+        model_dir = _model_dir(settings, model_name)
+        index = _load_index(model_dir / "index.parquet")
+        vectors = _load_vectors(model_dir / "vectors.npy")
+        if len(index) == 0:
+            typer.echo(
+                f"no cached {name} embeddings under {model_dir}; "
+                f"run `cardlab embed --model {name}` first."
+            )
+            raise typer.Exit(1)
+        table = training_table(index, manifest)
+        nn[name] = _align_nested(nested_outputs(table, vectors, settings), table, manifest)
+        probes[name] = fit_all(table, vectors, settings)
+
+    bundle = _train_grader(manifest, settings, nn=nn, probes=probes)
+    out_dir = settings.guard_write(settings.models_dir / f"grader-{bundle.version}")
+    bundle.save(out_dir)
+    typer.echo(f"grader: {out_dir}")
+    typer.echo(json.dumps(bundle.metrics, indent=2, default=str))
+
+
 def _read_photo(path: str) -> np.ndarray | None:
     """A photo file as a BGR array, or None when it cannot be read."""
     data = np.fromfile(path, dtype=np.uint8)
