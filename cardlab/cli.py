@@ -245,6 +245,37 @@ def process(
 
 
 @app.command()
+def embed(
+    model: str = typer.Option(
+        "dinov3", "--model", help="encoder: dinov3 or siglip"
+    ),
+    limit: int | None = typer.Option(
+        None, "--limit", help="Embed at most N photos (a smoke run)."
+    ),
+) -> None:
+    """Stage 9: embed each gradable region with a frozen encoder into embeddings/."""
+    settings: Settings = get_settings()
+    from cardlab.embed import DinoV3Encoder, ModelAccessError, SiglipEncoder
+    from cardlab.embed import run as embed_run
+
+    if model == "dinov3":
+        encoder = DinoV3Encoder(settings.embed_model)
+    elif model == "siglip":
+        encoder = SiglipEncoder(settings.embed_compare_model)
+    else:
+        typer.echo(f"--model must be dinov3 or siglip, got {model!r}")
+        raise typer.Exit(2)
+    try:
+        path = embed_run(settings, encoder, limit=limit)
+    except ModelAccessError as error:
+        typer.echo(str(error))
+        raise typer.Exit(2)
+    index = pd.read_parquet(path)
+    typer.echo(f"model: {encoder.model_name} on {encoder.device or 'auto'}")
+    typer.echo(f"region vectors: {len(index)} -> {path}")
+
+
+@app.command()
 def dataset() -> None:
     """Stage 6: physical groups, by_card split, labels and the training manifest."""
     settings: Settings = get_settings()

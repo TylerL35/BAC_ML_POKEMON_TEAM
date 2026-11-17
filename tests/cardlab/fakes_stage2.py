@@ -43,6 +43,32 @@ def card_mask(shape, quad, radius_frac=3 / 88) -> np.ndarray:
     return mask > 0.5
 
 
+class FakeEncoder:
+    """A structural ``Encoder`` fake: an 8 x 8 grey thumbnail per image, unit length.
+
+    ``n_images`` counts every image handed to ``embed`` (an edge tile arrives as its
+    square chunks), so a test can assert how many model calls' worth of work happened.
+    """
+
+    model_name = "fake"
+
+    def __init__(self):
+        self.n_images = 0
+
+    def embed(self, images: list[np.ndarray]) -> np.ndarray:
+        if not images:
+            return np.zeros((0, 0), np.float32)
+        self.n_images += len(images)
+        rows = []
+        for image in images:
+            grey = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            small = cv2.resize(grey, (8, 8), interpolation=cv2.INTER_AREA)
+            flat = small.astype(np.float32).reshape(-1)
+            norm = float(np.linalg.norm(flat))
+            rows.append(flat / norm if norm > 0.0 else flat)
+        return np.stack(rows).astype(np.float32)
+
+
 class FakeSegmenter:
     """A structural ``Segmenter`` fake returning a fixed list of masks."""
 

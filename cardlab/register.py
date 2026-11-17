@@ -8,6 +8,7 @@ geometry gate.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import cv2
@@ -704,6 +705,62 @@ class Registration:
     register_quality: float
     register_reason: str | None
     register_method: str = "rules"
+
+
+def _stored_float(value: object) -> float | None:
+    """A stored scalar as a float, or ``None`` when it is absent (None/NaN/pd.NA)."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if np.isfinite(number) else None
+
+
+def _stored_array(value: object, n: int) -> np.ndarray | None:
+    """A stored flat list of exactly ``n`` finite floats as an array, else ``None``."""
+    if value is None:
+        return None
+    try:
+        values = np.asarray(value, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return None
+    if values.shape != (n,) or not np.isfinite(values).all():
+        return None
+    return values
+
+
+def _stored_text(value: object) -> str | None:
+    """A stored non-empty string, else ``None`` (NaN, ``""`` and non-strings)."""
+    return value if isinstance(value, str) and value != "" else None
+
+
+def from_row(row: Mapping) -> Registration:
+    """Rebuild a :class:`Registration` from a stored photo row (``measured.parquet``).
+
+    ``quad_xy`` (8 floats) and ``warp_matrix`` (9 floats) come back as arrays, so a
+    stored row can be cut into regions again without re-registering the photo. A row
+    without ``register_method`` (or with a missing one) is a ``"rules"`` row.
+    """
+    quad = _stored_array(row.get("quad_xy"), 8)
+    warp = _stored_array(row.get("warp_matrix"), 9)
+    orientation = _stored_float(row.get("orientation"))
+    native_w = _stored_float(row.get("native_w"))
+    native_h = _stored_float(row.get("native_h"))
+    is_back = row.get("is_back")
+    return Registration(
+        quad=None if quad is None else quad.astype(np.float32).reshape(4, 2),
+        native_w=None if native_w is None else int(round(native_w)),
+        native_h=None if native_h is None else int(round(native_h)),
+        warp=None if warp is None else warp.reshape(3, 3),
+        orientation=None if orientation is None else int(round(orientation)),
+        holder=_stored_text(row.get("holder")) or "unknown",
+        is_back=bool(is_back) if isinstance(is_back, (bool, np.bool_)) else None,
+        identity_score=_stored_float(row.get("identity_score")),
+        aspect_error=_stored_float(row.get("aspect_error")),
+        register_quality=_stored_float(row.get("register_quality")) or 0.0,
+        register_reason=_stored_text(row.get("register_reason")),
+        register_method=_stored_text(row.get("register_method")) or "rules",
+    )
 
 
 def _side_lengths(quad: np.ndarray) -> tuple[float, float, float, float]:
