@@ -4,12 +4,15 @@ from cardlab.centering import align_to_reference, borders_from_alignment, canon_
 from cardlab.pristine import from_image
 from cardlab.synth import add_glare, place, render_card, render_miscut, to_asset
 
-FRONT = from_image(to_asset(render_card())).canon_bgr          # centred reference, 3 mm frame
-BACK = from_image(to_asset(render_card(back=True))).canon_bgr  # centred back, 4 mm frame
+def _frame_mm(ref):  # the frame where it really sits on the canon (to_asset + 1 px trim move it to ~2.89 mm)
+    f = ref.frame_frac; return (f[0] * 63, f[1] * 63, f[2] * 88, f[3] * 88)
+_F, _B = from_image(to_asset(render_card())), from_image(to_asset(render_card(back=True)))
+FRONT, F_FRAME = _F.canon_bgr, _frame_mm(_F)          # centred reference
+BACK, B_FRAME = _B.canon_bgr, _frame_mm(_B)           # centred back
 
 def _lr_tb(b): return b[0] / (b[0] + b[1]), b[2] / (b[2] + b[3])
 
-def _run(card, ref=FRONT, frame=(3.0, 3.0, 3.0, 3.0), image_fn=None, **place_kw):
+def _run(card, ref=FRONT, frame=F_FRAME, image_fn=None, **place_kw):
     scene = place(card, **place_kw)
     img = image_fn(scene) if image_fn else scene.image
     a = align_to_reference(canon_warp(img, scene.quad), ref, frame)
@@ -40,7 +43,7 @@ def test_covered_art_still_measures():  # Review Focus 3: finger / sticker over 
     assert max(abs(g - t) for g, t in zip(_lr_tb(got), _lr_tb(truth))) <= 0.01
 
 def test_back_shift():
-    _, got, truth = _run(render_miscut((0.8, -0.6), back=True), ref=BACK, frame=(4.0, 4.0, 4.0, 4.0), angle_deg=-7.0)
+    _, got, truth = _run(render_miscut((0.8, -0.6), back=True), ref=BACK, frame=B_FRAME, angle_deg=-7.0)
     assert max(abs(g - t) for g, t in zip(_lr_tb(got), _lr_tb(truth))) <= 0.01
 
 def test_structurally_different_card_has_low_confidence():
@@ -52,5 +55,5 @@ def test_psa_ratio():
 
 def test_alignment_is_fast():
     scene = place(render_miscut((0.5, 0.5)))
-    t = time.perf_counter(); align_to_reference(canon_warp(scene.image, scene.quad), FRONT, (3.0,) * 4)
+    t = time.perf_counter(); align_to_reference(canon_warp(scene.image, scene.quad), FRONT, F_FRAME)
     assert time.perf_counter() - t < 1.0

@@ -3,9 +3,9 @@
 The alignment core: warp a registered photo's card to the 1024 x 1430 canon grid,
 align its artwork to the card's reference image with phase correlation then ECC
 (affine), and read the four borders (in mm) off the resulting transform using the
-reference's nominal frame. ``synth.render_miscut`` provides synthetic ground truth
-for the tests; the reference frame itself and the fallback line search arrive in
-later tasks.
+reference's frame. ``frame_mm`` is the reference's actual frame position (the frame
+where it really sits on the canon); it is used exactly as given — centering never
+measures or corrects a reference's own frame.
 """
 from __future__ import annotations
 
@@ -54,104 +54,6 @@ def psa_ratio(frac: float) -> str:
     return f"{b}/{a}"
 
 
-def _measure_frame_edges(
-    ref_canon: np.ndarray,
-    frame_mm: tuple[float, float, float, float],
-) -> tuple[float, float, float, float]:
-    """Measure the reference's actual (L, R, T, B) frame edges in canon px.
-
-    The printed frame is the steepest border->art step near the nominal frame
-    position, read off the mean grey profile over the middle 60 % of each side.
-    The reference may land a few tenths of a millimetre away from the nominal
-    frame after its own resize chain; ``borders_from_alignment`` needs that
-    difference so the affine can carry the nominal frame onto the photo's real
-    frame.
-    """
-    h, w = ref_canon.shape[:2]
-    grey = cv2.cvtColor(ref_canon, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    r0, r1 = int(0.2 * h), int(0.8 * h)
-    c0, c1 = int(0.2 * w), int(0.8 * w)
-    col_profile = grey[r0:r1, :].mean(axis=0)
-    row_profile = grey[:, c0:c1].mean(axis=1)
-
-    nom_l = float(frame_mm[0]) / 63.0 * w
-    nom_r = float(frame_mm[1]) / 63.0 * w
-    nom_t = float(frame_mm[2]) / 88.0 * h
-    nom_b = float(frame_mm[3]) / 88.0 * h
-
-    def find(profile: np.ndarray, nominal: float, dim: int) -> float:
-        search = max(4, int(0.04 * dim))
-        lo = max(1, int(round(nominal)) - search)
-        hi = min(len(profile) - 2, int(round(nominal)) + search)
-        if hi - lo < 2:
-            return float(nominal)
-        grad = np.abs(np.diff(profile))
-        return float(lo + int(np.argmax(grad[lo:hi + 1])) + 0.5)
-
-    return (
-        find(col_profile, nom_l, w),
-        find(col_profile[::-1], nom_r, w),
-        find(row_profile, nom_t, h),
-        find(row_profile[::-1], nom_b, h),
-    )
-
-
-def _correct_frame(
-    raw_affine: np.ndarray,
-    ref_canon: np.ndarray,
-    frame_mm: tuple[float, float, float, float],
-) -> tuple[np.ndarray, float]:
-    """Compose the reference's nominal-frame -> measured-frame map into an affine.
-
-    ``borders_from_alignment`` maps the *nominal* frame midpoints through the
-    affine, so the affine must carry the reference's nominal frame onto the photo's
-    real frame. The correction is a small per-axis scale (symmetric frames only);
-    when the measured frame deviates from nominal by more than 1 mm the nominal
-    frame is trusted as-is.
-    """
-    l_meas, r_meas, t_meas, b_meas = _measure_frame_edges(ref_canon, frame_mm)
-    w = float(CANON_W)
-    h = float(CANON_H)
-    nom_l = float(frame_mm[0]) / 63.0 * w
-    nom_r = float(frame_mm[1]) / 63.0 * w
-    nom_t = float(frame_mm[2]) / 88.0 * h
-    nom_b = float(frame_mm[3]) / 88.0 * h
-
-    def axis_correction(
-        nom_lo: float,
-        nom_hi: float,
-        meas_lo: float,
-        meas_hi: float,
-        dim: float,
-        mm: float,
-    ) -> tuple[float, float]:
-        dev_lo = abs(meas_lo - nom_lo) * mm / dim
-        dev_hi = abs(meas_hi - nom_hi) * mm / dim
-        if dev_lo > 1.0 or dev_hi > 1.0:
-            return 1.0, 0.0
-        denom = (dim - nom_hi) - nom_lo
-        src = (dim - meas_hi) - meas_lo
-        if denom < 1.0:
-            return 1.0, 0.0
-        s = src / denom
-        o = meas_lo - s * nom_lo
-        return s, o
-
-    sx, ox = axis_correction(nom_l, nom_r, l_meas, r_meas, w, 63.0)
-    sy, oy = axis_correction(nom_t, nom_b, t_meas, b_meas, h, 88.0)
-
-    m = raw_affine[:, :2]
-    t = raw_affine[:, 2]
-    s_lin = np.array([[sx, 0.0], [0.0, sy]], dtype=np.float64)
-    s_off = np.array([ox, oy], dtype=np.float64)
-    affine = np.empty((2, 3), dtype=np.float64)
-    affine[:, :2] = m @ s_lin
-    affine[:, 2] = t + m @ s_off
-    det = float(np.linalg.det(affine[:, :2]))
-    scale = float(np.sqrt(abs(det)))
-    return affine, scale
-
-
 def align_to_reference(
     photo_canon: np.ndarray,
     ref_canon: np.ndarray,
@@ -159,9 +61,11 @@ def align_to_reference(
 ) -> Alignment:
     """Align ``photo_canon``'s artwork to ``ref_canon``'s artwork.
 
-    ``frame_mm`` is the reference's nominal (L, R, T, B) borders in mm; it defines
-    the art window that is matched and the frame edges that are later read off the
-    alignment. Returns ``Alignment(identity, 0.0, 1.0)`` when ECC does not converge.
+    ``frame_mm`` is the reference's (L, R, T, B) frame position in mm; it defines
+    the art window that is matched and the frame edges later read off the
+    alignment. It is used exactly as given — no reference-frame measurement or
+    correction is applied. Returns ``Alignment(identity, 0.0, 1.0)`` when ECC does
+    not converge.
     """
     left, right, top, bottom = (float(v) for v in frame_mm)
     w_h = CANON_W // 2
@@ -177,9 +81,9 @@ def align_to_reference(
     photo_grey = cv2.GaussianBlur(photo_grey, (0, 0), 1.0)
 
     # Occlusion mask for the ECC input: bright glare (LAB L > 245) and dark
-    # coverings such as a finger or sticker (LAB L < 30, review focus 3) are
-    # dilated so their blurred edges are ignored, and their grey values are
-    # replaced with the median of the rest so they cannot bias the match.
+    # coverings such as a finger or sticker (LAB L < 30) are dilated so their
+    # blurred edges are ignored, and their grey values are replaced with the
+    # median of the rest so they cannot bias the match.
     photo_half_bgr = cv2.resize(photo_canon, (w_h, h_h), interpolation=cv2.INTER_AREA)
     lab_l = cv2.cvtColor(photo_half_bgr, cv2.COLOR_BGR2LAB)[..., 0]
     occluded = (lab_l > 245) | (lab_l < 30)
@@ -188,8 +92,8 @@ def align_to_reference(
         photo_grey[occluded] = float(np.median(photo_grey[~occluded]))
     ecc_mask = np.where(~occluded, 255, 0).astype(np.uint8)
 
-    # Art window on the reference (half res): inside the nominal frame plus 2 % of
-    # each dimension.
+    # Art window on the reference (half res): inside the frame plus 2 % of each
+    # dimension.
     x0 = (left / 63.0 + 0.02) * w_h
     x1 = (1.0 - right / 63.0 - 0.02) * w_h
     y0 = (top / 88.0 + 0.02) * h_h
@@ -229,11 +133,10 @@ def align_to_reference(
     # Fold into the full-res reference -> photo affine:
     #   p -> 2 * A * (p / 2 - (x0i, y0i))
     anchor = np.array([x0i, y0i], dtype=np.float64)
-    raw = np.empty((2, 3), dtype=np.float64)
-    raw[:, :2] = m
-    raw[:, 2] = 2.0 * (t - m @ anchor)
-
-    affine, scale = _correct_frame(raw, ref_canon, frame_mm)
+    affine = np.empty((2, 3), dtype=np.float64)
+    affine[:, :2] = m
+    affine[:, 2] = 2.0 * (t - m @ anchor)
+    scale = float(np.sqrt(abs(np.linalg.det(affine[:, :2]))))
     return Alignment(affine, correlation, scale)
 
 
