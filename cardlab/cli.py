@@ -7,6 +7,13 @@ import pandas as pd
 import typer
 
 from cardlab import pipeline
+from cardlab.centering import canon_warp
+from cardlab.centering_refs import (
+    CenteringRefs,
+    build_back_reference,
+    nominal_frame,
+    save_centering_refs,
+)
 from cardlab.collect import (
     LEDGER_NAME,
     SMOKE_DIR,
@@ -25,7 +32,9 @@ from cardlab.dataset import run as dataset_run
 from cardlab.fetch import candidate_urls, fetch_pristine, fetch_urls
 from cardlab.grader import GraderBundle
 from cardlab.ingest import run as ingest_run
+from cardlab.pristine import load_pristine
 from cardlab.qc import write_qc
+from cardlab.register import from_row
 from cardlab.regcheck import registration_check, write_registration_audit
 from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
 from cardlab.scorer import ScorerBundle, train as train_scorer
@@ -508,6 +517,115 @@ def centering_audit(
         "totals: "
         + " ".join(f"{cls}:{summary['totals'][cls]}" for cls in ("inside", "at_inner", "at_outer", "none", "glare"))
     )
+
+
+def _mm(frame) -> str:
+    """A (L, R, T, B) millimetre frame for printing."""
+    return " ".join(f"{float(value):.2f}" for value in frame) + " mm"
+
+
+def _back_canons(settings: Settings, n_backs: int) -> tuple[pd.DataFrame, list[np.ndarray]]:
+    """The eligible back rows (highest px_per_mm first) and their canon warps."""
+    path = settings.measured_path
+    if not path.exists() or n_backs <= 0:
+        return pd.DataFrame(), []
+    measured = pd.read_parquet(path)
+    if "is_back" not in measured.columns:
+        return pd.DataFrame(), []
+    mask = measured["is_back"].fillna(False).astype(bool)
+    if "ingest_ok" in measured.columns:
+        mask &= measured["ingest_ok"].fillna(False).astype(bool)
+    if "duplicate_of" in measured.columns:
+        mask &= measured["duplicate_of"].isna()
+    if "register_quality" in measured.columns:
+        mask &= measured["register_quality"].fillna(0.0) >= settings.register_quality_min
+    if "px_per_mm" in measured.columns:
+        mask &= measured["px_per_mm"].fillna(0.0) >= settings.px_per_mm_min
+    if "match_confidence" in measured.columns:
+        mask &= measured["match_confidence"].fillna("") != "mismatch"
+
+    selected = measured[mask]
+    if "px_per_mm" in selected.columns:
+        selected = selected.sort_values("px_per_mm", ascending=False)
+    selected = selected.head(n_backs)
+    canons: list[np.ndarray] = []
+    for _, row in selected.iterrows():
+        local_path = row.get("local_path")
+        if not isinstance(local_path, str) or not local_path:
+            continue
+        img = _read_photo(local_path)
+        if img is None:
+            continue
+        registration = from_row(row)
+        if registration.quad is None:
+            continue
+        canons.append(canon_warp(img, registration.quad))
+    return selected, canons
+
+
+@app.command()
+def centering_refs(
+    n_backs: int = typer.Option(300, "--n-backs", help="back photos to build the back reference from"),
+) -> None:
+    """Stage 3: the set-wide nominal front frame and the back reference image."""
+    settings = get_settings()
+
+    front_canons = []
+    for path in sorted(settings.pristine_dir.glob("*/*.webp")):
+        try:
+            front_canons.append(load_pristine(path).canon_bgr)
+        except ValueError as exc:
+            typer.echo(f"skipped {path}: {exc}", err=True)
+    if not front_canons:
+        typer.echo(f"no pristine references under {settings.pristine_dir}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"front references: {len(front_canons)}")
+
+    raw, symmetric, per_reference = nominal_frame(front_canons)
+    typer.echo(f"front frame raw (L R T B): {_mm(raw)}")
+    outside = [(side, raw[i]) for i, side in enumerate("lrtb") if not 1.8 <= raw[i] <= 3.0]
+    if outside:
+        typer.echo(
+            "stop: raw front frame outside 1.8-3.0 mm (spec 8): "
+            + ", ".join(f"{side}={value:.2f} mm" for side, value in outside)
+        )
+        raise typer.Exit(3)
+    typer.echo(f"front frame symmetric (L R T B): {_mm(symmetric)}")
+
+    selected, back_canons = _back_canons(settings, n_backs)
+    typer.echo(f"back photos selected: {len(selected)} (of the top {n_backs} by px_per_mm)")
+    back_canon = back_symmetric = back_raw = None
+    stats: dict = {}
+    if back_canons:
+        back_canon, back_symmetric, back_raw = build_back_reference(back_canons, stats=stats)
+        typer.echo(f"back frame raw (L R T B): {_mm(back_raw)}")
+        typer.echo(f"back frame symmetric (L R T B): {_mm(back_symmetric)}")
+    else:
+        typer.echo("back reference: none (no eligible back photos)")
+    typer.echo(
+        f"backs rotated: {stats.get('n_rotated', 0)}, dropped: {stats.get('n_dropped', 0)}, "
+        f"used: {stats.get('n_used', 0)}"
+    )
+
+    report = {
+        "n_references": len(front_canons),
+        "per_reference": per_reference,
+        "front_frame_raw_mm": list(raw),
+        "front_frame_mm": list(symmetric),
+        "n_backs": len(back_canons),
+        "n_backs_requested": n_backs,
+        "n_backs_selected": len(selected),
+        "n_backs_rotated": stats.get("n_rotated", 0),
+        "n_backs_dropped": stats.get("n_dropped", 0),
+        "n_backs_used": stats.get("n_used", 0),
+        "back_frame_raw_mm": None if back_raw is None else list(back_raw),
+        "back_frame_mm": None if back_symmetric is None else list(back_symmetric),
+    }
+    save_centering_refs(
+        CenteringRefs(symmetric, raw, back_canon, back_symmetric, back_raw, report), settings
+    )
+    typer.echo(f"refs: {settings.centering_refs_path}")
+    typer.echo(f"back image: {settings.back_reference_path}")
 
 
 @app.command()

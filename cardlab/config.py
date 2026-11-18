@@ -127,6 +127,14 @@ class Settings(BaseSettings):
     def sharpness_refs_path(self) -> Path:
         return self.cardlab_dir / "sharpness_refs.json"
 
+    @property
+    def centering_refs_path(self) -> Path:
+        return self.pristine_dir / "centering_refs.json"
+
+    @property
+    def back_reference_path(self) -> Path:
+        return self.pristine_dir / "back_reference.png"
+
     def guard_write(self, path: Path) -> Path:
         """Return `path` resolved, refusing anything outside <data_root>/cardlab/."""
         resolved = Path(path).resolve()
