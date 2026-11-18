@@ -125,13 +125,19 @@ def _mark_failed(store: JobStore, job_id: str, reason: str) -> None:
         pass
 
 
-def _mark_failed_if_running(store: JobStore, job_id: str) -> None:
-    """After a non-zero child exit, fail the job only if it is still ``running``."""
+def _mark_failed_after_child_exit(store: JobStore, job_id: str) -> None:
+    """After a non-zero child exit, fail the job it was working on.
+
+    A child can die before ``run_job`` marks the job ``running`` (building the
+    segmenter or the eBay client happens inside ``_child_entry`` first); that job
+    is still ``queued`` and must also end ``failed``, not be re-picked forever.
+    A job the child already finished (``done`` or ``failed``) is left alone.
+    """
     try:
         job = store.read(job_id)["job"]
     except KeyError:
         return
-    if job.get("status") == "running":
+    if job.get("status") in ("queued", "running"):
         try:
             store.set_status(job_id, "failed", reason="error: worker_process")
         except KeyError:
@@ -175,7 +181,8 @@ def _worker_loop(
             process.join()
             _mark_failed(store, job_id, "timeout")
         elif process.exitcode != 0:
-            _mark_failed_if_running(store, job_id)
+            _mark_failed_after_child_exit(store, job_id)
+            time.sleep(_WORKER_IDLE_S)
 
 
 async def _submit_photos(request: Request, ctx: RuntimeContext, store: JobStore):

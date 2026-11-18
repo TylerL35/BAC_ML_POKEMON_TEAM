@@ -41,6 +41,10 @@ def _sleeping_run_job(job_id, store, ctx, segmenter=None, client=None, downloade
     time.sleep(5)
 
 
+def _raise_run_job(job_id, store, ctx, segmenter=None, client=None, downloader=None):
+    raise RuntimeError("child dies before the job is marked running")
+
+
 def _runtime(tmp_path):
     """A loaded synthetic runtime bundle (one card, one trained grader, refs)."""
     settings = write_fake_data_root(tmp_path / "owner")
@@ -125,7 +129,9 @@ def test_submit_photos_then_poll(tmp_path):
 
     poll = client.get(f"/v1/jobs/{job_id}")
     assert poll.status_code == 200
-    assert poll.json()["job"]["status"] == "queued"
+    queued_result = poll.json()
+    assert queued_result["job"]["status"] == "queued"
+    jsonschema.validate(queued_result, SCHEMA)
 
     runner.run_job(job_id, store, ctx, segmenter=FakeSegmenter([]))
 
@@ -143,6 +149,38 @@ def test_submit_photos_then_poll(tmp_path):
     missing = client.get("/v1/jobs/nope")
     assert missing.status_code == 404
     assert missing.json() == {"error": "not_found"}
+
+
+def test_queue_drains_oldest_first_one_at_a_time(tmp_path):
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    app = create_app(ctx, store, start_worker=False)
+    client = TestClient(app)
+
+    photo = _jpg_bytes(synthetic_photo())
+    job_ids = []
+    for _ in range(3):
+        resp = client.post(
+            "/v1/jobs",
+            data={"card_id": CARD_ID},
+            files=[
+                ("photos", ("front.jpg", photo, "image/jpeg")),
+                ("photos", ("back.jpg", _jpg_bytes(_back_photo()), "image/jpeg")),
+            ],
+        )
+        assert resp.status_code == 202
+        job_ids.append(resp.json()["job_id"])
+
+    # the queue hands back the oldest job first, before and after each drain
+    for expected in job_ids:
+        assert store.next_queued() == expected
+        queued = client.get(f"/v1/jobs/{expected}").json()
+        assert queued["job"]["status"] == "queued"
+        jsonschema.validate(queued, SCHEMA)
+        runner.run_job(expected, store, ctx, segmenter=FakeSegmenter([]))
+        assert client.get(f"/v1/jobs/{expected}").json()["job"]["status"] == "done"
+
+    assert store.next_queued() is None
 
 
 def test_bad_image_rejected_at_submit(tmp_path):
@@ -192,6 +230,32 @@ def test_photo_limits(tmp_path):
     )
     assert resp.status_code == 400
     assert resp.json()["error"] == "unknown_card"
+
+    # a multipart submit with no photos at all
+    boundary = "----cardlab-no-photos"
+    body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="card_id"\r\n\r\n'
+        f"{CARD_ID}\r\n"
+        f"--{boundary}--\r\n"
+    ).encode("utf-8")
+    resp = client.post(
+        "/v1/jobs",
+        content=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "no_photos"
+
+    # a single upload larger than 20 MB
+    big = b"x" * ((20 * 1024 * 1024) + 1)
+    resp = client.post(
+        "/v1/jobs",
+        data={"card_id": CARD_ID},
+        files=[("photos", ("big.jpg", big, "image/jpeg"))],
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "photo_too_large"
 
 
 def test_ebay_without_keys(tmp_path, monkeypatch, caplog):
@@ -313,6 +377,33 @@ def test_worker_timeout_marks_failed(tmp_path, monkeypatch):
 
     assert job["status"] == "failed"
     assert job["reason"] == "timeout"
+
+
+def test_worker_child_startup_failure_marks_failed(tmp_path, monkeypatch):
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    ctx = _runtime(tmp_path)
+    ctx.settings.segment_fallback = False
+    store = _store(tmp_path)
+    job_id = store.create(
+        "photos", CARD_ID, None, [("front.jpg", _jpg_bytes(synthetic_photo()))]
+    )
+
+    monkeypatch.setattr(runner, "run_job", _raise_run_job)
+    create_app(ctx, store, start_worker=True, job_timeout_s=10)
+
+    deadline = time.time() + 10
+    job = None
+    while time.time() < deadline:
+        job = store.read(job_id)["job"]
+        if job["status"] == "failed":
+            break
+        time.sleep(0.1)
+
+    assert job["status"] == "failed"
+    assert job["reason"] == "error: worker_process"
+    assert job["step"] is None
+    jsonschema.validate(store.read(job_id), SCHEMA)
 
 
 def test_restart_recovers_running(tmp_path):
