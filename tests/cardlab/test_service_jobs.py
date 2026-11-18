@@ -66,6 +66,7 @@ def test_create_read_roundtrip(tmp_path):
         "reason",
         "created",
         "updated",
+        "attempts",
         "timings_s",
         "input",
     }

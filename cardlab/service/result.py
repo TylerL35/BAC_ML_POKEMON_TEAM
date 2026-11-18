@@ -66,14 +66,17 @@ def _bool(value: object) -> bool:
 def empty_result(job: dict) -> dict:
     """A fresh result: every top-level key present, nothing graded yet.
 
-    The ``job`` block is carried through untouched.  The worker records how many
-    times it has dispatched the job in ``job["attempts"]``; a job that has never
-    been dispatched has no ``attempts`` key yet (equivalently, 0 attempts), so a
-    freshly created result starts without one.
+    The ``job`` block is copied, never mutated, and always carries
+    ``job["attempts"]``: a job that has never been dispatched reports ``0``, and
+    :meth:`~cardlab.service.jobs.JobStore.mark_dispatched` increments it on every
+    worker dispatch.  The key is therefore present from the moment the job is
+    created, so a freshly created result validates as-is.
     """
+    block = dict(job)
+    block.setdefault("attempts", 0)
     return {
         "schema_version": SCHEMA_VERSION,
-        "job": job,
+        "job": block,
         "card": None,
         "photos": [],
         "centering": None,
