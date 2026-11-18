@@ -14,6 +14,7 @@ from cardlab.centering_refs import (
     nominal_frame,
     save_centering_refs,
 )
+from cardlab.embed import _join_registration
 from cardlab.collect import (
     LEDGER_NAME,
     SMOKE_DIR,
@@ -400,6 +401,8 @@ def train_grader() -> None:
 
 def _read_photo(path: str) -> np.ndarray | None:
     """A photo file as a BGR array, or None when it cannot be read."""
+    if not Path(path).exists():
+        return None
     data = np.fromfile(path, dtype=np.uint8)
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
@@ -524,40 +527,64 @@ def _mm(frame) -> str:
     return " ".join(f"{float(value):.2f}" for value in frame) + " mm"
 
 
-def _back_canons(settings: Settings, n_backs: int) -> tuple[pd.DataFrame, list[np.ndarray]]:
-    """The eligible back rows (highest px_per_mm first) and their canon warps."""
+def _back_canons(
+    settings: Settings,
+    n_backs: int,
+    stats: dict | None = None,
+) -> tuple[pd.DataFrame, list[np.ndarray]]:
+    """The eligible back rows (highest px_per_mm first) and their canon warps.
+
+    ``measured.parquet`` carries the row filters but not the registration geometry
+    (``pipeline.MEASURED_CARRY`` keeps it out), so ``quad_xy`` and friends are joined
+    from ``registered.parquet`` on ``photo_id`` before ``from_row`` rebuilds the quad
+    -- the same tolerant join ``embed._join_registration`` performs. A row without
+    joined geometry rebuilds as ``quad=None`` and is skipped; both that and a photo
+    file whose path no longer exists are counted in ``stats`` so the command reports
+    them instead of succeeding silently.
+    """
+    stats = stats if stats is not None else {}
+    stats.setdefault("n_backs_missing_files", 0)
+    stats.setdefault("n_backs_no_geometry", 0)
+
     path = settings.measured_path
     if not path.exists() or n_backs <= 0:
         return pd.DataFrame(), []
     measured = pd.read_parquet(path)
     if "is_back" not in measured.columns:
         return pd.DataFrame(), []
-    mask = measured["is_back"].fillna(False).astype(bool)
-    if "ingest_ok" in measured.columns:
-        mask &= measured["ingest_ok"].fillna(False).astype(bool)
-    if "duplicate_of" in measured.columns:
-        mask &= measured["duplicate_of"].isna()
-    if "register_quality" in measured.columns:
-        mask &= measured["register_quality"].fillna(0.0) >= settings.register_quality_min
-    if "px_per_mm" in measured.columns:
-        mask &= measured["px_per_mm"].fillna(0.0) >= settings.px_per_mm_min
-    if "match_confidence" in measured.columns:
-        mask &= measured["match_confidence"].fillna("") != "mismatch"
 
-    selected = measured[mask]
+    joined = _join_registration(measured, settings)
+    stats["no_registration_geometry"] = "quad_xy" not in joined.columns
+
+    mask = joined["is_back"].fillna(False).astype(bool)
+    if "ingest_ok" in joined.columns:
+        mask &= joined["ingest_ok"].fillna(False).astype(bool)
+    if "duplicate_of" in joined.columns:
+        mask &= joined["duplicate_of"].isna()
+    if "register_quality" in joined.columns:
+        mask &= joined["register_quality"].fillna(0.0) >= settings.register_quality_min
+    if "px_per_mm" in joined.columns:
+        mask &= joined["px_per_mm"].fillna(0.0) >= settings.px_per_mm_min
+    if "match_confidence" in joined.columns:
+        mask &= joined["match_confidence"].fillna("") != "mismatch"
+
+    selected = joined[mask]
     if "px_per_mm" in selected.columns:
         selected = selected.sort_values("px_per_mm", ascending=False)
     selected = selected.head(n_backs)
     canons: list[np.ndarray] = []
     for _, row in selected.iterrows():
         local_path = row.get("local_path")
-        if not isinstance(local_path, str) or not local_path:
+        if not isinstance(local_path, str) or not local_path or not Path(local_path).exists():
+            stats["n_backs_missing_files"] += 1
             continue
         img = _read_photo(local_path)
         if img is None:
+            stats["n_backs_missing_files"] += 1
             continue
         registration = from_row(row)
         if registration.quad is None:
+            stats["n_backs_no_geometry"] += 1
             continue
         canons.append(canon_warp(img, registration.quad))
     return selected, canons
@@ -592,7 +619,8 @@ def centering_refs(
         raise typer.Exit(3)
     typer.echo(f"front frame symmetric (L R T B): {_mm(symmetric)}")
 
-    selected, back_canons = _back_canons(settings, n_backs)
+    back_stats: dict = {}
+    selected, back_canons = _back_canons(settings, n_backs, stats=back_stats)
     typer.echo(f"back photos selected: {len(selected)} (of the top {n_backs} by px_per_mm)")
     back_canon = back_symmetric = back_raw = None
     stats: dict = {}
@@ -600,11 +628,20 @@ def centering_refs(
         back_canon, back_symmetric, back_raw = build_back_reference(back_canons, stats=stats)
         typer.echo(f"back frame raw (L R T B): {_mm(back_raw)}")
         typer.echo(f"back frame symmetric (L R T B): {_mm(back_symmetric)}")
+    elif back_stats.get("no_registration_geometry"):
+        typer.echo(
+            "back reference: none (registered.parquet is missing or carries no "
+            "registration geometry to rebuild the back canons)"
+        )
     else:
         typer.echo("back reference: none (no eligible back photos)")
     typer.echo(
         f"backs rotated: {stats.get('n_rotated', 0)}, dropped: {stats.get('n_dropped', 0)}, "
         f"used: {stats.get('n_used', 0)}"
+    )
+    typer.echo(
+        f"back photos skipped: {back_stats.get('n_backs_missing_files', 0)} missing/unreadable, "
+        f"{back_stats.get('n_backs_no_geometry', 0)} without registration geometry"
     )
 
     report = {
@@ -615,6 +652,9 @@ def centering_refs(
         "n_backs": len(back_canons),
         "n_backs_requested": n_backs,
         "n_backs_selected": len(selected),
+        "n_backs_missing_files": back_stats.get("n_backs_missing_files", 0),
+        "n_backs_no_geometry": back_stats.get("n_backs_no_geometry", 0),
+        "no_registration_geometry": bool(back_stats.get("no_registration_geometry", False)),
         "n_backs_rotated": stats.get("n_rotated", 0),
         "n_backs_dropped": stats.get("n_dropped", 0),
         "n_backs_used": stats.get("n_used", 0),
