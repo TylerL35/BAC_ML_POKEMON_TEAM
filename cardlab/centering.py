@@ -519,6 +519,7 @@ def precision_check_align(n: int = 30, seed: int = 0) -> dict:
 
     rng = np.random.default_rng(seed)
     errors: list[float] = []
+    n_measured = 0
     for i in range(n):
         dx = float(rng.uniform(-1.5, 1.5))
         dy = float(rng.uniform(-1.5, 1.5))
@@ -534,21 +535,40 @@ def precision_check_align(n: int = 30, seed: int = 0) -> dict:
         reg = register_photo(img, front_ref, "unknown", settings)
         r = measure_centering(img, reg, front_ref, refs, settings)
         if r.lr is not None and r.tb is not None:
+            n_measured += 1
             truth = scene.borders_mm
             lr_truth = truth[0] / (truth[0] + truth[1])
             tb_truth = truth[2] / (truth[2] + truth[3])
             errors.append(max(abs(r.lr - lr_truth), abs(r.tb - tb_truth)))
+        else:
+            # An unmeasured scene is a failure, not a skipped sample: counting
+            # it as infinite error keeps max/mean/p95 honest.
+            errors.append(float("inf"))
 
     if errors:
-        err = np.array(errors)
+        err = np.array(errors, dtype=np.float64)
+        # Linear 95th percentile computed by hand: numpy's linear interpolation
+        # produces NaN when the upper neighbour is +inf (inf - inf in its
+        # numerically-stable branch), so interpolate ourselves instead.
+        s = np.sort(err)
+        pos = 0.95 * (len(s) - 1)
+        lo = int(np.floor(pos))
+        hi = int(np.ceil(pos))
+        if lo == hi:
+            p95 = float(s[lo])
+        else:
+            t = pos - lo
+            p95 = float(s[lo] * (1.0 - t) + s[hi] * t)
         return {
             "n": n,
+            "n_measured": n_measured,
             "mean_abs_err": float(err.mean()),
-            "p95_abs_err": float(np.percentile(err, 95)),
+            "p95_abs_err": p95,
             "max_abs_err": float(err.max()),
         }
     return {
         "n": n,
+        "n_measured": n_measured,
         "mean_abs_err": float("inf"),
         "p95_abs_err": float("inf"),
         "max_abs_err": float("inf"),

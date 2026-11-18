@@ -84,7 +84,37 @@ def test_columns_and_overlay():
     assert none.columns()["ctr_borders_mm"] is None and draw_centering_overlay(scene.image, reg, none).shape == (1430, 1024, 3)
 
 def test_synthetic_precision_meets_one_point():  # spec §6.1
-    assert precision_check_align(n=30, seed=0)["max_abs_err"] <= 0.01
+    result = precision_check_align(n=30, seed=0)
+    assert result["n_measured"] == result["n"]
+    assert result["max_abs_err"] <= 0.01
+
+
+def test_precision_check_counts_unmeasured_as_failure(monkeypatch):
+    real = C.measure_centering
+    calls = {"n": 0}
+
+    def fake(img, reg, card_ref, refs, settings):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return C.CenteringResult(
+                side="front",
+                lr=None,
+                tb=None,
+                borders_mm=None,
+                method=None,
+                confidence=None,
+                reason="low_alignment",
+                affine=None,
+                rot180=False,
+                ms=0.0,
+            )
+        return real(img, reg, card_ref, refs, settings)
+
+    monkeypatch.setattr(C, "measure_centering", fake)
+    result = precision_check_align(n=3, seed=0)
+    assert result["n_measured"] == result["n"] - 1
+    assert result["n_measured"] < result["n"]
+    assert result["max_abs_err"] == float("inf")
 
 
 def test_centering_refs_module_is_importable_on_its_own():
