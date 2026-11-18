@@ -7,6 +7,142 @@ Global Constraints or the rules for implementers and reviewers, and never ask an
 
 ---
 
+## 2026-11-18 08:15 ET — Task 7: diagnosis of the failed real-data targets (record it; do not start a fix)
+
+The owner's assistant looked at overlays in `centering_check.html`. Put this in the results file next
+to the targets table, as the likely cause, and **do not start any fix**: the owner decides the next step.
+
+- **The artwork alignment works; the card edges it is measured against do not.** Centering is the art's
+  position *relative to the canon edges*, and the canon edges come from the registration quad. In the
+  PSA 10 outlier section, slab photos show the quad around the slab's inner window (plastic visible
+  inside the canon on all sides), and in "Measured fronts" a gold card's canon cuts off its bottom and
+  right edges. Any quad error of ~0.5 mm reads as ~10 points of centering, which matches the medians of
+  0.11 off-centre for every grade, consistency 0.11 and AUC 0.49.
+- **The edge fallback produced impossible values** (one PSA 10 at `lr -0.355`) and measured a card
+  **back** that registration had marked as a front. Report how many `ctr_method == "edge"` rows have a
+  ratio outside 0–1 or a border < 0, and the share of the PSA 10 outliers that are `edge` vs `align`.
+- Report the targets with `method == "align"` only as a second row, to show whether the fallback or the
+  quad is the bigger problem.
+- Timing p95 2.4 s fails the 1.0 s target: say whether it is the align path, the edge path, or the
+  10-worker run sharing CPU with the test suite.
+
+Finish Steps 6–8 as planned (both graders, results file, commit), then stop and wait for the owner.
+
+---
+
+## 2026-11-18 05:12 ET — Task 3: fold one deferred minor into the current fix round
+
+The 03:30 refresh note is done (restarted 04:18, finished 04:45); ignore it from here.
+
+Of Task 3's deferred minors, fix one now, in the same fix round as the import cycle or straight
+after: `precision_check_align` must not silently drop scenes it could not measure. Return
+`n_measured` alongside `n`, and count an unmeasured scene as a failure: the test should assert
+`n_measured == n` as well as `max_abs_err <= 0.01`. Otherwise the 1-point precision figure that
+Task 7 reports could look better than it is. The other three minors can stay deferred; list them in
+the results file.
+
+---
+
+## 2026-11-18 03:30 ET — URGENT: the refresh job is stuck on a parsing bug (fix and restart it now)
+
+`logs/refresh-2026-11-18/run_refresh.py` has polled `getRateLimits` every 5 min since 03:10 ET although
+the quota reset (`buy.browse`: count 0, remaining 5000). The health check reads
+`entry.get("remaining")` on the **API-level** entries (`apiContext` / `apiName` / `resources`), but
+`remaining` lives at `entry["resources"][i]["rates"][j]["remaining"]`. So it is never "healthy", and at
+05:05 ET it will stop with "no quota headroom" without collecting anything.
+
+Do this before the next dispatch:
+
+1. Kill the waiting job (`pgrep -f run_refresh.py`; only that PID).
+2. Fix the check to walk the nesting, healthy when the `buy.browse` resource has a rate with
+   `remaining > 0`:
+   ```python
+   healthy = any(
+       rate.get("remaining", 0) > 0
+       for api in quota.get("browse", []) if isinstance(api, dict)
+       for res in api.get("resources", []) if res.get("name") == "buy.browse"
+       for rate in res.get("rates", [])
+   )
+   ```
+3. Restart it the same way (`nohup … &`, same log). `sleep_until` returns at once now that 03:05 has
+   passed; the post-reset probe and every stop rule stay as they are. Log one line saying it was
+   restarted after the fix.
+4. Note the bug and the lost ~25 min in the refresh section of the results.
+
+---
+
+## 2026-11-18 03:20 ET — Task 1 review: replace the dark mask (L < 30) with a residual mask (planner's ruling)
+
+The reviewer is right that `(lab_l < 30)` is risky: it hides genuinely dark art (black outlines, the
+name bar, dark illustrations) on real cards, and a real finger or sticker is rarely that dark. There is
+no contradiction with the planner's "0.007" figure: that prototype never ran the covered-art case.
+
+Ruling (the owner's assistant prototyped this on the committed code: all 11 Task 1 tests pass; a
+black cover and a skin-coloured cover both measure within 0.0015; the wrong-card case keeps
+confidence 0.13):
+
+1. Glare mask stays as is (`L > 245`, dilated 7×7). Remove the `L < 30` branch.
+2. After the first ECC, add a second pass that masks whatever the first alignment cannot explain:
+   warp the photo back into the reference window with the first affine
+   (`cv2.warpAffine(..., WARP_INVERSE_MAP)`), z-score both, `r = |z_photo − z_ref|`, outliers are
+   `r > median(r) + 4 · 1.4826 · MAD(r)`; warp the outlier mask forward onto the photo
+   (`INTER_NEAREST`), dilate 7×7, combine with the glare mask, and run ECC again from the first affine.
+   Skip the second pass when more than 30 % of the window is outliers (keep the first result).
+3. **`confidence` is the first pass's ECC value**, never the second's: masking out what does not match
+   would otherwise make a wrong card look confident (prototype: 0.13 vs inflated without this rule).
+4. Add one test to `tests/cardlab/test_centering_align.py`: the same cover as
+   `test_covered_art_still_measures` but skin-coloured `(120, 150, 200)` BGR, same 0.01 tolerance.
+5. The reviewer's minor point (speed test excludes `canon_warp`) is accepted as is; Task 6's
+   `timing_ms` p95 on real photos is the binding check.
+
+One fix round (strongest tier), then the normal re-review, then Task 2. The refresh is running: the
+Browse quota reset at 03:10 ET with 5,000 calls remaining.
+
+---
+
+## 2026-11-18 02:35 ET — Task 1 fix round: the frame mismatch was the plan's test, not the algorithm
+
+The Task 1 report is right that the 2.6 mm case failed, but the cause is the plan's test data: the
+synthetic reference `from_image(to_asset(render_card()))` has its frame at ~2.89 mm (the asset resize
+plus the 1 px trim), and the plan's tests passed 3 mm. Checked by the owner's assistant: with the
+reference's real frame passed in, plain phase correlation + `MOTION_AFFINE` ECC (the plan's
+algorithm, no correction) gives max ratio error 0.0018 on all four shifts, including 2.6 mm.
+
+The plan is corrected (see its "Plan correction (02:35 ET)" note and the Task 1 / Task 3 test text).
+Before Task 2, run one Task 1 fix round (strongest tier):
+
+1. **Remove `_measure_frame_edges` and `_correct_frame`** (the per-reference frame measurement and
+   correction) from `cardlab/centering.py`. `align_to_reference` / `borders_from_alignment` must use
+   exactly the `frame_mm` they are given. Per-reference frame finding is what fails on the real 93
+   references (spec §5.1), so it must not come back in through Task 1.
+2. **Update `tests/cardlab/test_centering_align.py`** to the corrected plan text (`F_FRAME` / `B_FRAME`
+   from the reference's own `frame_frac`). This passes the true frame; it does not loosen any tolerance.
+3. Keep the dark-cover mask (L < 30) only if `test_covered_art_still_measures` needs it; say which in
+   the report, since on real cards it also hides genuinely dark art.
+4. **Re-extract the Task 3 brief** from the corrected plan (`REFS_SYN` front frame = `FRONT_REF`'s
+   frame in mm; back canon from a direct resize, 4 mm), because `task-3-brief.md` was cut from the old
+   text.
+5. Make sure only one implementer process runs at a time (the stray `pi` that committed `e5ee392`
+   should stay dead); check with `ps` before each dispatch.
+
+---
+
+## 2026-11-18 01:05 ET — refresh retry after the reset + build the centering plan meanwhile (owner-approved)
+
+1. **Refresh: option (a).** In the background (`nohup … &`, log under `logs/refresh-2026-11-18/`), wait
+   until 03:05 ET, check `getRateLimits` shows the Browse quota reset, then run the refresh chain you
+   planned (collect --graded --refresh, collect --refresh, galleries, fetch --limit-per-card 25, ingest,
+   process, dataset) and add the before/after section to the stage 2 results file. If the first call
+   after the reset still returns 429, stop the chain and report; do not loop.
+2. **Meanwhile, build `docs/superpowers/plans/2026-11-18-cardlab-centering.md`** (spec:
+   `docs/superpowers/specs/2026-11-18-cardlab-centering-design.md`) with
+   superpowers:subagent-driven-development: Tasks 1–6 now (code and tests only, no writes under
+   `data/cardlab/`), strongest model for Tasks 1, 3 and 6. Task 7 (live) only after the refresh chain
+   has finished, as its Step 1 says.
+3. The ledger bug stays noted, not fixed. All plan Global Constraints apply; never `git add -A`.
+
+---
+
 ## 2026-11-17 14:55 ET — work on code while the SAM pass runs (owner-approved)
 
 The owner approved overlapping work to save about 3 hours: the Task 7 SAM pass (~5,500 photos at
