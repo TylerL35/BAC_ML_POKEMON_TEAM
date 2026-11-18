@@ -340,9 +340,12 @@ def _second_pass(
     Single-process on purpose: the SAM model stays in this (main) process. Only the
     photos whose first-pass ``register_reason`` is a rescuable failure are touched;
     a ``sam_cache.jsonl`` hit skips the model call entirely (zero model calls on a
-    re-run for cached photos). Every photo is isolated here exactly like the first
-    pass: a segmenter crash marks the photo ``register_reason == "error"`` and the
-    pass continues, so one bad photo can never abort the run or lose the first pass.
+    re-run for cached photos). A photo without a usable ``sha256`` is not segmented:
+    its first-pass failure row is kept untouched and nothing is cached under an
+    empty key (two unhashed photos would otherwise collide on one key). Every photo
+    is isolated here exactly like the first pass: a read or segmenter failure marks
+    the photo ``register_reason == "error"`` and the pass continues, so one bad photo
+    can never abort the run or lose the first pass.
     """
     cache_path = settings.guard_write(settings.cardlab_dir / "sam_cache.jsonl")
     cache = _load_sam_cache(cache_path)
@@ -356,17 +359,32 @@ def _second_pass(
         reason = columns["register_reason"]
         if reason is None or reason in _SEGMENTER_SKIP_REASONS:
             continue
-        img = _read_image(corpus["local_path"].iloc[i])
-        if img is None:
-            continue
-        pristine = pristine_refs.get(_id_str(card_ids[i]))
         sha = (
             str(corpus["sha256"].iloc[i])
             if has_sha and pd.notna(corpus["sha256"].iloc[i])
             else ""
         )
+        if not sha:
+            # Never cache the second pass under an empty sha256: two unhashed
+            # photos would share one key and the second could be registered from
+            # the first's cached quad. Keep the first-pass failure row, never drop.
+            continue
         key = (sha, checkpoint)
         entry = cache.get(key)
+        try:
+            img = _read_image(corpus["local_path"].iloc[i])
+        except Exception as exc:  # noqa: BLE001 - flag, never drop (second pass)
+            print(
+                f"cardlab process: photo failed ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
+            failed = _failed_registration(holder_hints[i], "error")
+            results[i] = (photo_columns(PhotoResult(failed, None, [])), [])
+            continue
+        if img is None:
+            continue
+        pristine = pristine_refs.get(_id_str(card_ids[i]))
         try:
             if entry is not None and entry.get("quad") is not None:
                 quad = np.asarray(entry["quad"], dtype=np.float32).reshape(4, 2)
