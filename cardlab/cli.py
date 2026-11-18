@@ -19,6 +19,7 @@ from cardlab.collect import (
 )
 from cardlab.collect import smoke as smoke_run
 from cardlab.config import Settings, get_settings
+from cardlab.centering_audit import run_centering_audit
 from cardlab.dataset import physical_groups
 from cardlab.dataset import run as dataset_run
 from cardlab.fetch import candidate_urls, fetch_pristine, fetch_urls
@@ -479,6 +480,26 @@ def regcheck(
     path = write_registration_audit(settings, base, cand)
     typer.echo(json.dumps(out, indent=2, default=str))
     typer.echo(f"audit: {path}")
+
+
+@app.command()
+def centering_audit(
+    n: int = typer.Option(50, "--n", help="sample size"),
+    seed: int = typer.Option(0, "--seed", help="sampling seed"),
+) -> None:
+    """Task 8: audit the centering edge search on registered plain-border photos."""
+    settings: Settings = get_settings()
+    path, summary = run_centering_audit(settings, n=n, seed=seed)
+    typer.echo(f"audit: {path}")
+    typer.echo(f"photos rendered: {summary['photos_rendered']}")
+    typer.echo("per-side table (inside / at_inner / at_outer / none / glare):")
+    for side, counts in summary["by_side"].items():
+        cells = " ".join(f"{cls}:{counts[cls]}" for cls in ("inside", "at_inner", "at_outer", "none", "glare"))
+        typer.echo(f"  {side}: {cells}")
+    typer.echo(
+        "totals: "
+        + " ".join(f"{cls}:{summary['totals'][cls]}" for cls in ("inside", "at_inner", "at_outer", "none", "glare"))
+    )
 
 
 @app.command()

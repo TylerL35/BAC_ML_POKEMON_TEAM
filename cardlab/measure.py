@@ -6,10 +6,11 @@ inward without clipping. The numbers produced here are what the scorer learns
 from, so the centering edge search is sub-pixel:
 
 * Centering (spec 8.1) — for each side a search band centred on the pristine
-  frame position (+/- 60 % of the nominal border width); along up to 400
+  frame position (+/- 100 % of the nominal border width); along up to 400
   scanlines the strongest LAB step is located with parabolic subpixel
-  refinement; a degree-2 polynomial is RANSAC-fitted over the side and its mean
-  offset from the card edge is the border width. ``centering_lr = L / (L + R)``.
+  refinement, glare scanlines (L > 250) are rejected, and a degree-2 polynomial
+  is RANSAC-fitted over the side; its mean offset from the card edge is the
+  border width. ``centering_lr = L / (L + R)``.
 * Silhouette (spec 8.2) — the foreground outline inside the margin warp against
   an ideal rounded rectangle with the pristine corner radius; the deviation is
   the signed distance, passed through a 5-sample median filter along the contour
@@ -35,10 +36,12 @@ from cardlab.register import Registration
 
 _MARGIN_FRAC = 0.04
 _MAX_SCANLINES = 400
-_BAND_FRAC = 0.6       # search band = nominal frame position +/- 60 % of the nominal border
+_BAND_FRAC = 1.0       # search band = nominal frame position +/- 100 % of the nominal border
+_BAND_LO_MIN = 2.0     # never sample closer than this to the card edge (warp blend artifact)
 _RANSAC_TOL = 2.0      # inlier tolerance in native px for the frame-edge polynomial
 _RANSAC_ITERS = 200
-_INLIER_FRAC_MIN = 0.6
+_INLIER_FRAC_MIN = 0.4
+_GLARE_L_MIN = 250.0   # a scanline whose band profile reaches this L is glare, rejected
 _WHITEN_K = 3.0
 _SILHOUETTE_MEDIAN = 5
 _FG_DE = 12.0          # foreground mask: delta-E vs the sampled background
@@ -77,6 +80,17 @@ def _frame_px(pristine: PristineRef, native_w: int, native_h: int) -> tuple[floa
     return ff[0] * native_w, ff[1] * native_w, ff[2] * native_h, ff[3] * native_h
 
 
+def _search_band(fp: float) -> tuple[float, float]:
+    """The scan band for a nominal frame position ``fp`` (native px from the edge).
+
+    +/- 100 % of the nominal border, but never closer than ``_BAND_LO_MIN`` to the
+    card edge: the native warp blends the card's edge with the background over a
+    pixel or two, and that blend would otherwise read as a stronger step than the
+    printed frame edge.
+    """
+    return max(_BAND_LO_MIN, fp - _BAND_FRAC * fp), fp + _BAND_FRAC * fp
+
+
 # ---------------------------------------------------------------------------
 # Centering
 # ---------------------------------------------------------------------------
@@ -90,13 +104,17 @@ def _step_profile(
     margin: int,
     native_w: int,
     native_h: int,
-) -> float:
+) -> tuple[float, float, bool]:
     """Subpixel position of the strongest LAB step along one inward scanline.
 
-    Returns the distance from the card edge in native pixels (the step sits at
-    the midpoint between the two sampled pixels it separates). For ``r`` and
-    ``b`` the profile is sampled from the right/bottom edge inward so the
-    returned value is a distance from that same edge.
+    Returns ``(position, strength, glare)``: the position is the distance from the
+    card edge in native pixels (the step sits at the midpoint between the two
+    sampled pixels it separates), the strength is the LAB delta-E step at that
+    position (near zero when the scanline saw no frame edge inside the band), and
+    ``glare`` is True when the scanline's band profile reaches LAB ``L > 250``
+    (a glare streak the fit must reject). For ``r`` and ``b`` the profile is
+    sampled from the right/bottom edge inward so the returned value is a distance
+    from that same edge.
     """
     h, w = lab.shape[:2]
     d0 = int(np.floor(band_lo))
@@ -121,8 +139,9 @@ def _step_profile(
         prof = lab[ys, x]
 
     if prof.shape[0] < 3:
-        return float(band_lo)
+        return float(band_lo), 0.0, False
 
+    glare = bool(np.any(prof[:, 0] > _GLARE_L_MIN))
     d = np.sqrt(np.sum((prof[1:] - prof[:-1]).astype(np.float64) ** 2, axis=1))
     k = int(np.argmax(d))
     lo = max(0, k - 1)
@@ -135,7 +154,7 @@ def _step_profile(
     # (column ``native_w - 1`` / row ``native_h - 1``) inward, so the distance to
     # the card edge is one pixel larger than the sample index.
     edge_shift = 1.0 if side in ("r", "b") else 0.0
-    return float(ds[k] + 0.5 + delta + edge_shift)
+    return float(ds[k] + 0.5 + delta + edge_shift), float(g1), glare
 
 
 def _ransac_poly2(
@@ -181,9 +200,12 @@ def _measure_side(
     native_h: int,
 ) -> tuple[float, float]:
     """Mean frame-edge offset (native px) and inlier fraction for one side."""
+    steps = [
+        _step_profile(lab, side, float(s), band_lo, band_hi, margin, native_w, native_h)
+        for s in scanlines
+    ]
     offsets = np.array(
-        [_step_profile(lab, side, float(s), band_lo, band_hi, margin, native_w, native_h) for s in scanlines],
-        dtype=np.float64,
+        [pos for pos, _, glare in steps if not glare], dtype=np.float64
     )
     if offsets.size < 3:
         return float(band_lo), 0.0
@@ -217,8 +239,9 @@ def _measure_centering(
         lo, hi = span
         n = min(_MAX_SCANLINES, max(10, int(hi - lo)))
         scanlines = np.linspace(lo, hi, n)
+        band_lo, band_hi = _search_band(fp)
         results[side] = _measure_side(
-            lab, side, scanlines, fp - _BAND_FRAC * fp, fp + _BAND_FRAC * fp, margin, native_w, native_h
+            lab, side, scanlines, band_lo, band_hi, margin, native_w, native_h
         )
 
     if any(frac < _INLIER_FRAC_MIN for _, frac in results.values()):
@@ -229,6 +252,52 @@ def _measure_centering(
     ppm = native_h / 88.0
     borders_mm = (l / ppm, r / ppm, t / ppm, b / ppm)
     return borders_mm, True, None
+
+
+def centering_scanline_diagnostics(
+    lab: np.ndarray,
+    margin: int,
+    native_w: int,
+    native_h: int,
+    pristine: PristineRef,
+) -> dict[str, dict]:
+    """Per-scanline centering diagnostics for the audit page.
+
+    One entry per side (``l``, ``r``, ``t``, ``b``) with the search band, the
+    nominal frame position, the scanline positions (native-warp coordinates) and,
+    for each scanline, the chosen step's distance from the card edge (native px)
+    and its gradient strength. This mirrors ``_measure_centering`` exactly but
+    keeps the per-scanline evidence instead of folding it into a RANSAC fit.
+    """
+    fl, fr, ft, fb = _frame_px(pristine, native_w, native_h)
+    out: dict[str, dict] = {}
+    for side, fp, span in (
+        ("l", fl, (margin + ft, margin + native_h - fb)),
+        ("r", fr, (margin + ft, margin + native_h - fb)),
+        ("t", ft, (margin + fl, margin + native_w - fr)),
+        ("b", fb, (margin + fl, margin + native_w - fr)),
+    ):
+        lo, hi = span
+        n = min(_MAX_SCANLINES, max(10, int(hi - lo)))
+        scanlines = np.linspace(lo, hi, n)
+        band_lo, band_hi = _search_band(fp)
+        steps = [
+            _step_profile(lab, side, float(s), band_lo, band_hi, margin, native_w, native_h)
+            for s in scanlines
+        ]
+        offsets = np.array([pos for pos, _, _ in steps], dtype=np.float64)
+        strengths = np.array([strength for _, strength, _ in steps], dtype=np.float64)
+        glare = np.array([g for _, _, g in steps], dtype=bool)
+        out[side] = {
+            "frame_px": float(fp),
+            "band_lo": float(band_lo),
+            "band_hi": float(band_hi),
+            "scanlines": scanlines,
+            "offsets": offsets,
+            "strengths": strengths,
+            "glare": glare,
+        }
+    return out
 
 
 # ---------------------------------------------------------------------------

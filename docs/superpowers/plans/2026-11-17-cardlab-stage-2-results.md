@@ -64,6 +64,84 @@ The re-run before adoption (nick fix, same code minus the adoption defaults) gav
 
 ---
 
+## Task 8: centering measurable on real photos
+
+### Step 1 — audit first
+
+Built `cardlab/centering_audit.py` (`write_centering_audit(settings, n=50, seed=0) -> Path` →
+`dataset/centering_audit.html`) and the `cardlab centering-audit` CLI command. The audit samples the
+registered front photos of plain-border cards with `centering_reason == "frame_occluded"` (6,909 such
+photos), re-runs the centering edge search and, per photo, draws the card edge, each side's search band
+and every scanline's chosen step; it also gives the per-side table below. Audit:
+`data/cardlab/dataset/centering_audit.html`.
+
+Per-side table before the fix (n=50, seed=0; each side = 50 × 400 scanlines):
+
+| Side | inside | at inner limit | at outer limit | none | total |
+|---|---|---|---|---|---|
+| left | 16,699 | 428 | 1,268 | 1,605 | 20,000 |
+| right | 16,842 | 347 | 1,211 | 1,600 | 20,000 |
+| top | 18,522 | 521 | 957 | 0 | 20,000 |
+| bottom | 15,180 | 876 | 2,322 | 1,622 | 20,000 |
+| **total** | **67,243** | **2,172** | **5,758** | **4,827** | **80,000** |
+
+So 84.1 % of strongest steps sit inside the band and only 9.9 % at a band limit, which rules out the
+brief's fix 1 trigger ("more than half at a band limit") on real data. The deeper per-side evidence is
+the RANSAC inlier fraction: median 0.33 (top), 0.47 (bottom), 0.52 (left), 0.57 (right), with 135 of 200
+sides below the 0.6 requirement — the lines are found but the inliers fall short, which is the brief's
+fix 2 trigger. Mean step offset from the nominal frame is +1 to +4 native px (std 5–9), so the steps are
+not consistently offset (fix 3 is not triggered).
+
+### Step 2 — failing tests before the fix
+
+Wrote `tests/cardlab/test_measure_stage2.py` verbatim from the brief and ran it against the pre-fix code:
+
+| Test | Before |
+|---|---|
+| `test_off_centre_80_20_is_measured` | **FAIL** — `centering_lr` 0.4925 vs 0.8 (the 4.8 mm left border is just outside the ±60 % band, so every left step is pinned to the band's inner limit) |
+| `test_glare_over_part_of_one_border_still_measures` | pass |
+| `test_tilted_photo_still_measures` | pass |
+| `test_synthetic_precision_still_passes` | pass |
+
+### Step 4 — changes kept (in the brief's order)
+
+1. **Widen the search band ±60 % → ±100 % of the nominal border** (`_BAND_FRAC` 0.6 → 1.0). Needed by
+the failing off-centre test (a 4.8 mm border is at the ±60 % outer limit) and it raises the audit
+sample's measurable share +2.7 points. A new `_BAND_LO_MIN = 2.0` clamp keeps the inner limit off the
+card edge, because the native warp blends the card edge with the background over ~1 px and that blend
+otherwise reads as a step stronger than the printed frame edge (it made every border measure ~0).
+2. **Lower the inlier requirement 0.6 → 0.4 and reject glare scanlines (LAB L > 250) before fitting**
+(`_INLIER_FRAC_MIN` 0.6 → 0.4, `_GLARE_L_MIN = 250.0`). This is the dominant real-data lever: +18.7
+points on the audit sample (median inlier was 0.33–0.57, well under 0.6). Glare rejection drops the
+scanlines whose band profile reaches L > 250 before the RANSAC fit, as the brief specifies.
+3. **Not changed — pristine frame re-derivation.** The steps are not consistently offset from the
+nominal frame (mean +1…+4 px, std 5–9 px; only ~10 % at a band limit), so fix 3 is not triggered.
+
+On a 300-photo sample of the 6,909 `frame_occluded` photos (seed=1) the measurable share goes 0 % → 19 %
+(0.0 → 0.027 from widening alone, 0.0 → 0.187 from inlier + glare alone, 0.19 with both). Full suite:
+224 passed.
+
+### Step 5 — live re-run
+
+The `process` pass (rules v2 + warm SAM cache, no model calls) had already finished before the machine
+sleep — `logs/task8/process.log` ends with the summary. Re-ran `dataset` then `qc`
+(`logs/task8/dataset-qc.log`, PID 92874). Numbers from `measured.parquet` (`ingest_ok` &
+`duplicate_of` null = single photos; `register_quality >= 0.6` = registered; focus = `position == 0` &
+`match_confidence != "mismatch"`):
+
+| Measure | Before | After |
+|---|---|---|
+| Single-photo registration | 66.0 % (11,452/17,348) | **66.0 % (11,452/17,348)** — unchanged |
+| Focus-photo registration | 73.7 % (5,588/7,580) | **73.7 % (5,588/7,580)** — unchanged |
+| Centering measurable, all registered photos | 6.3 % (724/11,452) | **20.1 % (2,300/11,452)** |
+| Centering measurable, registered plain-border photos | 6.9 % (667/9,714) | **21.6 % (2,096/9,714)** |
+
+Registration and focus shares did not move (0.0 points), so the stop rule does not fire. The
+plain-border share is 21.6 %, below the 70 % target (recorded, not a stop).
+
+`dataset`: manifest 121,068 rows / 13,452 photos, 7,462 labels, folds 19/19/19/18/18,
+`leak check: PASS`. `qc`: `data/cardlab/dataset/qc.html`.
+
 ---
 
 ## Starting point (slice 1, design §1)
