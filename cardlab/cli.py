@@ -268,11 +268,19 @@ def embed(
         typer.echo(f"--model must be dinov3 or siglip, got {model!r}")
         raise typer.Exit(2)
     try:
-        path = embed_run(settings, encoder, limit=limit)
+        path, n_photos, n_vectors = embed_run(settings, encoder, limit=limit)
     except ModelAccessError as error:
         typer.echo(str(error))
         raise typer.Exit(2)
+    if not path.exists():
+        typer.echo(
+            f"cardlab embed: {n_photos} photos selected, 0 vectors written — "
+            "nothing gradable to embed (no gradable tiles in scope, no joined "
+            "registration rows, or every tile already cached)."
+        )
+        raise typer.Exit(0)
     index = pd.read_parquet(path)
+    typer.echo(f"cardlab embed: {n_photos} photos, {n_vectors} vectors cached")
     typer.echo(f"model: {encoder.model_name} on {encoder.device or 'auto'}")
     typer.echo(f"region vectors: {len(index)} -> {path}")
 

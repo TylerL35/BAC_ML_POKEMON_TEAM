@@ -494,21 +494,55 @@ def _psa_point_photos(measured: pd.DataFrame, settings: Settings) -> pd.DataFram
     return measured.loc[groups.isin(wanted).to_numpy()].reset_index(drop=True)
 
 
-def run(settings: Settings, encoder: Encoder, limit: int | None = None) -> Path:
-    """Embed the labelled population's regions; returns the model's index path.
+#: stage-2 columns ``from_row`` needs that ``measured.parquet`` does not carry:
+#: ``MEASURED_CARRY`` keeps measured lean, so these stay in ``registered.parquet``.
+_REGISTERED_COLUMNS = [
+    "quad_xy", "warp_matrix", "native_w", "native_h", "orientation", "aspect_error",
+]
+
+
+def _join_registration(photos: pd.DataFrame, settings: Settings) -> pd.DataFrame:
+    """Attach the registration geometry columns ``from_row`` needs, by ``photo_id``.
+
+    ``measured.parquet`` carries ``MEASURED_CARRY`` (holder, is_back, identity_score,
+    register_quality/reason/method) but not the geometry, so ``from_row`` cannot rebuild
+    a quad from it alone. The geometry lives in ``registered.parquet`` and is joined here;
+    measured's own columns always win (a column already present is never overwritten). A
+    missing ``registered.parquet`` (a thin smoke data root) leaves the frame untouched and
+    those photos are skipped by ``embed_photos`` exactly as before; a photo with no
+    registration row joins to NaN and rebuilds as ``quad=None``, which is also skipped.
+    """
+    if not settings.registered_path.exists():
+        return photos
+    registered = pd.read_parquet(settings.registered_path)
+    if "photo_id" not in registered.columns or "photo_id" not in photos.columns:
+        return photos
+    missing = [column for column in _REGISTERED_COLUMNS if column not in photos.columns]
+    available = [column for column in missing if column in registered.columns]
+    if not available:
+        return photos
+    right = registered[["photo_id", *available]].drop_duplicates(subset="photo_id")
+    return photos.merge(right, on="photo_id", how="left")
+
+
+def run(
+    settings: Settings, encoder: Encoder, limit: int | None = None
+) -> tuple[Path, int, int]:
+    """Embed the labelled population's regions; ``(index path, photos, vectors)``.
 
     ``limit`` caps the number of photos (the labelled population is thousands of photos;
-    a small ``limit`` is the smoke run).
+    a small ``limit`` is the smoke run). ``vectors`` is the number of cached rows in the
+    returned index; when it is 0 the index file does not exist yet.
     """
     measured = pd.read_parquet(settings.measured_path)
     tiles = pd.read_parquet(settings.tiles_path)
     photos = _psa_point_photos(measured, settings)
     if limit is not None:
         photos = photos.head(max(0, int(limit))).reset_index(drop=True)
+    photos = _join_registration(photos, settings)
     index = embed_photos(photos, tiles, encoder, settings)
-    print(
-        f"cardlab embed: {photos['photo_id'].nunique()} photos, "
-        f"{len(index)} vectors cached",
-        flush=True,
+    return (
+        _model_dir(settings, encoder.model_name) / "index.parquet",
+        len(photos),
+        len(index),
     )
-    return _model_dir(settings, encoder.model_name) / "index.parquet"
