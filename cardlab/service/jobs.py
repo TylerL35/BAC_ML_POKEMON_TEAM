@@ -1,0 +1,316 @@
+"""The on-disk job store: one folder per job for the local grading service.
+
+A job is a folder, ``<root>/<job_id>/``, holding the photos the caller uploaded
+(``input/``), the pictures the service made (``files/``) and the result so far
+(``result.json``). Job ids come from ``uuid4().hex``: they are opaque, and the
+folder name *is* the id.
+
+``result.json`` is rewritten after every step, so it is replaced atomically
+(write ``result.json.tmp`` beside it, then ``os.replace``): a reader sees either
+the previous result or the new one, never a half-written file, and a write that
+fails leaves the previous result in place.
+
+The store is the queue as well: ``next_queued`` is the oldest ``queued`` job, so
+one worker drains jobs in the order they arrived. ``recover_interrupted`` marks
+the jobs a killed process left ``running`` as ``failed``, and ``cleanup`` drops
+folders past their retention age.
+
+Nothing here imports FastAPI or the runner: the store only knows about folders,
+JSON and the job block. The result's other keys (card, photos, grade) are task 4's
+business and are carried through untouched.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+__all__ = ["INPUT_DIR", "FILES_DIR", "RESULT_NAME", "SCHEMA_VERSION", "JobStore"]
+
+#: the bundle's result format version; the service reports it as ``schema_version``.
+SCHEMA_VERSION = "1"
+#: where ``create`` writes the uploaded photos.
+INPUT_DIR = "input"
+#: where the runner writes the pictures it makes (``pictures.write_photo_pictures``).
+FILES_DIR = "files"
+#: the result file's name inside a job folder; ``.tmp`` is its atomic-write sibling.
+RESULT_NAME = "result.json"
+
+JobStatus = Literal["queued", "running", "done", "failed"]
+JobStep = Literal["fetched", "registered", "centering", "regions", "graded"]
+JobKind = Literal["photos", "ebay"]
+
+
+def _utc_now() -> datetime:
+    """The current time, aware and in UTC: every stored timestamp is this."""
+    return datetime.now(timezone.utc)
+
+
+def _initial_result(job: dict) -> dict:
+    """The result written when a job is created: the job block, nothing graded yet.
+
+    Task 4 replaces this body with ``result.empty_result``, which adds every
+    top-level key the schema has (``card``, ``photos``, ``centering``, ``grade``,
+    ``warnings``). Everything that writes a fresh result goes through here.
+    """
+    return {"schema_version": SCHEMA_VERSION, "job": job}
+
+
+def _new_job(
+    job_id: str,
+    kind: JobKind,
+    card_id: str | None,
+    ebay_url: str | None,
+    n_photos: int,
+) -> dict:
+    """A fresh ``job`` block in the ``queued`` state, its timestamps equal."""
+    created = _utc_now().isoformat()
+    return {
+        "id": job_id,
+        "status": "queued",
+        "step": None,
+        "reason": None,
+        "created": created,
+        "updated": created,
+        "timings_s": {},
+        "input": {
+            "kind": kind,
+            "card_id": card_id,
+            "ebay_url": ebay_url,
+            "n_photos": n_photos,
+        },
+    }
+
+
+def _photo_names(photos: list[tuple[str, bytes]]) -> list[str]:
+    """Each upload's basename, made unique within the job.
+
+    The caller names its files, and a name like ``../../etc/passwd`` must not
+    escape ``input/``, so only the basename is kept. Two uploads can still share
+    a basename (two phones both call it ``photo.jpg``); the later one then gets a
+    suffix (``photo-1.jpg``) so it is stored rather than silently overwriting its
+    twin, and ``input.n_photos`` always matches the files on disk.
+    """
+    names: list[str] = []
+    used: set[str] = set()
+    for raw, _ in photos:
+        name = Path(raw).name or "photo"
+        stem, suffix = Path(name).stem, Path(name).suffix
+        candidate, counter = name, 0
+        while candidate in used:
+            counter += 1
+            candidate = f"{stem}-{counter}{suffix}"
+        used.add(candidate)
+        names.append(candidate)
+    return names
+
+
+class JobStore:
+    """One folder per job under ``root``; the queue and the results live there."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+
+    # ------------------------------------------------------------------ layout
+    def _job_dir(self, job_id: str) -> Path:
+        """``root/<job_id>``, refusing an id that is not a single path component.
+
+        Ids come from :meth:`create` and are hex, but a job id arrives from an HTTP
+        path too (task 5), so ``..`` or a separator must never reach the filesystem.
+        A rejected id is simply not a job.
+        """
+        if not job_id or Path(job_id).name != job_id or Path(job_id).is_absolute():
+            raise KeyError(job_id)
+        return self.root / job_id
+
+    def _result_path(self, job_id: str) -> Path:
+        return self._job_dir(job_id) / RESULT_NAME
+
+    def input_paths(self, job_id: str) -> list[Path]:
+        """The photos the caller uploaded, in name order."""
+        job_dir = self._job_dir(job_id)
+        if not job_dir.is_dir():
+            raise KeyError(job_id)
+        input_dir = job_dir / INPUT_DIR
+        if not input_dir.is_dir():
+            return []
+        return sorted(path for path in input_dir.iterdir() if path.is_file())
+
+    def files_dir(self, job_id: str) -> Path:
+        """The folder the runner writes pictures into, created if needed."""
+        job_dir = self._job_dir(job_id)
+        if not job_dir.is_dir():
+            raise KeyError(job_id)
+        files_dir = job_dir / FILES_DIR
+        files_dir.mkdir(exist_ok=True)
+        return files_dir
+
+    # ------------------------------------------------------------------- writing
+    def create(
+        self,
+        kind: JobKind,
+        card_id: str | None,
+        ebay_url: str | None,
+        photos: list[tuple[str, bytes]],
+    ) -> str:
+        """Store a new job as ``queued``; return its id.
+
+        ``photos`` is ``(file name, bytes)`` per upload; each is written into
+        ``input/`` under its basename (see :func:`_photo_names`). ``files/`` is
+        created now so the runner never has to think about whether it exists.
+        """
+        job_id = uuid4().hex
+        job_dir = self._job_dir(job_id)
+        input_dir = job_dir / INPUT_DIR
+        (job_dir / FILES_DIR).mkdir(parents=True)
+        input_dir.mkdir(parents=True)
+
+        for name, (_, payload) in zip(_photo_names(photos), photos):
+            (input_dir / name).write_bytes(payload)
+
+        job = _new_job(job_id, kind, card_id, ebay_url, n_photos=len(photos))
+        self.write(job_id, _initial_result(job))
+        return job_id
+
+    def write(self, job_id: str, result: dict) -> None:
+        """Replace the job's ``result.json`` atomically.
+
+        The new result goes to ``result.json.tmp`` in the same folder and is then
+        ``os.replace``d over the old one, which is one atomic rename on a POSIX
+        filesystem. If anything fails before the rename, the previous result is
+        still there and still readable: a reader never sees a partial file.
+        """
+        job_dir = self._job_dir(job_id)
+        if not job_dir.is_dir():
+            raise KeyError(job_id)
+        target = job_dir / RESULT_NAME
+        temporary = job_dir / f"{RESULT_NAME}.tmp"
+        temporary.write_text(json.dumps(result, indent=2) + "\n")
+        os.replace(temporary, target)
+
+    def set_status(
+        self,
+        job_id: str,
+        status: JobStatus,
+        step: JobStep | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Set the job's ``status``, ``step`` and ``reason``; bump ``updated``.
+
+        ``step`` and ``reason`` default to ``None``, which clears them: ``step``
+        only names the step a ``running`` job is on, and a ``failed`` job's reason
+        has no meaning once it is retried. ``created`` and the rest of the result
+        are carried through untouched.
+        """
+        result = self.read(job_id)
+        job = result["job"]
+        job["status"] = status
+        job["step"] = step
+        job["reason"] = reason
+        job["updated"] = _utc_now().isoformat()
+        self.write(job_id, result)
+
+    # ------------------------------------------------------------------- reading
+    def read(self, job_id: str) -> dict:
+        """The job's result; ``KeyError`` when there is no such job."""
+        try:
+            return json.loads(self._result_path(job_id).read_text())
+        except FileNotFoundError:
+            raise KeyError(job_id) from None
+        except NotADirectoryError:
+            raise KeyError(job_id) from None
+
+    def _jobs(self) -> list[tuple[Path, dict | None]]:
+        """``(folder, job block)`` per job folder; the block is ``None`` if unreadable.
+
+        A folder without a readable ``result.json`` is a job that never got as far
+        as its first write (or one whose file was corrupted). It is not queued and
+        not recovered, but :meth:`cleanup` can still remove it by its age.
+        """
+        if not self.root.is_dir():
+            return []
+        jobs: list[tuple[Path, dict | None]] = []
+        for path in sorted(self.root.iterdir()):
+            if not path.is_dir():
+                continue
+            try:
+                result = json.loads((path / RESULT_NAME).read_text())
+            except (OSError, ValueError):
+                jobs.append((path, None))
+                continue
+            job = result.get("job") if isinstance(result, dict) else None
+            jobs.append((path, job if isinstance(job, dict) else None))
+        return jobs
+
+    def next_queued(self) -> str | None:
+        """The oldest ``queued`` job's id, or ``None`` when the queue is empty.
+
+        Ordered by ``job.created``, then by the job folder's mtime, then by id: a
+        tight loop (a test, or three POSTs in one second) can give several jobs the
+        same timestamp, and the worker must still pick the same one every time.
+        """
+        queued: list[tuple[tuple[str, float, str], str]] = []
+        for path, job in self._jobs():
+            if job is None or job.get("status") != "queued":
+                continue
+            created = str(job.get("created") or "")
+            queued.append(((created, path.stat().st_mtime, path.name), path.name))
+        if not queued:
+            return None
+        return min(queued)[1]
+
+    # ------------------------------------------------------------------ lifecycle
+    def recover_interrupted(self) -> int:
+        """Mark every ``running`` job ``failed`` with reason ``interrupted``; count them.
+
+        Called once at start-up: a ``running`` job means the process that owned it
+        died mid-step, and its result.json is the last completed step, not the
+        answer.
+        """
+        count = 0
+        for path, job in self._jobs():
+            if job is None or job.get("status") != "running":
+                continue
+            self.set_status(path.name, "failed", reason="interrupted")
+            count += 1
+        return count
+
+    def _job_age_start(self, path: Path, job: dict | None) -> datetime:
+        """When the job was created: ``job.created``, else the folder's mtime.
+
+        ``job.created`` is the honest source. A folder with no readable result has
+        no ``created``, so its mtime stands in: even a job that never got its first
+        write must age out instead of living in ``jobs/`` forever.
+        """
+        if job is not None:
+            created = job.get("created")
+            if isinstance(created, str) and created:
+                try:
+                    return datetime.fromisoformat(created)
+                except ValueError:
+                    pass
+        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+
+    def cleanup(self, max_age_days: int = 7, now: datetime | None = None) -> int:
+        """Delete the job folders older than ``max_age_days``; count them.
+
+        Age is measured from ``job.created`` (see :meth:`_job_age_start`). ``now``
+        exists for tests; a naive value is taken as UTC.
+        """
+        if now is None:
+            now = _utc_now()
+        elif now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        cutoff = timedelta(days=max_age_days)
+
+        removed = 0
+        for path, job in self._jobs():
+            if now - self._job_age_start(path, job) <= cutoff:
+                continue
+            shutil.rmtree(path)
+            removed += 1
+        return removed
