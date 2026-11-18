@@ -525,6 +525,26 @@ def export_runtime(
 
 
 @app.command()
+def serve(
+    data_root: Path = typer.Option(..., "--data-root", help="runtime bundle directory to serve"),
+    jobs: Path = typer.Option(..., "--jobs", help="directory the job store lives in"),
+    host: str = typer.Option("0.0.0.0", "--host", help="interface to bind"),
+    port: int = typer.Option(8000, "--port", help="port to bind"),
+) -> None:
+    """Run the local grading service: FastAPI API plus the background job worker."""
+    import uvicorn
+
+    from cardlab.service.app import create_app
+    from cardlab.service.jobs import JobStore
+    from cardlab.service.runtime import load_runtime
+
+    ctx = load_runtime(data_root)
+    store = JobStore(jobs)
+    app = create_app(ctx, store)
+    uvicorn.run(app, host=host, port=port)
+
+
+@app.command()
 def slab_bench(
     baseline: str = typer.Argument(..., help="measured parquet with the rules-v1 baseline"),
     n: int = typer.Option(200, "--n", help="sample size"),

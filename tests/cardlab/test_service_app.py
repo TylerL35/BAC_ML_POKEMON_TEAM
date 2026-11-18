@@ -1,0 +1,331 @@
+"""HTTP API and worker (cardlab local grading service).
+
+Task 5.  ``create_app`` is the front door teammates use: the FastAPI routes, the
+single background worker that runs one job at a time in a ``spawn`` child process,
+and the ``cardlab serve`` command.  Everything here runs under ``tmp_path`` with
+the synthetic runtime from ``service_fakes``; no real data root, no ``.env`` and no
+network are touched.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import cv2
+import jsonschema
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+import cardlab.service.runner as runner
+from cardlab.service.app import ERROR_CODES, create_app
+from cardlab.service.jobs import JobStore
+from cardlab.service.runtime import export_runtime, load_runtime
+from cardlab.synth import place, render_miscut
+from tests.cardlab.service_fakes import (
+    CARD_ID,
+    FakeSegmenter,
+    synthetic_photo,
+    write_fake_data_root,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA_PATH = ROOT / "docs" / "api" / "result-v1.schema.json"
+SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+#: the worker's child looks the monkeypatched runner up through the module attribute
+#: at dispatch time; for that to survive ``spawn`` (pickled by reference), the stand-in
+#: must live at module level, not inside the test function.
+def _sleeping_run_job(job_id, store, ctx, segmenter=None, client=None, downloader=None):
+    time.sleep(5)
+
+
+def _runtime(tmp_path):
+    """A loaded synthetic runtime bundle (one card, one trained grader, refs)."""
+    settings = write_fake_data_root(tmp_path / "owner")
+    runtime_dir = export_runtime(settings, tmp_path / "runtime", include_sam=False)
+    return load_runtime(runtime_dir)
+
+
+def _store(tmp_path) -> JobStore:
+    return JobStore(tmp_path / "jobs")
+
+
+def _jpg_bytes(img: np.ndarray) -> bytes:
+    ok, buf = cv2.imencode(".jpg", img)
+    assert ok
+    return buf.tobytes()
+
+
+def _back_photo() -> np.ndarray:
+    """A centred synthetic back photo (saturated-blue 4 mm frame)."""
+    return place(render_miscut((0.0, 0.0), back=True)).image
+
+
+def test_error_codes_tuple():
+    assert ERROR_CODES == (
+        "no_photos",
+        "too_many_photos",
+        "photo_too_large",
+        "bad_image",
+        "unknown_card",
+        "missing_card_id",
+        "bad_url",
+        "ebay_keys_missing",
+    )
+
+
+def test_health_and_cards(tmp_path, monkeypatch):
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    ctx = _runtime(tmp_path)
+    app = create_app(ctx, _store(tmp_path), start_worker=False)
+    client = TestClient(app)
+
+    health = client.get("/v1/health").json()
+    assert health == {
+        "service": "cardlab",
+        "schema_version": "1",
+        "bundle_id": ctx.manifest["bundle_id"],
+        "model": ctx.bundle.version,
+        "ebay_input": False,
+    }
+
+    cards = client.get("/v1/cards").json()
+    card = next(c for c in cards if c["card_id"] == CARD_ID)
+    assert card["number"] == "001"
+    assert card["name"] == "Synthetic Card"
+    assert card["rarity"] == "double_rare"
+    assert card["reference_url"] == f"/v1/cards/{CARD_ID}/reference"
+
+    reference = client.get(card["reference_url"])
+    assert reference.status_code == 200
+    assert reference.headers["content-type"].startswith("image/webp")
+
+
+def test_submit_photos_then_poll(tmp_path):
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    app = create_app(ctx, store, start_worker=False)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/v1/jobs",
+        data={"card_id": CARD_ID},
+        files=[
+            ("photos", ("front.jpg", _jpg_bytes(synthetic_photo()), "image/jpeg")),
+            ("photos", ("back.jpg", _jpg_bytes(_back_photo()), "image/jpeg")),
+        ],
+    )
+    assert resp.status_code == 202
+    body = resp.json()
+    job_id = body["job_id"]
+    assert body["status_url"] == f"/v1/jobs/{job_id}"
+
+    poll = client.get(f"/v1/jobs/{job_id}")
+    assert poll.status_code == 200
+    assert poll.json()["job"]["status"] == "queued"
+
+    runner.run_job(job_id, store, ctx, segmenter=FakeSegmenter([]))
+
+    result = client.get(f"/v1/jobs/{job_id}").json()
+    jsonschema.validate(result, SCHEMA)
+    assert result["job"]["status"] == "done"
+    assert result["card"]["id"] == CARD_ID
+
+    picture = result["photos"][0]["images"]["original"]
+    assert picture == "p0_original.jpg"
+    file_resp = client.get(f"/v1/jobs/{job_id}/files/{picture}")
+    assert file_resp.status_code == 200
+    assert file_resp.headers["content-type"].startswith("image/jpeg")
+
+    missing = client.get("/v1/jobs/nope")
+    assert missing.status_code == 404
+    assert missing.json() == {"error": "not_found"}
+
+
+def test_bad_image_rejected_at_submit(tmp_path):
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    app = create_app(ctx, store, start_worker=False)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/v1/jobs",
+        data={"card_id": CARD_ID},
+        files=[("photos", ("bad.jpg", b"not an image", "image/jpeg"))],
+    )
+
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "bad_image"
+    # validation happened before any job folder existed
+    assert not store.root.exists() or list(store.root.iterdir()) == []
+
+
+def test_photo_limits(tmp_path):
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    app = create_app(ctx, store, start_worker=False)
+    client = TestClient(app)
+    photo = _jpg_bytes(synthetic_photo())
+
+    resp = client.post(
+        "/v1/jobs",
+        data={"card_id": CARD_ID},
+        files=[("photos", (f"{index}.jpg", photo, "image/jpeg")) for index in range(13)],
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "too_many_photos"
+
+    resp = client.post(
+        "/v1/jobs",
+        files=[("photos", ("front.jpg", photo, "image/jpeg"))],
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "missing_card_id"
+
+    resp = client.post(
+        "/v1/jobs",
+        data={"card_id": "sv01-999"},
+        files=[("photos", ("front.jpg", photo, "image/jpeg"))],
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "unknown_card"
+
+
+def test_ebay_without_keys(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    ctx = _runtime(tmp_path)
+    app = create_app(ctx, _store(tmp_path), start_worker=False)
+    client = TestClient(app)
+
+    assert client.get("/v1/health").json()["ebay_input"] is False
+
+    resp = client.post(
+        "/v1/jobs",
+        json={"ebay_url": "https://www.ebay.com/itm/366749903594"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "ebay_keys_missing"
+    # never log or leak a key value (the names are fine, the values are not)
+    assert "EBAY_CLIENT_ID" not in caplog.text
+    assert "EBAY_CLIENT_SECRET" not in caplog.text
+
+
+def test_ebay_url_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("EBAY_CLIENT_ID", "dummy-id")
+    monkeypatch.setenv("EBAY_CLIENT_SECRET", "dummy-secret")
+    ctx = _runtime(tmp_path)
+    assert ctx.ebay_enabled is True
+    app = create_app(ctx, _store(tmp_path), start_worker=False)
+    client = TestClient(app)
+
+    health = client.get("/v1/health").json()
+    assert health["ebay_input"] is True
+    assert "dummy-id" not in json.dumps(health)
+    assert "dummy-secret" not in json.dumps(health)
+
+    resp = client.post("/v1/jobs", json={"ebay_url": "https://example.com/x"})
+    assert resp.status_code == 400
+    assert resp.json()["error"] == "bad_url"
+    assert "dummy-id" not in resp.text
+    assert "dummy-secret" not in resp.text
+
+
+def test_ebay_out_of_scope_listing_done(tmp_path, monkeypatch):
+    monkeypatch.setenv("EBAY_CLIENT_ID", "dummy-id")
+    monkeypatch.setenv("EBAY_CLIENT_SECRET", "dummy-secret")
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    app = create_app(ctx, store, start_worker=False)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/v1/jobs",
+        json={"ebay_url": "https://www.ebay.com/itm/366749903594"},
+    )
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+
+    class FakeClient:
+        def get_item(self, ref):
+            return {
+                "title": "Pokemon 151 lot",
+                "image": {"imageUrl": "https://example.invalid/front.jpg"},
+                "additionalImages": [],
+            }
+
+    photo_bytes = {"front.jpg": _jpg_bytes(synthetic_photo())}
+
+    def downloader(url):
+        return photo_bytes[url.rsplit("/", 1)[-1]]
+
+    runner.run_job(
+        job_id, store, ctx,
+        segmenter=FakeSegmenter([]), client=FakeClient(), downloader=downloader,
+    )
+
+    result = store.read(job_id)
+    jsonschema.validate(result, SCHEMA)
+    assert result["job"]["status"] == "done"
+    # schema v1: an out-of-scope listing has no card block (card is null)
+    assert result["card"] is None
+    assert result["grade"]["can_tell"] is False
+    assert result["grade"]["reason"]
+    assert any("another set" in warning for warning in result["warnings"])
+
+
+def test_file_route_rejects_traversal(tmp_path):
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    app = create_app(ctx, store, start_worker=False)
+    client = TestClient(app)
+    job_id = store.create(
+        "photos", CARD_ID, None, [("front.jpg", _jpg_bytes(synthetic_photo()))]
+    )
+
+    assert client.get(f"/v1/jobs/{job_id}/files/../result.json").status_code == 404
+    assert client.get(f"/v1/jobs/{job_id}/files/p0_x.png").status_code == 404
+
+
+def test_worker_timeout_marks_failed(tmp_path, monkeypatch):
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    ctx = _runtime(tmp_path)
+    ctx.settings.segment_fallback = False
+    store = _store(tmp_path)
+    job_id = store.create(
+        "photos", CARD_ID, None, [("front.jpg", _jpg_bytes(synthetic_photo()))]
+    )
+
+    monkeypatch.setattr(runner, "run_job", _sleeping_run_job)
+    create_app(ctx, store, start_worker=True, job_timeout_s=1)
+
+    deadline = time.time() + 10
+    job = None
+    while time.time() < deadline:
+        job = store.read(job_id)["job"]
+        if job["status"] == "failed":
+            break
+        time.sleep(0.1)
+
+    assert job["status"] == "failed"
+    assert job["reason"] == "timeout"
+
+
+def test_restart_recovers_running(tmp_path):
+    ctx = _runtime(tmp_path)
+    store = _store(tmp_path)
+    job_id = store.create(
+        "photos", CARD_ID, None, [("front.jpg", _jpg_bytes(synthetic_photo()))]
+    )
+    store.set_status(job_id, "running", step="registered")
+
+    create_app(ctx, store, start_worker=False)
+
+    job = store.read(job_id)["job"]
+    assert job["status"] == "failed"
+    assert job["reason"] == "interrupted"
+    assert job["step"] == "registered"
