@@ -413,12 +413,6 @@ function renderGrade(res, job) {
     return;
   }
   panel.classList.remove("hidden");
-  const acc = g.model_accuracy || {};
-  const honest = h("div", { class: "honest" },
-    h("span", { class: "badge" }, "experimental"), " ",
-    "Model " + (g.model || "?") + " — on held-out cards it gets the exact grade " + pct(acc.exact) +
-    " of the time (balanced accuracy " + pct(acc.balanced) + "). Treat this as a prototype, not a price guide.");
-
   let left;
   if (g.can_tell && isNum(g.score)) {
     left = h("div", {},
@@ -433,7 +427,7 @@ function renderGrade(res, job) {
     h("div", { class: "bar" }, h("span", {}, lbl),
       h("div", { class: "track" }, h("div", { class: "fill", style: "width:" + (isNum(p) ? Math.max(0, Math.min(1, p)) * 100 : 0) + "%" })),
       h("span", {}, pct(p)))));
-  $("grade").replaceChildren(h("div", { class: "gradebox" }, left, bars), honest);
+  $("grade").replaceChildren(h("div", { class: "gradebox" }, left, bars));
 }
 
 function renderCard(res) {
