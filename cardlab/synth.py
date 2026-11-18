@@ -18,6 +18,7 @@ import numpy as np
 __all__ = [
     "Scene",
     "render_card",
+    "render_miscut",
     "to_asset",
     "place",
     "place_in_slab",
@@ -162,6 +163,52 @@ def render_card(
 
     _register_borders(card, borders_used)
     return card
+
+
+def render_miscut(
+    art_shift_mm: tuple[float, float],
+    back: bool = False,
+    art_seed: int = 0,
+    height_px: int = 1232,
+) -> np.ndarray:
+    """A centred card whose artwork is shifted right by ``dx`` and down by ``dy`` mm.
+
+    Renders the centred card (3 mm front / 4 mm back borders), pads it with its own
+    border colour, and crops a same-size window so the printed content (frame edge and
+    art) moves. The integer pixel offset is used and the true borders
+    ``(b + dx', b - dx', b + dy', b - dy')`` are registered so ``place`` reports them.
+    """
+    dx, dy = float(art_shift_mm[0]), float(art_shift_mm[1])
+    h = int(height_px)
+    w = round(h * CARD_W_MM / CARD_H_MM)
+    ppm = h / CARD_H_MM
+
+    border_bgr = (255, 0, 0) if back else (205, 205, 205)
+    card = render_card(height_px=height_px, back=back, art_seed=art_seed)
+
+    dx_px = int(round(dx * ppm))
+    dy_px = int(round(dy * ppm))
+
+    pad_left = max(dx_px, 0)
+    pad_right = max(-dx_px, 0)
+    pad_top = max(dy_px, 0)
+    pad_bottom = max(-dy_px, 0)
+
+    padded = cv2.copyMakeBorder(
+        card, pad_top, pad_bottom, pad_left, pad_right,
+        borderType=cv2.BORDER_CONSTANT, value=border_bgr,
+    )
+
+    crop_x0 = pad_left - dx_px
+    crop_y0 = pad_top - dy_px
+    out = padded[crop_y0:crop_y0 + h, crop_x0:crop_x0 + w].copy()
+
+    b = 4.0 if back else 3.0
+    _register_borders(
+        out,
+        (b + dx_px / ppm, b - dx_px / ppm, b + dy_px / ppm, b - dy_px / ppm),
+    )
+    return out
 
 
 def to_asset(card: np.ndarray) -> np.ndarray:
