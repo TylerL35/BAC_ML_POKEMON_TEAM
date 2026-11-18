@@ -1,0 +1,28 @@
+# cardlab local grading service.
+#
+#   cd service
+#   docker compose up --build
+#
+# The runtime bundle is mounted read-only at /runtime; everything the service
+# writes (its copy of the bundle and the job store) lives in the cardlab-data
+# volume.  The owner's data/cardlab/ is never mounted, so a teammate's container
+# can neither read nor change it.
+
+services:
+  cardlab:
+    build:
+      context: ..
+      dockerfile: service/Dockerfile
+    image: cardlab-service:local
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./runtime:/runtime:ro
+      - cardlab-data:/data
+    env_file:
+      - path: .env
+        required: false
+    restart: unless-stopped
+
+volumes:
+  cardlab-data:
