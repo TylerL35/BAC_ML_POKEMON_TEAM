@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cardlab grader — demo</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e3e1dc;
+    --accent: #2f5bd3; --ok: #1f8a4c; --warn: #b26b00; --bad: #c0392b; --soft: #eef2fc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 28px; background: var(--panel);
+           border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
+  header .meta { color: var(--muted); font-size: 13px; margin-left: auto; }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 28px 60px; display: grid; gap: 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; }
+  .badge { display: inline-block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em;
+           padding: 2px 8px; border-radius: 999px; background: #fff3dd; color: var(--warn); border: 1px solid #f1d6a6; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+  .tabs button { border: 1px solid var(--line); background: var(--bg); padding: 6px 14px; border-radius: 999px;
+                 cursor: pointer; font: inherit; color: var(--ink); }
+  .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .grow { flex: 1 1 320px; min-width: 0; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 4px; }
+  input[type=text], input[type=url] { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px;
+                                       font: inherit; background: #fff; }
+  button.primary { background: var(--accent); color: #fff; border: 0; padding: 10px 18px; border-radius: 8px;
+                   font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary:disabled { opacity: .45; cursor: default; }
+  button.ghost { background: none; border: 1px solid var(--line); padding: 9px 14px; border-radius: 8px; font: inherit; cursor: pointer; }
+  .picker { border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; max-height: 220px; overflow: auto; }
+  .picker button { display: flex; width: 100%; gap: 10px; text-align: left; background: none; border: 0;
+                   border-bottom: 1px solid var(--line); padding: 7px 10px; font: inherit; cursor: pointer; }
+  .picker button:last-child { border-bottom: 0; }
+  .picker button:hover, .picker button.on { background: var(--soft); }
+  .picker .num { color: var(--muted); width: 54px; flex: none; }
+  .picker .rar { color: var(--muted); margin-left: auto; font-size: 12px; }
+  .ref { width: 150px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); display: block; }
+  .thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .thumbs img { height: 90px; border-radius: 6px; border: 1px solid var(--line); }
+  .note { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .err { color: var(--bad); font-size: 14px; margin-top: 10px; min-height: 1em; }
+  .open { display: flex; gap: 8px; align-items: end; margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); }
+  .open .grow { flex: 0 1 380px; }
+  .steps { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .step { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 14px; background: var(--bg); }
+  .step small { margin-left: 6px; opacity: .8; }
+  .step.done { background: #e7f5ed; border-color: #bfe3cd; color: var(--ok); }
+  .step.now { background: var(--soft); border-color: #c4d2f6; color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+  .step.fail { background: #fbeae8; border-color: #f0c3bd; color: var(--bad); }
+  @keyframes pulse { 50% { opacity: .55; } }
+  .status { margin-top: 10px; color: var(--muted); font-size: 14px; }
+  .status b { color: var(--ink); }
+  .status a { color: var(--accent); }
+  .gradebox { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 24px; align-items: center; }
+  .score { font-size: 54px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+  .score small { font-size: 18px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+  .cant { font-size: 16px; color: var(--warn); }
+  .bars { display: grid; gap: 8px; }
+  .bar { display: grid; grid-template-columns: 64px 1fr 48px; gap: 10px; align-items: center; font-size: 14px; }
+  .bar .track { height: 12px; background: var(--bg); border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+  .bar .fill { height: 100%; background: var(--accent); border-radius: 6px; }
+  .honest { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .cardline { display: flex; gap: 16px; align-items: center; }
+  .cardline .ref { width: 90px; }
+  .cardline .name { font-size: 18px; font-weight: 600; }
+  .warns { margin: 8px 0 0; padding-left: 18px; color: var(--warn); font-size: 14px; }
+  .lc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .lc .cell { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+  .lc .big { font-size: 22px; font-weight: 600; }
+  .photo { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 16px; }
+  .photo:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+  .photo h3 { margin: 0 0 10px; font-size: 16px; }
+  .photo h3 span { font-weight: 400; color: var(--muted); font-size: 14px; margin-left: 8px; }
+  .pics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  figure { margin: 0; }
+  figure img { width: 100%; max-height: 380px; object-fit: contain; border-radius: 8px; border: 1px solid var(--line);
+               display: block; background: var(--bg); }
+  figcaption { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .missing { border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 13px;
+             padding: 18px 10px; text-align: center; background: var(--bg); }
+  .ctr { margin: 12px 0; font-size: 14px; }
+  .ctr b { font-size: 17px; }
+  .regions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; max-width: 720px; }
+  .region { background: var(--bg); border-radius: 8px; padding: 6px; font-size: 12px; }
+  .region img { width: 100%; height: 120px; object-fit: contain; border-radius: 6px; background: #fff; display: block; }
+  .region .rn { font-weight: 600; margin: 4px 0 2px; }
+  .region .rv { color: var(--muted); }
+  .region.no .rn { color: var(--warn); }
+  .empty { color: var(--muted); font-size: 14px; }
+  .hidden { display: none !important; }
+  @media (max-width: 760px) { .gradebox, .pics, .lc { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>cardlab grader</h1>
+  <span class="badge">experimental</span>
+  <span class="meta" id="meta">connecting…</span>
+</header>
+
+<main>
+  <section class="panel" id="submit">
+    <div class="tabs">
+      <button type="button" class="on" data-tab="photos">Photos</button>
+      <button type="button" data-tab="ebay">eBay link</button>
+    </div>
+
+    <div id="tab-photos">
+      <div class="row">
+        <div class="grow">
+          <label for="cardq">Card (search by name or number)</label>
+          <input type="text" id="cardq" placeholder="e.g. Miraidon or 253" autocomplete="off">
+          <div class="picker" id="picker"></div>
+          <div class="note" id="cardnote">Loading cards…</div>
+        </div>
+        <div><img class="ref hidden" id="pickedref" alt="reference card"></div>
+        <div class="grow">
+          <label for="files">Photos (front first, then back; up to 12)</label>
+          <input type="file" id="files" accept="image/*" multiple>
+          <div class="thumbs" id="thumbs"></div>
+        </div>
+      </div>
+      <div style="margin-top:14px"><button class="primary" id="go-photos" disabled>Grade photos</button></div>
+    </div>
+
+    <div id="tab-ebay" class="hidden">
+      <label for="ebayurl">eBay listing URL</label>
+      <input type="url" id="ebayurl" placeholder="https://www.ebay.com/itm/366749903594">
+      <div class="note" id="ebaynote"></div>
+      <div style="margin-top:14px"><button class="primary" id="go-ebay">Grade listing</button></div>
+    </div>
+
+    <div class="err" id="submiterr"></div>
+
+    <div class="open">
+      <div class="grow">
+        <label for="jobid">Open an existing job</label>
+        <input type="text" id="jobid" placeholder="job ID">
+      </div>
+      <button class="ghost" id="go-open">Open</button>
+    </div>
+  </section>
+
+  <section class="panel hidden" id="progress">
+    <h2>Progress</h2>
+    <div class="steps" id="steps"></div>
+    <div class="status" id="status"></div>
+  </section>
+
+  <section class="panel hidden" id="gradepanel">
+    <h2>Grade</h2>
+    <div id="grade"></div>
+  </section>
+
+  <section class="panel hidden" id="cardpanel">
+    <h2>Card</h2>
+    <div id="card"></div>
+  </section>
+
+  <section class="panel hidden" id="centerpanel">
+    <h2>Centering (best photo per side)</h2>
+    <div id="centering"></div>
+  </section>
+
+  <section class="panel hidden" id="photospanel">
+    <h2>Photos</h2>
+    <div id="photos"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+const STEPS = ["fetched", "registered", "centering", "regions", "graded"];
+const STEP_LABEL = { fetched: "Photos in", registered: "Card found", centering: "Centering",
+                     regions: "Regions", graded: "Graded" };
+const REGION_GRID = ["corner_tl", "edge_t", "corner_tr", "edge_l", "surface_art", "edge_r",
+                     "corner_bl", "edge_b", "corner_br"];
+const REGION_LABEL = { corner_tl: "Top-left corner", edge_t: "Top edge", corner_tr: "Top-right corner",
+                       edge_l: "Left edge", surface_art: "Surface (art)", edge_r: "Right edge",
+                       corner_bl: "Bottom-left corner", edge_b: "Bottom edge", corner_br: "Bottom-right corner" };
+
+const $ = (id) => document.getElementById(id);
+let cards = [];
+let picked = null;
+let pollToken = 0;
+
+/* ---------- small helpers ---------- */
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+const pct = (v, d = 0) => isNum(v) ? (v * 100).toFixed(d) + "%" : "—";
+const num = (v, d = 2) => isNum(v) ? v.toFixed(d) : "—";
+const said = (v, reason) => (v === null || v === undefined) ? (reason ? "— (" + reason + ")" : "—") : v;
+
+function fileUrl(jobId, name) {
+  return "/v1/jobs/" + encodeURIComponent(jobId) + "/files/" + encodeURIComponent(name);
+}
+function picture(jobId, name, caption, why) {
+  if (!name) return h("figure", {}, h("div", { class: "missing" }, why || "not available"), h("figcaption", {}, caption));
+  const url = fileUrl(jobId, name);
+  return h("figure", {}, h("a", { href: url, target: "_blank" }, h("img", { src: url, alt: caption, loading: "lazy" })),
+           h("figcaption", {}, caption));
+}
+async function getJSON(url, opts) {
+  const r = await fetch(url, opts);
+  let body = null;
+  try { body = await r.json(); } catch (e) { body = null; }
+  return { ok: r.ok, status: r.status, body };
+}
+
+/* ---------- start-up ---------- */
+async function init() {
+  try {
+    const hr = await getJSON("/v1/health");
+    if (hr.ok && hr.body) {
+      $("meta").textContent = "model " + (hr.body.model || "?") + " · bundle " + (hr.body.bundle_id || "?");
+      if (!hr.body.ebay_input) {
+        $("go-ebay").disabled = true;
+        $("ebayurl").disabled = true;
+        $("ebaynote").textContent = "eBay input is off: the service was started without EBAY_CLIENT_ID / EBAY_CLIENT_SECRET. Photo uploads still work.";
+      }
+    } else {
+      $("meta").textContent = "service not answering /v1/health";
+    }
+  } catch (e) {
+    $("meta").textContent = "service not reachable";
+  }
+
+  try {
+    const cr = await getJSON("/v1/cards");
+    cards = (cr.ok && Array.isArray(cr.body)) ? cr.body : [];
+    $("cardnote").textContent = cards.length ? cards.length + " cards in scope" : "No cards loaded.";
+  } catch (e) {
+    $("cardnote").textContent = "Could not load cards.";
+  }
+  renderPicker();
+
+  const job = new URLSearchParams(location.search).get("job");
+  if (job) { $("jobid").value = job; openJob(job); }
+}
+
+/* ---------- submit form ---------- */
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  $("tab-photos").classList.toggle("hidden", b.dataset.tab !== "photos");
+  $("tab-ebay").classList.toggle("hidden", b.dataset.tab !== "ebay");
+  $("submiterr").textContent = "";
+}));
+
+function renderPicker() {
+  const q = $("cardq").value.trim().toLowerCase();
+  const list = cards.filter((c) => !q ||
+    (c.name || "").toLowerCase().includes(q) || (c.number || "").toLowerCase().includes(q) ||
+    (c.card_id || "").toLowerCase().includes(q)).slice(0, 40);
+  const box = $("picker");
+  box.replaceChildren(...list.map((c) => {
+    const b = h("button", { type: "button", class: picked && picked.card_id === c.card_id ? "on" : null },
+                h("span", { class: "num" }, "#" + (c.number || "?")), h("span", {}, c.name || c.card_id),
+                h("span", { class: "rar" }, c.rarity || ""));
+    b.addEventListener("click", () => pick(c));
+    return b;
+  }));
+  box.classList.toggle("hidden", list.length === 0);
+}
+function pick(c) {
+  picked = c;
+  $("cardq").value = (c.name || c.card_id) + " #" + (c.number || "?");
+  const ref = $("pickedref");
+  ref.src = c.reference_url;
+  ref.classList.remove("hidden");
+  renderPicker();
+  updateGo();
+}
+$("cardq").addEventListener("input", () => { picked = null; $("pickedref").classList.add("hidden"); renderPicker(); updateGo(); });
+$("files").addEventListener("change", () => {
+  const files = Array.from($("files").files || []);
+  $("thumbs").replaceChildren(...files.map((f, i) =>
+    h("figure", {}, h("img", { src: URL.createObjectURL(f), alt: f.name }), h("figcaption", {}, "photo " + i))));
+  updateGo();
+});
+function updateGo() {
+  $("go-photos").disabled = !(picked && ($("files").files || []).length);
+}
+
+async function submit(opts) {
+  $("submiterr").textContent = "";
+  try {
+    const r = await getJSON("/v1/jobs", Object.assign({ method: "POST" }, opts));
+    if (!r.ok || !r.body || !r.body.job_id) {
+      const b = r.body || {};
+      $("submiterr").textContent = "Rejected (" + r.status + "): " + (b.error || "error") + (b.detail ? " — " + b.detail : "");
+      return;
+    }
+    $("jobid").value = r.body.job_id;
+    openJob(r.body.job_id);
+  } catch (e) {
+    $("submiterr").textContent = "Could not reach the service: " + e.message;
+  }
+}
+$("go-photos").addEventListener("click", () => {
+  const fd = new FormData();
+  fd.append("card_id", picked.card_id);
+  for (const f of $("files").files) fd.append("photos", f, f.name);
+  submit({ body: fd });
+});
+$("go-ebay").addEventListener("click", () => {
+  submit({ headers: { "content-type": "application/json" },
+           body: JSON.stringify({ ebay_url: $("ebayurl").value.trim() }) });
+});
+$("go-open").addEventListener("click", () => { const id = $("jobid").value.trim(); if (id) openJob(id); });
+$("jobid").addEventListener("keydown", (e) => { if (e.key === "Enter") $("go-open").click(); });
+
+/* ---------- polling ---------- */
+function openJob(jobId) {
+  const token = ++pollToken;
+  history.replaceState(null, "", "?job=" + encodeURIComponent(jobId));
+  for (const id of ["gradepanel", "cardpanel", "centerpanel", "photospanel"]) $(id).classList.add("hidden");
+  $("progress").classList.remove("hidden");
+  $("steps").replaceChildren();
+  $("status").textContent = "Loading job " + jobId + "…";
+  poll(jobId, token, 0);
+}
+async function poll(jobId, token, misses) {
+  if (token !== pollToken) return;
+  let r;
+  try {
+    r = await getJSON("/v1/jobs/" + encodeURIComponent(jobId));
+  } catch (e) {
+    if (token !== pollToken) return;
+    $("status").textContent = "Service not reachable, retrying…";
+    setTimeout(() => poll(jobId, token, misses + 1), Math.min(5000, 1000 * (misses + 1)));
+    return;
+  }
+  if (token !== pollToken) return;
+  if (r.status === 404) {
+    $("steps").replaceChildren();
+    $("status").replaceChildren(h("span", { style: "color:var(--bad)" }, "Job not found: " + jobId));
+    return;
+  }
+  if (!r.ok || !r.body) {
+    $("status").textContent = "Unexpected answer (" + r.status + "), retrying…";
+    setTimeout(() => poll(jobId, token, misses + 1), 2000);
+    return;
+  }
+  render(r.body);
+  const st = r.body.job && r.body.job.status;
+  if (st !== "done" && st !== "failed") setTimeout(() => poll(jobId, token, 0), 1000);
+}
+
+/* ---------- rendering ---------- */
+function render(res) {
+  const job = res.job || {};
+  renderSteps(job);
+  renderGrade(res, job);
+  renderCard(res);
+  renderCentering(res);
+  renderPhotos(res, job);
+}
+
+function renderSteps(job) {
+  const at = STEPS.indexOf(job.step);
+  const t = job.timings_s || {};
+  $("steps").replaceChildren(...STEPS.map((s, i) => {
+    let cls = "step";
+    if (job.status === "done" || i <= at) cls += " done";
+    else if (i === at + 1 && job.status === "running") cls += " now";
+    else if (i === at + 1 && job.status === "failed") cls += " fail";
+    return h("span", { class: cls }, STEP_LABEL[s], isNum(t[s]) ? h("small", {}, t[s].toFixed(1) + "s") : null);
+  }));
+  const link = h("a", { href: "?job=" + encodeURIComponent(job.id || "") }, job.id || "?");
+  const bits = [h("b", {}, job.status || "?"), " · job ", link];
+  if (job.status === "queued") bits.push(" · waiting for the worker");
+  if (job.status === "failed") bits.push(h("span", { style: "color:var(--bad)" },
+    " · failed" + (job.step ? " after “" + STEP_LABEL[job.step] + "”" : " before the first step") +
+    (job.reason ? ": " + job.reason : "")));
+  if (isNum(job.attempts) && job.attempts > 1) bits.push(" · attempt " + job.attempts);
+  const input = job.input || {};
+  if (input.kind === "ebay" && input.ebay_url) bits.push(" · ", input.ebay_url);
+  if (input.kind === "photos") bits.push(" · " + input.n_photos + " photo(s) uploaded");
+  $("status").replaceChildren(...bits);
+}
+
+function renderGrade(res, job) {
+  const g = res.grade;
+  const panel = $("gradepanel");
+  if (!g) {
+    if (job.status === "running" || job.status === "queued") {
+      panel.classList.remove("hidden");
+      $("grade").replaceChildren(h("div", { class: "empty" }, "The grade appears after the last step."));
+    } else if (job.status === "failed") {
+      panel.classList.add("hidden");
+    }
+    return;
+  }
+  panel.classList.remove("hidden");
+  const acc = g.model_accuracy || {};
+  const honest = h("div", { class: "honest" },
+    h("span", { class: "badge" }, "experimental"), " ",
+    "Model " + (g.model || "?") + " — on held-out cards it gets the exact grade " + pct(acc.exact) +
+    " of the time (balanced accuracy " + pct(acc.balanced) + "). Treat this as a prototype, not a price guide.");
+
+  let left;
+  if (g.can_tell && isNum(g.score)) {
+    left = h("div", {},
+      h("div", { class: "score" }, "PSA " + g.score.toFixed(1)),
+      Array.isArray(g.interval) ? h("div", { class: "note" }, "likely range " + g.interval[0].toFixed(1) + "–" + g.interval[1].toFixed(1)) : null);
+  } else {
+    left = h("div", {}, h("div", { class: "cant" }, "Can't call a grade"),
+             h("div", { class: "note" }, g.reason || "no reason given"));
+  }
+  const probs = [["PSA 8", g.p8], ["PSA 9", g.p9], ["PSA 10", g.p10]];
+  const bars = h("div", { class: "bars" }, probs.map(([lbl, p]) =>
+    h("div", { class: "bar" }, h("span", {}, lbl),
+      h("div", { class: "track" }, h("div", { class: "fill", style: "width:" + (isNum(p) ? Math.max(0, Math.min(1, p)) * 100 : 0) + "%" })),
+      h("span", {}, pct(p)))));
+  $("grade").replaceChildren(h("div", { class: "gradebox" }, left, bars), honest);
+}
+
+function renderCard(res) {
+  const c = res.card;
+  const warnings = res.warnings || [];
+  if (!c && !warnings.length) { $("cardpanel").classList.add("hidden"); return; }
+  $("cardpanel").classList.remove("hidden");
+  const parts = [];
+  if (c) {
+    const how = { card_id: "chosen by you", title: "matched from the listing title", none: "not resolved" }[c.resolved_by] || c.resolved_by;
+    parts.push(h("div", { class: "cardline" },
+      h("img", { class: "ref", src: "/v1/cards/" + encodeURIComponent(c.id) + "/reference", alt: "reference" }),
+      h("div", {}, h("div", { class: "name" }, (c.name || c.id) + "  #" + (c.number || "?")),
+        h("div", { class: "note" }, how + (c.in_scope ? "" : " · outside the 93 in-scope cards") +
+          (c.title_other_set ? " · title mentions another set" : "")),
+        c.warning ? h("div", { class: "note", style: "color:var(--warn)" }, c.warning) : null)));
+  } else {
+    parts.push(h("div", { class: "empty" }, "No card identified yet."));
+  }
+  if (warnings.length) parts.push(h("ul", { class: "warns" }, warnings.map((w) => h("li", {}, w))));
+  $("card").replaceChildren(...parts);
+}
+
+function ratioCell(title, s) {
+  if (!s) return h("div", { class: "cell" }, h("div", { class: "note" }, title), h("div", { class: "empty" }, "not measured"));
+  return h("div", { class: "cell" },
+    h("div", { class: "note" }, title + (s.photo !== null && s.photo !== undefined ? " · photo " + s.photo : "")),
+    h("div", { class: "big" }, "L/R " + said(s.psa_ratio_lr) + "   ·   T/B " + said(s.psa_ratio_tb)),
+    h("div", { class: "note" }, "confidence " + num(s.confidence)));
+}
+function renderCentering(res) {
+  const c = res.centering;
+  if (!c) { $("centerpanel").classList.add("hidden"); return; }
+  $("centerpanel").classList.remove("hidden");
+  $("centering").replaceChildren(h("div", { class: "lc" }, ratioCell("Front", c.front), ratioCell("Back", c.back)),
+    h("div", { class: "note" }, "PSA 10 allows about 55/45 on the front and 75/25 on the back."));
+}
+
+function renderPhotos(res, job) {
+  const photos = res.photos || [];
+  if (!photos.length) { $("photospanel").classList.add("hidden"); return; }
+  $("photospanel").classList.remove("hidden");
+  $("photos").replaceChildren(...photos.map((p, i) => photoBlock(job.id, p, i)));
+}
+function photoBlock(jobId, p, i) {
+  const img = p.images || {};
+  const sub = [p.side, p.holder ? "holder: " + p.holder : null,
+               p.register_method ? "found by " + p.register_method : null,
+               isNum(p.register_quality) ? "quality " + num(p.register_quality) : null].filter(Boolean).join(" · ");
+  const head = h("h3", {}, "Photo " + i, h("span", {}, sub));
+  if (!p.registered) {
+    return h("div", { class: "photo" }, head,
+      h("div", { class: "pics" }, picture(jobId, img.original, "original"),
+        h("div", { class: "missing", style: "grid-column: span 2" }, "Card outline not found" + (p.reason ? ": " + p.reason : ""))));
+  }
+  const c = p.centering || {};
+  const ctr = (c.lr === null || c.lr === undefined)
+    ? h("div", { class: "ctr" }, "Centering: ", h("span", { class: "empty" }, c.reason ? "not measured — " + c.reason : "waiting…"))
+    : h("div", { class: "ctr" }, "Centering  L/R ", h("b", {}, said(c.psa_ratio_lr)), "   T/B ", h("b", {}, said(c.psa_ratio_tb)),
+        h("span", { class: "note" }, "   confidence " + num(c.confidence) + (c.method ? " · " + c.method : "") +
+          (Array.isArray(c.borders_mm) ? " · borders " + c.borders_mm.map((v) => v.toFixed(2)).join(" / ") + " mm" : "")));
+  const regionsByName = {};
+  for (const r of p.regions || []) regionsByName[r.name] = r;
+  const grid = (p.regions || []).length
+    ? h("div", { class: "regions" }, REGION_GRID.map((n) => regionTile(jobId, n, regionsByName[n])))
+    : h("div", { class: "empty" }, "Region close-ups appear after the “Regions” step.");
+  return h("div", { class: "photo" }, head,
+    h("div", { class: "pics" },
+      picture(jobId, img.outline, "outline found", "outline pending"),
+      picture(jobId, c.overlay, "centering overlay", c.reason ? "no overlay — " + c.reason : "centering pending"),
+      picture(jobId, img.canon, "flattened card", "pending")),
+    ctr, grid);
+}
+function regionTile(jobId, name, r) {
+  if (!r) return h("div", { class: "region no" }, h("div", { class: "rn" }, REGION_LABEL[name]), h("div", { class: "rv" }, "missing"));
+  const img = r.image ? h("a", { href: fileUrl(jobId, r.image), target: "_blank" }, h("img", { src: fileUrl(jobId, r.image), alt: name, loading: "lazy" }))
+                      : h("div", { class: "missing" }, "no image");
+  const vals = r.gradable
+    ? "whitening " + pct(r.whitening_frac, 1) + " · outline " + num(r.outline_dev_mm) + " mm · glare " + pct(r.glare_frac, 0)
+    : "not gradable" + (r.reason ? ": " + r.reason : "");
+  return h("div", { class: "region" + (r.gradable ? "" : " no") }, img,
+           h("div", { class: "rn" }, REGION_LABEL[name] || name), h("div", { class: "rv" }, vals));
+}
+
+init();
+</script>
+</body>
+</html>

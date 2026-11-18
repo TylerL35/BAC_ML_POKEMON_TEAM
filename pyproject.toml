@@ -37,5 +37,8 @@ cardlab = "cardlab.cli:app"
 [tool.setuptools]
 packages = ["cardprep", "cardlab", "cardlab.service"]
 
+[tool.setuptools.package-data]
+"cardlab.service" = ["demo/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

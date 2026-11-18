@@ -20,6 +20,7 @@ import multiprocessing as mp
 import re
 import threading
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -44,6 +45,9 @@ ERROR_CODES = (
     "bad_url",
     "ebay_keys_missing",
 )
+
+#: the one-page demo frontend served at ``/`` (plain HTML, talks only to the v1 API).
+DEMO_PAGE = Path(__file__).parent / "demo" / "index.html"
 
 _MAX_PHOTOS = 12
 _MAX_PHOTO_BYTES = 20 * 1024 * 1024
@@ -271,6 +275,10 @@ def create_app(
             args=(store, ctx, job_timeout_s, stop_event),
             daemon=True,
         ).start()
+
+    @app.get("/", include_in_schema=False)
+    def demo_page():
+        return FileResponse(DEMO_PAGE, media_type="text/html")
 
     @app.get("/v1/health")
     def health() -> dict:
