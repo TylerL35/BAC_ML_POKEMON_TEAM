@@ -1,3 +1,6 @@
+import subprocess, sys
+from pathlib import Path
+
 import cv2, numpy as np, pytest
 import cardlab.centering as C
 from cardlab.centering import CTR_COLUMNS, Alignment, draw_centering_overlay, measure_centering, precision_check_align
@@ -82,3 +85,21 @@ def test_columns_and_overlay():
 
 def test_synthetic_precision_meets_one_point():  # spec §6.1
     assert precision_check_align(n=30, seed=0)["max_abs_err"] <= 0.01
+
+
+def test_centering_refs_module_is_importable_on_its_own():
+    # cardlab.centering_refs is a public module: importing it directly must work
+    # without cardlab.centering having been imported first. The lazy CenteringRefs
+    # re-export on cardlab.centering must not close the import cycle.
+    repo_root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run(
+        [sys.executable, "-c", "import cardlab.centering_refs"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    import cardlab.centering_refs
+
+    assert C.CenteringRefs is cardlab.centering_refs.CenteringRefs

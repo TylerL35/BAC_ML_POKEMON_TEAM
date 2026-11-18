@@ -555,8 +555,13 @@ def precision_check_align(n: int = 30, seed: int = 0) -> dict:
     }
 
 
-# Re-export CenteringRefs from cardlab.centering_refs. It lives at the bottom so
-# the centering <-> centering_refs import cycle resolves: centering_refs imports
-# align_to_reference from this module, which is fully defined by the time this
-# import runs.
-from cardlab.centering_refs import CenteringRefs  # noqa: E402  (re-export)
+def __getattr__(name: str):
+    # Lazily re-export CenteringRefs so cardlab.centering_refs stays importable on
+    # its own. centering_refs imports align_to_reference from this module, so a
+    # module-level import here would close the centering <-> centering_refs cycle
+    # when centering_refs is imported first.
+    if name == "CenteringRefs":
+        from cardlab.centering_refs import CenteringRefs
+
+        return CenteringRefs
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
