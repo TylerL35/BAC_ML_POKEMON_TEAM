@@ -371,16 +371,16 @@ def train_grader() -> None:
     ):
         model_dir = _model_dir(settings, model_name)
         index = _load_index(model_dir / "index.parquet")
-        vectors = _load_vectors(model_dir / "vectors.npy")
         if len(index) == 0:
-            typer.echo(
-                f"no cached {name} embeddings under {model_dir}; "
-                f"run `cardlab embed --model {name}` first."
-            )
-            raise typer.Exit(1)
+            typer.echo(f"skipping measure+{name}: no cached embeddings")
+            continue
+        vectors = _load_vectors(model_dir / "vectors.npy")
         table = training_table(index, manifest)
         nn[name] = _align_nested(nested_outputs(table, vectors, settings), table, manifest)
         probes[name] = fit_all(table, vectors, settings)
+
+    if not nn:
+        typer.echo("no cached embeddings; training the measure-only grader")
 
     bundle = _train_grader(manifest, settings, nn=nn, probes=probes)
     out_dir = settings.guard_write(settings.models_dir / f"grader-{bundle.version}")
