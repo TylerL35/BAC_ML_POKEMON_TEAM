@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cardlab.local/api/result-v1.schema.json",
+  "title": "cardlab local grading service result (schema v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "job",
+    "card",
+    "photos",
+    "centering",
+    "grade",
+    "warnings"
+  ],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "job": { "$ref": "#/$defs/job" },
+    "card": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/card" }] },
+    "photos": { "type": "array", "items": { "$ref": "#/$defs/photo" } },
+    "centering": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/listingCentering" }]
+    },
+    "grade": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/grade" }] },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status",
+        "step",
+        "reason",
+        "created",
+        "updated",
+        "timings_s",
+        "input"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "running", "done", "failed"]
+        },
+        "step": {
+          "type": ["string", "null"],
+          "enum": [
+            "fetched",
+            "registered",
+            "centering",
+            "regions",
+            "graded",
+            null
+          ]
+        },
+        "reason": { "type": ["string", "null"] },
+        "created": { "type": "string" },
+        "updated": { "type": "string" },
+        "timings_s": { "$ref": "#/$defs/timings" },
+        "input": { "$ref": "#/$defs/input" }
+      }
+    },
+    "timings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fetched": { "type": "number" },
+        "registered": { "type": "number" },
+        "centering": { "type": "number" },
+        "regions": { "type": "number" },
+        "graded": { "type": "number" }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "card_id", "ebay_url", "n_photos"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["photos", "ebay"] },
+        "card_id": { "type": ["string", "null"] },
+        "ebay_url": { "type": ["string", "null"] },
+        "n_photos": { "type": "integer" }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "number",
+        "name",
+        "in_scope",
+        "title_other_set",
+        "warning",
+        "resolved_by"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "number": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] },
+        "in_scope": { "type": "boolean" },
+        "title_other_set": { "type": "boolean" },
+        "warning": { "type": ["string", "null"] },
+        "resolved_by": {
+          "type": "string",
+          "enum": ["card_id", "title", "none"]
+        }
+      }
+    },
+    "photo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "side",
+        "registered",
+        "register_method",
+        "holder",
+        "register_quality",
+        "reason",
+        "images",
+        "centering",
+        "regions"
+      ],
+      "properties": {
+        "side": { "type": "string", "enum": ["front", "back", "unknown"] },
+        "registered": { "type": "boolean" },
+        "register_method": { "type": ["string", "null"] },
+        "holder": { "type": ["string", "null"] },
+        "register_quality": { "type": ["number", "null"] },
+        "reason": { "type": ["string", "null"] },
+        "images": { "$ref": "#/$defs/images" },
+        "centering": { "$ref": "#/$defs/photoCentering" },
+        "regions": { "type": "array", "items": { "$ref": "#/$defs/region" } }
+      }
+    },
+    "images": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original", "outline", "canon"],
+      "properties": {
+        "original": { "type": ["string", "null"] },
+        "outline": { "type": ["string", "null"] },
+        "canon": { "type": ["string", "null"] }
+      }
+    },
+    "photoCentering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lr",
+        "tb",
+        "psa_ratio_lr",
+        "psa_ratio_tb",
+        "borders_mm",
+        "confidence",
+        "method",
+        "reason",
+        "overlay"
+      ],
+      "properties": {
+        "lr": { "type": ["number", "null"] },
+        "tb": { "type": ["number", "null"] },
+        "psa_ratio_lr": { "type": ["string", "null"] },
+        "psa_ratio_tb": { "type": ["string", "null"] },
+        "borders_mm": {
+          "type": ["array", "null"],
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "confidence": { "type": ["number", "null"] },
+        "method": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] },
+        "overlay": { "type": ["string", "null"] }
+      }
+    },
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "gradable",
+        "reason",
+        "image",
+        "whitening_frac",
+        "outline_dev_mm",
+        "sharpness",
+        "glare_frac",
+        "anomaly_border",
+        "anomaly_silhouette"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "corner_tl",
+            "corner_tr",
+            "corner_bl",
+            "corner_br",
+            "edge_t",
+            "edge_l",
+            "edge_r",
+            "edge_b",
+            "surface_art"
+          ]
+        },
+        "gradable": { "type": "boolean" },
+        "reason": { "type": ["string", "null"] },
+        "image": { "type": ["string", "null"] },
+        "whitening_frac": { "type": ["number", "null"] },
+        "outline_dev_mm": { "type": ["number", "null"] },
+        "sharpness": { "type": ["number", "null"] },
+        "glare_frac": { "type": ["number", "null"] },
+        "anomaly_border": { "type": ["number", "null"] },
+        "anomaly_silhouette": { "type": ["number", "null"] }
+      }
+    },
+    "listingCentering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["front", "back"],
+      "properties": {
+        "front": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sideCentering" }]
+        },
+        "back": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sideCentering" }]
+        }
+      }
+    },
+    "sideCentering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lr",
+        "tb",
+        "psa_ratio_lr",
+        "psa_ratio_tb",
+        "confidence",
+        "photo"
+      ],
+      "properties": {
+        "lr": { "type": "number" },
+        "tb": { "type": ["number", "null"] },
+        "psa_ratio_lr": { "type": "string" },
+        "psa_ratio_tb": { "type": ["string", "null"] },
+        "confidence": { "type": ["number", "null"] },
+        "photo": { "type": ["string", "null"] }
+      }
+    },
+    "grade": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "score",
+        "interval",
+        "p8",
+        "p9",
+        "p10",
+        "can_tell",
+        "reason",
+        "experimental",
+        "model",
+        "model_accuracy"
+      ],
+      "properties": {
+        "score": { "type": ["number", "null"] },
+        "interval": {
+          "type": ["array", "null"],
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "p8": { "type": ["number", "null"] },
+        "p9": { "type": ["number", "null"] },
+        "p10": { "type": ["number", "null"] },
+        "can_tell": { "type": "boolean" },
+        "reason": { "type": ["string", "null"] },
+        "experimental": { "const": true },
+        "model": { "type": "string" },
+        "model_accuracy": { "$ref": "#/$defs/modelAccuracy" }
+      }
+    },
+    "modelAccuracy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["balanced", "exact"],
+      "properties": {
+        "balanced": { "type": ["number", "null"] },
+        "exact": { "type": ["number", "null"] }
+      }
+    }
+  }
+}

@@ -49,8 +49,15 @@ def test_create_read_roundtrip(tmp_path):
 
     result = store.read(job_id)
 
-    assert set(result) == {"schema_version", "job"}
+    assert set(result) == {
+        "schema_version", "job", "card", "photos", "centering", "grade", "warnings",
+    }
     assert result["schema_version"] == "1"
+    assert result["card"] is None
+    assert result["photos"] == []
+    assert result["centering"] is None
+    assert result["grade"] is None
+    assert result["warnings"] == []
     job = result["job"]
     assert set(job) == {
         "id",
@@ -280,7 +287,9 @@ def test_set_status_updates_step_reason_and_updated(tmp_path):
 
     store.set_status(job_id, "failed", reason="register failed")
     job = store.read(job_id)["job"]
-    assert (job["status"], job["step"], job["reason"]) == ("failed", None, "register failed")
+    assert (job["status"], job["step"], job["reason"]) == (
+        "failed", "registered", "register failed",
+    )
 
 
 def test_unknown_job_raises_keyerror(tmp_path):

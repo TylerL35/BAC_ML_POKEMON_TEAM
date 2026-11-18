@@ -30,10 +30,10 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from cardlab.service.result import SCHEMA_VERSION, empty_result
+
 __all__ = ["INPUT_DIR", "FILES_DIR", "RESULT_NAME", "SCHEMA_VERSION", "JobStore"]
 
-#: the bundle's result format version; the service reports it as ``schema_version``.
-SCHEMA_VERSION = "1"
 #: where ``create`` writes the uploaded photos.
 INPUT_DIR = "input"
 #: where the runner writes the pictures it makes (``pictures.write_photo_pictures``).
@@ -42,6 +42,8 @@ FILES_DIR = "files"
 RESULT_NAME = "result.json"
 #: ``create`` stores the n-th upload as ``p<n>_<basename>``; this reads ``n`` back.
 _UPLOAD_INDEX = re.compile(r"p(\d+)_")
+#: the stored file name's byte budget (the uploader's name plus the ``p<n>_`` prefix).
+_MAX_STORED_NAME_BYTES = 200
 
 JobStatus = Literal["queued", "running", "done", "failed"]
 JobStep = Literal["fetched", "registered", "centering", "regions", "graded"]
@@ -54,13 +56,13 @@ def _utc_now() -> datetime:
 
 
 def _initial_result(job: dict) -> dict:
-    """The result written when a job is created: the job block, nothing graded yet.
+    """The result written when a job is created: every top-level key, nothing graded.
 
-    Task 4 replaces this body with ``result.empty_result``, which adds every
-    top-level key the schema has (``card``, ``photos``, ``centering``, ``grade``,
-    ``warnings``). Everything that writes a fresh result goes through here.
+    Everything that writes a fresh result goes through here, and it delegates to
+    :func:`cardlab.service.result.empty_result` so the queued result already
+    validates against ``docs/api/result-v1.schema.json``.
     """
-    return {"schema_version": SCHEMA_VERSION, "job": job}
+    return empty_result(job)
 
 
 def _new_job(
@@ -89,6 +91,34 @@ def _new_job(
     }
 
 
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """``text`` cut to ``max_bytes`` UTF-8 bytes, never splitting a character."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _stored_name(index: int, name: str) -> str:
+    """``p<index>_<name>``, truncated to ``_MAX_STORED_NAME_BYTES`` bytes.
+
+    Only the stem shrinks; the extension is kept.  A 255-byte upload name (the
+    macOS filename limit) plus the ``p<index>_`` prefix would otherwise fail
+    mid-``create`` and leave a half-built job folder.
+    """
+    prefix = f"p{index}_"
+    suffix = Path(name).suffix
+    stem = name[: len(name) - len(suffix)] if suffix else name
+    budget = (
+        _MAX_STORED_NAME_BYTES
+        - len(prefix.encode("utf-8"))
+        - len(suffix.encode("utf-8"))
+    )
+    if budget <= 0:
+        return _truncate_utf8(prefix, _MAX_STORED_NAME_BYTES)
+    return prefix + _truncate_utf8(stem, budget) + suffix
+
+
 def _photo_names(photos: list[tuple[str, bytes]]) -> list[str]:
     """Each upload's stored name: ``p<index>_<basename>``, in upload order.
 
@@ -107,7 +137,7 @@ def _photo_names(photos: list[tuple[str, bytes]]) -> list[str]:
         name = Path(raw).name
         if name in {"", ".", ".."}:
             name = "photo"
-        names.append(f"p{index}_{name}")
+        names.append(_stored_name(index, name))
     return names
 
 
@@ -174,6 +204,21 @@ class JobStore:
         return files_dir
 
     # ------------------------------------------------------------------- writing
+    def add_input(self, job_id: str, photos: list[tuple[str, bytes]]) -> None:
+        """Write downloaded photos into ``input/`` under the same ``p<index>_`` names.
+
+        The eBay runner downloads after ``create`` (which stored zero uploads); this
+        keeps that write inside :class:`JobStore`, so downloaded bytes never touch
+        ``settings.photos_dir`` or any folder but the job's own ``input/``.
+        """
+        job_dir = self._job_dir(job_id)
+        if not job_dir.is_dir():
+            raise KeyError(job_id)
+        input_dir = job_dir / INPUT_DIR
+        input_dir.mkdir(parents=True, exist_ok=True)
+        for name, (_, payload) in zip(_photo_names(photos), photos):
+            (input_dir / name).write_bytes(payload)
+
     def create(
         self,
         kind: JobKind,
@@ -215,8 +260,12 @@ class JobStore:
             raise KeyError(job_id)
         target = job_dir / RESULT_NAME
         temporary = job_dir / f"{RESULT_NAME}.tmp"
-        temporary.write_text(json.dumps(result, indent=2) + "\n")
-        os.replace(temporary, target)
+        temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.replace(temporary, target)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def set_status(
         self,
@@ -227,15 +276,19 @@ class JobStore:
     ) -> None:
         """Set the job's ``status``, ``step`` and ``reason``; bump ``updated``.
 
-        ``step`` and ``reason`` default to ``None``, which clears them: ``step``
-        only names the step a ``running`` job is on, and a ``failed`` job's reason
-        has no meaning once it is retried. ``created`` and the rest of the result
-        are carried through untouched.
+        ``done`` forces ``step`` to ``"graded"`` (the final step).  ``failed`` keeps
+        the step that was running unless ``step`` is given explicitly, so the
+        frontend can show where a job failed.  ``reason`` defaults to ``None``,
+        which clears it.  ``created`` and the rest of the result are carried
+        through untouched.
         """
         result = self.read(job_id)
         job = result["job"]
         job["status"] = status
-        job["step"] = step
+        if status == "done":
+            job["step"] = "graded"
+        elif step is not None or status != "failed":
+            job["step"] = step
         job["reason"] = reason
         job["updated"] = _utc_now().isoformat()
         self.write(job_id, result)
@@ -244,7 +297,7 @@ class JobStore:
     def read(self, job_id: str) -> dict:
         """The job's result; ``KeyError`` when there is no such job."""
         try:
-            return json.loads(self._result_path(job_id).read_text())
+            return json.loads(self._result_path(job_id).read_text(encoding="utf-8"))
         except FileNotFoundError:
             raise KeyError(job_id) from None
         except NotADirectoryError:
@@ -264,7 +317,7 @@ class JobStore:
             if not path.is_dir():
                 continue
             try:
-                result = json.loads((path / RESULT_NAME).read_text())
+                result = json.loads((path / RESULT_NAME).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 jobs.append((path, None))
                 continue
@@ -283,8 +336,12 @@ class JobStore:
         for path, job in self._jobs():
             if job is None or job.get("status") != "queued":
                 continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                continue
             created = str(job.get("created") or "")
-            queued.append(((created, path.stat().st_mtime, path.name), path.name))
+            queued.append(((created, mtime, path.name), path.name))
         if not queued:
             return None
         return min(queued)[1]
