@@ -80,6 +80,18 @@ def _frame_px(pristine: PristineRef, native_w: int, native_h: int) -> tuple[floa
     return ff[0] * native_w, ff[1] * native_w, ff[2] * native_h, ff[3] * native_h
 
 
+def _frame_px_from_mm(
+    frame_mm: tuple[float, float, float, float], native_w: int, native_h: int
+) -> tuple[float, float, float, float]:
+    """A (L, R, T, B) frame in mm as native pixels."""
+    return (
+        frame_mm[0] / 63.0 * native_w,
+        frame_mm[1] / 63.0 * native_w,
+        frame_mm[2] / 88.0 * native_h,
+        frame_mm[3] / 88.0 * native_h,
+    )
+
+
 def _search_band(fp: float) -> tuple[float, float]:
     """The scan band for a nominal frame position ``fp`` (native px from the edge).
 
@@ -95,7 +107,7 @@ def _search_band(fp: float) -> tuple[float, float]:
 # Centering
 # ---------------------------------------------------------------------------
 
-def _step_profile(
+def _band_profile(
     lab: np.ndarray,
     side: str,
     scan: float,
@@ -104,17 +116,12 @@ def _step_profile(
     margin: int,
     native_w: int,
     native_h: int,
-) -> tuple[float, float, bool]:
-    """Subpixel position of the strongest LAB step along one inward scanline.
+) -> tuple[np.ndarray, np.ndarray]:
+    """LAB samples ``(ds, prof)`` along one inward scanline.
 
-    Returns ``(position, strength, glare)``: the position is the distance from the
-    card edge in native pixels (the step sits at the midpoint between the two
-    sampled pixels it separates), the strength is the LAB delta-E step at that
-    position (near zero when the scanline saw no frame edge inside the band), and
-    ``glare`` is True when the scanline's band profile reaches LAB ``L > 250``
-    (a glare streak the fit must reject). For ``r`` and ``b`` the profile is
-    sampled from the right/bottom edge inward so the returned value is a distance
-    from that same edge.
+    ``ds`` is the distance from the card edge in native pixels and ``prof`` the
+    corresponding LAB values (N x 3). For ``r`` and ``b`` the profile is sampled
+    from the right/bottom edge inward.
     """
     h, w = lab.shape[:2]
     d0 = int(np.floor(band_lo))
@@ -138,10 +145,39 @@ def _step_profile(
         ys = np.clip(ys, 0, h - 1).astype(np.int64)
         prof = lab[ys, x]
 
+    return ds, prof
+
+
+def _step_profile(
+    lab: np.ndarray,
+    side: str,
+    scan: float,
+    band_lo: float,
+    band_hi: float,
+    margin: int,
+    native_w: int,
+    native_h: int,
+    glare_l: float = _GLARE_L_MIN,
+) -> tuple[float, float, bool]:
+    """Subpixel position of the strongest LAB step along one inward scanline.
+
+    Returns ``(position, strength, glare)``: the position is the distance from the
+    card edge in native pixels (the step sits at the midpoint between the two
+    sampled pixels it separates), the strength is the LAB delta-E step at that
+    position (near zero when the scanline saw no frame edge inside the band), and
+    ``glare`` is True when the scanline's band profile reaches LAB ``L > glare_l``
+    (a glare streak the fit must reject). For ``r`` and ``b`` the profile is
+    sampled from the right/bottom edge inward so the returned value is a distance
+    from that same edge.
+    """
+    ds, prof = _band_profile(
+        lab, side, scan, band_lo, band_hi, margin, native_w, native_h
+    )
+
     if prof.shape[0] < 3:
         return float(band_lo), 0.0, False
 
-    glare = bool(np.any(prof[:, 0] > _GLARE_L_MIN))
+    glare = bool(np.any(prof[:, 0] > glare_l))
     d = np.sqrt(np.sum((prof[1:] - prof[:-1]).astype(np.float64) ** 2, axis=1))
     k = int(np.argmax(d))
     lo = max(0, k - 1)
@@ -198,10 +234,13 @@ def _measure_side(
     margin: int,
     native_w: int,
     native_h: int,
+    glare_l: float = _GLARE_L_MIN,
 ) -> tuple[float, float]:
     """Mean frame-edge offset (native px) and inlier fraction for one side."""
     steps = [
-        _step_profile(lab, side, float(s), band_lo, band_hi, margin, native_w, native_h)
+        _step_profile(
+            lab, side, float(s), band_lo, band_hi, margin, native_w, native_h, glare_l
+        )
         for s in scanlines
     ]
     offsets = np.array(
@@ -215,19 +254,25 @@ def _measure_side(
     return mean_off, float(mask.mean())
 
 
-def _measure_centering(
+def _measure_centering_line_search(
     lab: np.ndarray,
     margin: int,
     native_w: int,
     native_h: int,
-    pristine: PristineRef,
-) -> tuple[tuple[float, float, float, float] | None, bool, str | None]:
-    """``(borders_mm, measurable, reason)``; borders are (L, R, T, B) in mm."""
-    fl, fr, ft, fb = _frame_px(pristine, native_w, native_h)
+    frame_px: tuple[float, float, float, float],
+    glare_ls: dict[str, float],
+) -> tuple[tuple[float, float, float, float] | None, float]:
+    """The shared centering line search: ``(borders_mm, min_inlier_frac)``.
+
+    ``frame_px`` is the nominal (L, R, T, B) frame position in native pixels and
+    ``glare_ls`` the per-side glare L threshold. ``borders_mm`` is ``None`` when
+    the frame is degenerate or any side's inlier fraction is too low.
+    """
+    fl, fr, ft, fb = frame_px
 
     # A side with no nominal border makes its search band degenerate.
     if min(fl, fr, ft, fb) <= 0.0:
-        return None, False, "frame_occluded"
+        return None, 0.0
 
     results: dict[str, tuple[float, float]] = {}
     for side, fp, span in (
@@ -241,17 +286,124 @@ def _measure_centering(
         scanlines = np.linspace(lo, hi, n)
         band_lo, band_hi = _search_band(fp)
         results[side] = _measure_side(
-            lab, side, scanlines, band_lo, band_hi, margin, native_w, native_h
+            lab,
+            side,
+            scanlines,
+            band_lo,
+            band_hi,
+            margin,
+            native_w,
+            native_h,
+            glare_l=glare_ls[side],
         )
 
-    if any(frac < _INLIER_FRAC_MIN for _, frac in results.values()):
-        return None, False, "frame_occluded"
+    min_frac = min(frac for _, frac in results.values())
+    if min_frac < _INLIER_FRAC_MIN:
+        return None, min_frac
 
     l, r = results["l"][0], results["r"][0]
     t, b = results["t"][0], results["b"][0]
     ppm = native_h / 88.0
     borders_mm = (l / ppm, r / ppm, t / ppm, b / ppm)
+    return borders_mm, min_frac
+
+
+def _measure_centering(
+    lab: np.ndarray,
+    margin: int,
+    native_w: int,
+    native_h: int,
+    pristine: PristineRef,
+) -> tuple[tuple[float, float, float, float] | None, bool, str | None]:
+    """``(borders_mm, measurable, reason)``; borders are (L, R, T, B) in mm."""
+    frame_px = _frame_px(pristine, native_w, native_h)
+    glare_ls = {
+        "l": _GLARE_L_MIN,
+        "r": _GLARE_L_MIN,
+        "t": _GLARE_L_MIN,
+        "b": _GLARE_L_MIN,
+    }
+    borders_mm, _ = _measure_centering_line_search(
+        lab, margin, native_w, native_h, frame_px, glare_ls
+    )
+    if borders_mm is None:
+        return None, False, "frame_occluded"
     return borders_mm, True, None
+
+
+def _side_border_l(
+    lab: np.ndarray,
+    side: str,
+    scanlines: np.ndarray,
+    band_lo: float,
+    border_hi: float,
+    margin: int,
+    native_w: int,
+    native_h: int,
+) -> float:
+    """Median LAB L of the border samples across one side's scanlines.
+
+    Samples are the profile values at distances ``[band_lo, border_hi]`` from the
+    card edge (``border_hi`` is half the nominal border, so they stay inside the
+    printed frame rather than on its art edge).
+    """
+    samples: list[np.ndarray] = []
+    for s in scanlines:
+        ds, prof = _band_profile(
+            lab, side, float(s), band_lo, border_hi, margin, native_w, native_h
+        )
+        mask = (ds >= band_lo) & (ds <= border_hi)
+        if mask.any():
+            samples.append(prof[mask, 0])
+    if not samples:
+        return 0.0
+    return float(np.median(np.concatenate(samples)))
+
+
+def centering_edge_detail(
+    img: np.ndarray,
+    reg: Registration,
+    frame_mm: tuple[float, float, float, float],
+) -> tuple[tuple[float, float, float, float] | None, str | None, float]:
+    """The existing centering line search, with a supplied frame and repaired glare.
+
+    Returns ``(borders_mm, reason, min_inlier_frac)``. The frame position comes
+    from ``frame_mm`` (not a pristine reference), and each side's glare threshold
+    is ``max(250, side border L + 20)`` so a bright printed border is not mistaken
+    for glare.
+    """
+    if reg.quad is None or reg.native_w is None or reg.native_h is None:
+        return None, "frame_occluded", 0.0
+
+    warped, margin = _native_warp(img, reg)
+    native_w, native_h = reg.native_w, reg.native_h
+    lab = cv2.cvtColor(warped, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    frame_px = _frame_px_from_mm(frame_mm, native_w, native_h)
+    fl, fr, ft, fb = frame_px
+
+    glare_ls: dict[str, float] = {}
+    for side, fp, span in (
+        ("l", fl, (margin + ft, margin + native_h - fb)),
+        ("r", fr, (margin + ft, margin + native_h - fb)),
+        ("t", ft, (margin + fl, margin + native_w - fr)),
+        ("b", fb, (margin + fl, margin + native_w - fr)),
+    ):
+        lo, hi = span
+        n = min(_MAX_SCANLINES, max(10, int(hi - lo)))
+        scanlines = np.linspace(lo, hi, n)
+        band_lo, _ = _search_band(fp)
+        border_l = _side_border_l(
+            lab, side, scanlines, band_lo, 0.5 * fp, margin, native_w, native_h
+        )
+        glare_ls[side] = max(_GLARE_L_MIN, border_l + 20.0)
+
+    borders_mm, min_frac = _measure_centering_line_search(
+        lab, margin, native_w, native_h, frame_px, glare_ls
+    )
+    if borders_mm is None:
+        return None, "frame_occluded", min_frac
+    return borders_mm, None, min_frac
 
 
 def centering_scanline_diagnostics(

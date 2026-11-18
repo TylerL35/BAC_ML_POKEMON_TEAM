@@ -9,19 +9,26 @@ measures or corrects a reference's own frame.
 """
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-from cardlab import geometry
+from cardlab import geometry, measure
 from cardlab.pristine import CANON_H, CANON_W
 
 __all__ = [
     "Alignment",
+    "CTR_COLUMNS",
+    "CenteringRefs",
+    "CenteringResult",
     "align_to_reference",
     "borders_from_alignment",
     "canon_warp",
+    "draw_centering_overlay",
+    "measure_centering",
+    "precision_check_align",
     "psa_ratio",
 ]
 
@@ -230,3 +237,326 @@ def borders_from_alignment(
         y_top * 88.0 / h,
         (h - y_bottom) * 88.0 / h,
     )
+
+
+# ---------------------------------------------------------------------------
+# Stage 3 piece 3: measure_centering, reasons, fallback and overlay.
+# ---------------------------------------------------------------------------
+
+CTR_COLUMNS = [
+    "ctr_side",
+    "ctr_lr",
+    "ctr_tb",
+    "ctr_borders_mm",
+    "ctr_method",
+    "ctr_confidence",
+    "ctr_reason",
+    "ctr_affine",
+    "ctr_rot180",
+    "ctr_ms",
+]
+
+
+@dataclass
+class CenteringResult:
+    """One photo's centering measurement (``ctr_*`` columns).
+
+    ``side`` is ``"front"``, ``"back"``, or ``None`` when the photo is not
+    registered; ``lr``/``tb`` are the (L/(L+R), T/(T+B)) fractions; ``reason`` is
+    ``None`` only when measured.
+    """
+
+    side: str | None
+    lr: float | None
+    tb: float | None
+    borders_mm: tuple[float, float, float, float] | None
+    method: str | None
+    confidence: float | None
+    reason: str | None
+    affine: np.ndarray | None
+    rot180: bool
+    ms: float
+
+    def columns(self) -> dict:
+        return {
+            "ctr_side": self.side,
+            "ctr_lr": self.lr,
+            "ctr_tb": self.tb,
+            "ctr_borders_mm": None
+            if self.borders_mm is None
+            else [float(v) for v in self.borders_mm],
+            "ctr_method": self.method,
+            "ctr_confidence": self.confidence,
+            "ctr_reason": self.reason,
+            "ctr_affine": None
+            if self.affine is None
+            else [float(v) for v in np.asarray(self.affine, dtype=np.float64).reshape(-1)],
+            "ctr_rot180": self.rot180,
+            "ctr_ms": self.ms,
+        }
+
+
+def measure_centering(
+    img: np.ndarray,
+    reg,
+    card_ref,
+    refs,
+    settings,
+) -> CenteringResult:
+    """Measure one photo's centering, in the order the brief's steps 1-8 specify.
+
+    ``reg`` is a :class:`~cardlab.register.Registration`, ``card_ref`` a
+    :class:`~cardlab.pristine.PristineRef` (fronts only) and ``refs`` the
+    :class:`~cardlab.centering_refs.CenteringRefs` (front frame plus back image).
+    """
+    t0 = time.perf_counter()
+
+    def result(
+        side=None,
+        lr=None,
+        tb=None,
+        borders_mm=None,
+        method=None,
+        confidence=None,
+        reason=None,
+        affine=None,
+        rot180=False,
+    ) -> CenteringResult:
+        return CenteringResult(
+            side=side,
+            lr=lr,
+            tb=tb,
+            borders_mm=borders_mm,
+            method=method,
+            confidence=confidence,
+            reason=reason,
+            affine=affine,
+            rot180=rot180,
+            ms=(time.perf_counter() - t0) * 1000.0,
+        )
+
+    # 1. Not registered at all.
+    if reg.quad is None:
+        return result(reason="not_registered")
+
+    # 2. Too few pixels per mm for a reliable number.
+    if geometry.px_per_mm(reg.quad) < settings.px_per_mm_min:
+        return result(reason="low_resolution")
+
+    # 3. Which side are we looking at?
+    side = "back" if reg.is_back is True else "front"
+
+    # 4. Do we have the reference material this side needs?
+    if (
+        refs is None
+        or (side == "front" and card_ref is None)
+        or (side == "back" and refs.back_canon is None)
+    ):
+        return result(side=side, reason="no_reference")
+
+    # 5. Align the canon's artwork to the side's reference.
+    photo_canon = canon_warp(img, reg.quad)
+    if side == "front":
+        ref_canon = card_ref.canon_bgr
+        frame_mm = refs.front_frame_mm
+        alignment = align_to_reference(photo_canon, ref_canon, frame_mm)
+        rot180 = False
+    else:
+        ref_canon = refs.back_canon
+        frame_mm = refs.back_frame_mm
+        as_is = align_to_reference(photo_canon, ref_canon, frame_mm)
+        flipped_img = cv2.rotate(photo_canon, cv2.ROTATE_180)
+        flipped = align_to_reference(flipped_img, ref_canon, frame_mm)
+        if flipped.confidence > as_is.confidence:
+            alignment, rot180 = flipped, True
+        else:
+            alignment, rot180 = as_is, False
+
+    confidence = alignment.confidence
+
+    # 6-7. The alignment must be confident, plausible and inside the card.
+    reason = None
+    borders_mm = None
+    if confidence < settings.centering_align_min:
+        reason = "low_alignment"
+    else:
+        borders_mm = borders_from_alignment(alignment, frame_mm)
+        if (
+            abs(alignment.scale - 1.0) > settings.centering_max_scale_dev
+            or any(
+                abs(b - n) > settings.centering_max_shift_mm
+                for b, n in zip(borders_mm, frame_mm)
+            )
+            or any(b <= 0.1 for b in borders_mm)
+        ):
+            reason = "implausible_shift"
+
+    if reason is None and borders_mm is not None:
+        lr = borders_mm[0] / (borders_mm[0] + borders_mm[1])
+        tb = borders_mm[2] / (borders_mm[2] + borders_mm[3])
+        return result(
+            side=side,
+            lr=lr,
+            tb=tb,
+            borders_mm=borders_mm,
+            method="align",
+            confidence=confidence,
+            reason=None,
+            affine=alignment.affine,
+            rot180=rot180,
+        )
+
+    # 8. Fallback: the edge line search, only for a definite front photo.
+    if (
+        reason in ("low_alignment", "implausible_shift")
+        and settings.centering_fallback
+        and reg.is_back is False
+    ):
+        edge_borders, _, min_inlier_frac = measure.centering_edge_detail(
+            img, reg, refs.front_frame_mm
+        )
+        if edge_borders is not None:
+            lr = edge_borders[0] / (edge_borders[0] + edge_borders[1])
+            tb = edge_borders[2] / (edge_borders[2] + edge_borders[3])
+            return result(
+                side=side,
+                lr=lr,
+                tb=tb,
+                borders_mm=edge_borders,
+                method="edge",
+                confidence=min_inlier_frac,
+                reason=None,
+                affine=None,
+                rot180=False,
+            )
+
+    return result(
+        side=side,
+        reason=reason,
+        confidence=confidence,
+        affine=None,
+        rot180=rot180,
+    )
+
+
+def draw_centering_overlay(img: np.ndarray, reg, result: CenteringResult) -> np.ndarray:
+    """Draw the card outline and the measured frame on the photo's canon.
+
+    The canon is rotated 180 degrees when ``result.rot180`` is set, the frame lines
+    are green for an alignment measurement and orange for an edge measurement, and
+    the reason is drawn in red when the photo was not measured.
+    """
+    if reg.quad is None:
+        canon = np.zeros((CANON_H, CANON_W, 3), np.uint8)
+    else:
+        canon = canon_warp(img, reg.quad)
+    if result.rot180:
+        canon = cv2.rotate(canon, cv2.ROTATE_180)
+    canon = canon.copy()
+
+    cv2.rectangle(canon, (0, 0), (CANON_W - 1, CANON_H - 1), (255, 255, 255), 2)
+
+    if (
+        result.borders_mm is not None
+        and result.lr is not None
+        and result.tb is not None
+    ):
+        left, right, top, bottom = (float(v) for v in result.borders_mm)
+        x_left = int(round(left * CANON_W / 63.0))
+        x_right = int(round(CANON_W - right * CANON_W / 63.0))
+        y_top = int(round(top * CANON_H / 88.0))
+        y_bottom = int(round(CANON_H - bottom * CANON_H / 88.0))
+        color = (0, 255, 0) if result.method == "align" else (0, 165, 255)
+        cv2.line(canon, (x_left, 0), (x_left, CANON_H - 1), color, 2)
+        cv2.line(canon, (x_right, 0), (x_right, CANON_H - 1), color, 2)
+        cv2.line(canon, (0, y_top), (CANON_W - 1, y_top), color, 2)
+        cv2.line(canon, (0, y_bottom), (CANON_W - 1, y_bottom), color, 2)
+        text = (
+            f"L/R {psa_ratio(result.lr)}  T/B {psa_ratio(result.tb)}  "
+            f"conf {result.confidence:.2f}"
+        )
+        cv2.putText(
+            canon, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA
+        )
+    else:
+        text = result.reason or "not_measured"
+        cv2.putText(
+            canon, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+            (0, 0, 255), 2, cv2.LINE_AA,
+        )
+
+    return canon
+
+
+def precision_check_align(n: int = 30, seed: int = 0) -> dict:
+    """Synthetic end-to-end check of :func:`measure_centering`'s alignment path.
+
+    Random art shifts within +/- 1.5 mm, angle +/- 12 degrees, tilt 0-0.04, glare on
+    every second scene and a back on every third, through the same reference
+    construction ``REFS_SYN`` uses. The error is the larger of the lr and tb errors.
+    """
+    from cardlab.centering_refs import CenteringRefs
+    from cardlab.config import Settings
+    from cardlab.pristine import from_image
+    from cardlab.register import register_photo
+    from cardlab.synth import add_glare, place, render_card, render_miscut, to_asset
+
+    settings = Settings(_env_file=None)
+    front_ref = from_image(to_asset(render_card()))
+    f = front_ref.frame_frac
+    front_frame = (f[0] * 63.0, f[1] * 63.0, f[2] * 88.0, f[3] * 88.0)
+    back_canon = cv2.resize(
+        render_card(back=True), (CANON_W, CANON_H), interpolation=cv2.INTER_AREA
+    )
+    refs = CenteringRefs(
+        front_frame_mm=front_frame,
+        front_frame_raw_mm=front_frame,
+        back_canon=back_canon,
+        back_frame_mm=(4.0, 4.0, 4.0, 4.0),
+        back_frame_raw_mm=(4.0, 4.0, 4.0, 4.0),
+        report={},
+    )
+
+    rng = np.random.default_rng(seed)
+    errors: list[float] = []
+    for i in range(n):
+        dx = float(rng.uniform(-1.5, 1.5))
+        dy = float(rng.uniform(-1.5, 1.5))
+        angle = float(rng.uniform(-12.0, 12.0))
+        tilt = float(rng.uniform(0.0, 0.04))
+        back = i % 3 == 2
+        card = render_miscut((dx, dy), back=back)
+        scene = place(card, angle_deg=angle, tilt=tilt)
+        img = scene.image
+        if i % 2 == 1:
+            x0, y0 = scene.quad[0].astype(int)
+            img = add_glare(img, (x0 - 10, y0 + 200, x0 + 60, y0 + 560))
+        reg = register_photo(img, front_ref, "unknown", settings)
+        r = measure_centering(img, reg, front_ref, refs, settings)
+        if r.lr is not None and r.tb is not None:
+            truth = scene.borders_mm
+            lr_truth = truth[0] / (truth[0] + truth[1])
+            tb_truth = truth[2] / (truth[2] + truth[3])
+            errors.append(max(abs(r.lr - lr_truth), abs(r.tb - tb_truth)))
+
+    if errors:
+        err = np.array(errors)
+        return {
+            "n": n,
+            "mean_abs_err": float(err.mean()),
+            "p95_abs_err": float(np.percentile(err, 95)),
+            "max_abs_err": float(err.max()),
+        }
+    return {
+        "n": n,
+        "mean_abs_err": float("inf"),
+        "p95_abs_err": float("inf"),
+        "max_abs_err": float("inf"),
+    }
+
+
+# Re-export CenteringRefs from cardlab.centering_refs. It lives at the bottom so
+# the centering <-> centering_refs import cycle resolves: centering_refs imports
+# align_to_reference from this module, which is fully defined by the time this
+# import runs.
+from cardlab.centering_refs import CenteringRefs  # noqa: E402  (re-export)
