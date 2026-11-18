@@ -7,6 +7,36 @@ Global Constraints or the rules for implementers and reviewers, and never ask an
 
 ---
 
+## 2026-11-17 14:55 ET — work on code while the SAM pass runs (owner-approved)
+
+The owner approved overlapping work to save about 3 hours: the Task 7 SAM pass (~5,500 photos at
+~2.4 s, roughly 3.5–4 h) does not block writing and testing the code for Tasks 9–12.
+
+1. **Start the SAM pass in the background** (`nohup … &`, as you already do for `process`), with its log
+   under `.superpowers/sdd/2026-11-17-cardlab-stage-2/logs/task7/`. Poll it between dispatches, not in a
+   long `sleep`.
+2. **While it runs, dispatch the code halves of Tasks 9, 10, 11 and 12, in that order**, each with its
+   own implementer and review as the Execution section says: Steps 1–4 (tests first, implement, suite
+   green) and the commit. Use the strongest model for 10 and 11, as the tier table says.
+3. **Nothing may write under `data/cardlab/` while the SAM pass runs**, except the SAM pass itself. So
+   defer every live step until Task 7 has finished (SAM pass, `regcheck`, adoption, the
+   `process`/`dataset`/`qc` re-run and the focus stop rule):
+   - no `cardlab process`, `ingest`, `dataset`, `qc`, `embed`, `train-grader` or `score` on real data;
+   - Task 9's real-model step waits too, **except one access check**: as soon as Task 9's code is
+     committed, try loading the DINOv3 checkpoint (`facebook/dinov3-convnext-tiny-pretrain-lvd1689m`)
+     on CPU once, without embedding anything. If Hugging Face refuses (gated model, no login), write
+     the "accept the licence and log in" question at the top of the results file and tell the owner,
+     but keep going with Tasks 10–12 code. The owner is accepting the licence and logging in now.
+     Never read, print or handle any token yourself.
+4. **Task 8 (centering) waits until Task 7 is finished**, because it audits and re-measures real data.
+5. **Then the live runs, in order:** Task 8 (whole task), Task 9's embedding runs, Task 10's and 11's
+   live steps (`train-grader`), Task 12's live checks, then Task 13.
+6. Tests run while SAM uses the GPU, so they will be slower; that is expected. If the suite times out
+   because of it, re-run it once SAM is idle between photos, or after it finishes; do not change any
+   timeout or test.
+
+---
+
 ## 2026-11-17 13:30 ET — STOP Task 7's live run: rules v2 rejects bare cards (fix round, then re-run)
 
 I read `measured_rules_v2.parquet` (written 13:13 by Task 7 Step 6). Slabs improved a lot, but rules v2
