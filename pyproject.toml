@@ -24,7 +24,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "respx>=0.21"]
+dev = ["pytest>=8", "respx>=0.21", "jsonschema>=4"]
+service = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -34,7 +35,7 @@ build-backend = "setuptools.build_meta"
 cardlab = "cardlab.cli:app"
 
 [tool.setuptools]
-packages = ["cardprep", "cardlab"]
+packages = ["cardprep", "cardlab", "cardlab.service"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

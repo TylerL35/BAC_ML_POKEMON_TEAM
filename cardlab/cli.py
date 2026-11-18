@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import cv2
@@ -42,6 +43,7 @@ from cardlab.register import from_row
 from cardlab.regcheck import registration_check, write_registration_audit
 from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
 from cardlab.scorer import ScorerBundle, train as train_scorer
+from cardlab.service.runtime import export_runtime as _export_runtime
 from cardlab.slabbench import run_slab_bench
 from cardlab.sources import read_cards, scope_cards
 
@@ -487,6 +489,39 @@ def score(
             segmenter=segmenter, strict_set=strict_set,
         )
     typer.echo(json.dumps(out, indent=2))
+
+
+@app.command()
+def export_runtime(
+    out: Path = typer.Option(..., "--out", help="directory to write the bundle into"),
+    grader: Path = typer.Option(
+        None, "--grader", help="grader bundle directory (default: the newest models/grader-*)"
+    ),
+    sam: bool = typer.Option(
+        True, "--sam/--no-sam", help="include the SAM 2.1 Hugging Face cache (~180 MB)"
+    ),
+    tar: bool = typer.Option(False, "--tar", help="also write DIR.tar.gz next to DIR"),
+) -> None:
+    """Build the runtime bundle the Docker service mounts at /data."""
+    settings: Settings = get_settings()
+    try:
+        bundle_dir = _export_runtime(settings, out, grader_dir=grader, include_sam=sam)
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    manifest = json.loads((bundle_dir / "manifest.json").read_text())
+    total = sum(entry["bytes"] for entry in manifest["files"])
+    typer.echo(f"bundle: {manifest['bundle_id']}")
+    typer.echo(
+        f"grader: {manifest['grader']}, cards: {manifest['card_count']}, sam: {manifest['sam']}"
+    )
+    typer.echo(f"size: {total / 2**20:.1f} MiB ({total} bytes)")
+    typer.echo(f"path: {bundle_dir}")
+    if tar:
+        archive = shutil.make_archive(
+            str(bundle_dir), "gztar", root_dir=bundle_dir.parent, base_dir=bundle_dir.name
+        )
+        typer.echo(f"archive: {archive}")
 
 
 @app.command()

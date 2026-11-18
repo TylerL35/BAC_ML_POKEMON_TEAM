@@ -2,13 +2,16 @@
 
 One synthetic in-scope card (``sv01-001``, a ``render_miscut`` front), its pristine
 reference, a tiny 8/9/10 grader trained on synthetic data, and the centering /
-segmenter fakes the ``score_photos`` hook tests drive.  Nothing here touches the real
+segmenter fakes the ``score_photos`` hook tests drive.  ``write_fake_data_root`` adds
+up the whole tree a ``data_root`` needs (roster, references, grader), so the runtime
+tests can export a bundle from inside ``tmp_path``.  Nothing here touches the real
 data root or ``.env``: every ``Settings`` is built with ``_env_file=None`` and any
 on-disk fixture lives under the caller's ``tmp_path`` root.
 """
 from __future__ import annotations
 
 import functools
+import json
 import tempfile
 from pathlib import Path
 
@@ -16,6 +19,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
+from cardlab.centering_refs import save_centering_refs
 from cardlab.config import Settings
 from cardlab.grader import train_grader
 from cardlab.regions import REGION_NAMES
@@ -40,6 +44,7 @@ __all__ = [
     "REFS_SYN",
     "FakeSegmenter",
     "tiny_bundle",
+    "write_fake_data_root",
     "write_pristine",
     "synthetic_photo",
 ]
@@ -58,6 +63,36 @@ def write_pristine(tmp_path) -> Settings:
         str(settings.pristine_dir / "sv01" / "001.webp"),
         to_asset(render_card()),
     )
+    return settings
+
+
+def write_fake_data_root(tmp_path) -> Settings:
+    """A complete synthetic data root: one in-scope card, its reference, refs and a grader.
+
+    Writes ``silver/cards.jsonl`` (the one in-scope ``sv01-001`` row),
+    ``cardlab/pristine/sv01/001.webp``, ``cardlab/pristine/centering_refs.json`` plus
+    ``back_reference.png`` (through ``save_centering_refs`` with ``REFS_SYN``), and one
+    trained grader under ``cardlab/models/grader-<version>/``.  The returned ``Settings``
+    is rooted at ``tmp_path``; nothing here reads a dotenv file or the real data root.
+    """
+    settings = write_pristine(tmp_path)
+    save_centering_refs(REFS_SYN, settings)
+
+    settings.silver_dir.mkdir(parents=True, exist_ok=True)
+    roster = {
+        "card_id": CARD_ID,
+        "set_id": "sv01",
+        "local_id": "001",
+        "name": "Synthetic Card",
+        "rarity_norm": "double_rare",
+        # in scope: the default scope_min_rarity_rank is 2
+        "rarity_rank": 5,
+        "image_url_hi": "https://example.invalid/sv01/001/high.webp",
+    }
+    (settings.silver_dir / "cards.jsonl").write_text(json.dumps(roster) + "\n")
+
+    bundle = tiny_bundle()
+    bundle.save(settings.models_dir / f"grader-{bundle.version}")
     return settings
 
 
