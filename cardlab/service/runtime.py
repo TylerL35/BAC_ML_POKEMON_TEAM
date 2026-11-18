@@ -72,6 +72,30 @@ def newest_grader_dir(settings: Settings) -> Path:
     return graders[-1]
 
 
+# ------------------------------------------------------------------------- out target
+# The export merges into ``out_dir`` (``dirs_exist_ok=True``) and never deletes, so the
+# target has to be fresh: a second run would otherwise keep a stale ``hf/`` tree while its
+# manifest says ``sam: false``, and stale references for cards the roster dropped. And it
+# must not overlap the data root, or ``_write_cards`` could narrow the owner's own
+# ``silver/cards.jsonl`` in place. Both refusals happen before anything is written.
+
+
+def _check_out_dir(settings: Settings, out_dir: Path) -> None:
+    """Refuse an export target that is not fresh, or that overlaps the data root."""
+    out_dir = Path(out_dir)
+    data_root = Path(settings.data_root).resolve()
+    target = out_dir.resolve()
+    if target == data_root or target in data_root.parents or data_root in target.parents:
+        raise RuntimeError(
+            f"refusing to export into {target}: it overlaps the data root {data_root}"
+        )
+    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
+        raise RuntimeError(
+            f"refusing to export into {target}: it exists and is not an empty directory; "
+            f"export into a new directory, or remove it first"
+        )
+
+
 # --------------------------------------------------------------------------- sources
 # The bundle's inputs are resolved and checked before anything is written, so a refusal
 # never leaves a half-written bundle behind for the owner to publish by mistake.
@@ -204,8 +228,14 @@ def export_runtime(
     (the in-scope cards' references plus the centering references), ``silver/cards.jsonl``
     filtered to the in-scope cards, ``hf/`` when ``include_sam``, and ``manifest.json``.
     ``grader_dir`` defaults to the newest ``models/grader-*``.
+
+    Refuses, with ``RuntimeError``, when ``out_dir`` is a non-empty directory (the export
+    merges and never deletes, so a re-used target would not mirror the data root) or when
+    ``out_dir`` and ``settings.data_root`` overlap (writing the narrowed roster over the
+    owner's own would lose data).
     """
     out_dir = Path(out_dir)
+    _check_out_dir(settings, out_dir)
     source_grader = _grader_source(grader_dir, settings)
     refs, back = _centering_sources(settings)
     cards = _in_scope_cards(settings)

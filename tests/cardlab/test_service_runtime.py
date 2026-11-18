@@ -94,6 +94,65 @@ def test_export_refuses_without_centering_refs(tmp_path):
     assert not (tmp_path / "runtime" / "silver" / "cards.jsonl").exists()
 
 
+def test_export_refuses_a_non_empty_out_dir_and_writes_nothing(tmp_path):
+    settings = write_fake_data_root(tmp_path / "owner")
+    out = tmp_path / "runtime"
+    stale = out / "hf" / "model.bin"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"stale sam weights")
+
+    with pytest.raises(RuntimeError, match="not an empty directory"):
+        export_runtime(settings, out, include_sam=False)
+
+    # the stale tree is untouched, and nothing of the new bundle was written: a second
+    # export must never leave an old ``hf/`` behind while its manifest says sam: false
+    assert stale.read_bytes() == b"stale sam weights"
+    assert not (out / "silver").exists()
+    assert not (out / "cardlab").exists()
+    assert not (out / "manifest.json").exists()
+
+
+def test_export_accepts_an_existing_empty_out_dir(tmp_path):
+    settings = write_fake_data_root(tmp_path / "owner")
+    out = tmp_path / "runtime"
+    out.mkdir()
+
+    assert export_runtime(settings, out, include_sam=False) == out
+    assert (out / "manifest.json").is_file()
+
+
+def test_export_refuses_out_dir_equal_to_data_root(tmp_path):
+    settings = write_fake_data_root(tmp_path / "owner")
+    roster_path = settings.silver_dir / "cards.jsonl"
+    out_of_scope = {
+        "card_id": "sv01-002",
+        "set_id": "sv01",
+        "local_id": "002",
+        "name": "Out of scope",
+        "rarity_rank": 0,
+    }
+    roster_path.write_text(roster_path.read_text() + json.dumps(out_of_scope) + "\n")
+    before = roster_path.read_bytes()
+
+    with pytest.raises(RuntimeError, match="overlaps the data root"):
+        export_runtime(settings, settings.data_root, include_sam=False)
+
+    # the owner's roster was not overwritten with the narrowed in-scope one
+    assert roster_path.read_bytes() == before
+    assert not (settings.data_root / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("where", ["inside", "above"])
+def test_export_refuses_out_dir_overlapping_data_root(tmp_path, where):
+    settings = write_fake_data_root(tmp_path / "owner")
+    root = settings.data_root
+    out = root / "runtime" if where == "inside" else root.parent
+
+    with pytest.raises(RuntimeError, match="overlaps the data root"):
+        export_runtime(settings, out, include_sam=False)
+    assert not (root / "runtime").exists()
+
+
 def test_ebay_enabled_follows_env(tmp_path, monkeypatch):
     out = _export(tmp_path)
 
