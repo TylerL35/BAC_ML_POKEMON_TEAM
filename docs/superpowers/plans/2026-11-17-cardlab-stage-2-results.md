@@ -9,64 +9,58 @@ question at the top under "Question for the owner" and the build waits.
 
 ---
 
-## Question for the owner — Task 7 checks are in, and adoption is blocked by a slice-1 contract test
+## Task 7: registration adoption (resolved)
 
-Both comparison passes ran to completion (rules v2 + v1 fallback, then the SAM second pass: 1,377 photos
-cached, ~2.5 s a photo). **No default was adopted**: the plan's correctness check fails on the pooled
-median, and adopting v2 also breaks a slice-1 contract test. The tree is green (216 tests) with
-`registration_rules="v1"` still the default; the adoption commit was made and then reverted (`a7391bf`
-→ `747243b`).
+### Adoption basis (owner decision, 2026-11-17)
 
-### What the live runs produced (mismatched titles excluded)
+The plan's correctness check is the pooled median `identity_score` within 0.05 of the baseline's, and on
+this corpus it fails **only through composition**: 75 % of the new successes are slab photos, where
+plastic sits between card and camera. The owner accepted **per-holder parity** as the adoption basis:
 
-| Measure | Rules v1 | Rules v2 (+ v1 fallback) | + SAM |
+| Holder | New n | New median | Baseline median | Δ |
+|---|---|---|---|---|
+| none | 356 | 0.724 | 0.770 | −0.046 |
+| sleeve | 587 | 0.709 | 0.706 | +0.003 |
+| toploader | 434 | 0.654 | 0.629 | +0.025 |
+| slab | 4,195 | 0.633 | 0.652 | −0.019 |
+
+Every holder is within 0.05, no new success scores below 0.3, and the `sam` bucket passes on its own
+(n=400, median 0.725). By method: `rules` PASS (n=1,343, 0.694), `sam` PASS, `direct` FAIL on the pooled
+statistic (n=3,873, 0.630) for the same composition reason. Pooled: new 0.643 vs baseline 0.705.
+
+### Nicked-corner fix (blocker before adoption)
+
+Adopting rules v2 broke the slice-1 contract test `test_measure.py::test_silhouette_sees_a_nicked_corner`
+(`centering_tb` 0.269 vs 0.5, `silhouette_dev_mm` 3.06 vs ≤2.0, `px_per_mm` 13.76 vs 14.0): the v2 contour
+coarse quad followed a 1.5 mm corner nick. Fixed in `67870c4` by fitting each side's line to the contour's
+points between 15 % and 85 % along that side and intersecting them (the method `find_card_direct` and
+`card_from_masks` already use) instead of taking `approxPolyDP` corners; per-corner error on the nick scene
+fell from 41.6 px to 0.53 px, and the test now reads `centering_tb` 0.500, `silhouette_dev_mm` 1.53,
+`px_per_mm` 14.0. No slice-1 test was edited. One stage-2 v1 fixture (`test_outer_shape.py`) was pinned to
+`registration_rules="v1"` afterwards so its v1 assertion is not vacuous.
+
+### Adopted, and the numbers after adoption
+
+`registration_rules="v2"` and `segment_fallback=True` are now the defaults (`67870c4`). Re-ran
+`ingest` (re-flagging other-set titles with the 12:20 patterns), `process` (rules v2 + the warm SAM cache),
+`dataset` and `qc`:
+
+| Measure | Rules v1 | Rules v2 (+v1 fallback) | + SAM (adopted) |
 |---|---|---|---|
-| Single-photo registration | 29.0 % (5,030/17,348) | 63.4 % (10,996/17,348) | **65.5 % (11,357/17,348)** |
-| Focus photos (`position == 0`, not mismatch) | 31.1 % (5,224) | 70.4 % | **73.4 % (7,682)** |
-| Slab photos | 10.3 % | 68.3 % | **70.2 %** |
-| PSA title-graded slab photos | 4.6 % | 68.3 % | **69.9 %** |
-| Registration method share | rules 100 % | rules 51 % / direct 44 % / rules_v1 5 % | + sam 3 % |
-| Usable PSA 8/9/10 listings (8 / 9 / 10) | 289 (40/168/81) | 1,918 (291/1,046/581) | **2,050 (313/1,109/628)** |
+| Single-photo registration | 29.0 % (5,030/17,348) | 63.4 % | **66.0 % (11,452/17,348)** |
+| Focus photos | 31.1 % | 70.4 % | **73.7 % (7,580)** |
+| Slab photos | 10.3 % | 68.3 % | **69.9 %** |
+| Registration methods | rules 100 % | rules / direct / rules_v1 | rules 5,481 · direct 4,801 · rules_v1 637 · sam 533 |
+| Usable PSA 8/9/10 listings, mismatch excluded (8 / 9 / 10) | 289 (40/168/81) | 1,918 | **1,960 (288/1,056/616)** |
+| Centering measurable among registered photos | 1.1 % | 4.1 % | **6.3 %** |
 
-Focus-photo registration is 73.4 %, so the Step 8 stop rule (under 60 %) does not fire.
+842 of the 3,082 title-graded PSA 8/9/10 listings are flagged `mismatch` (other set) and excluded from the
+usable count. Focus-photo registration is 73.7 %, so the Step 8 stop rule (under 60 %) does not fire.
+`dataset` reports manifest 121,068 rows / 13,452 photos, 7,462 labels, folds 19/19/19/18/18 and
+`leak check: PASS`; the 48 "group N spans cards" lines persist (recorded, not relaxed).
 
-### Why adoption is blocked
-
-1. **The correctness check fails on the pooled median.** New successes' median `identity_score` 0.643 vs
-   the baseline's 0.705 → gap 0.065, over the 0.05 limit. `by_method`: `rules` PASS (n=1,394, 0.688),
-   `sam` PASS (n=286, 0.722), `direct` FAIL (n=3,892, 0.630). No new success is below 0.3.
-   **But the failure is a composition artefact.** Per holder, new versus existing successes:
-
-   | Holder | New n | New median | Baseline median | Δ |
-   |---|---|---|---|---|
-   | none | 356 | 0.724 | 0.770 | −0.046 |
-   | sleeve | 587 | 0.709 | 0.706 | +0.003 |
-   | toploader | 434 | 0.654 | 0.629 | +0.025 |
-   | slab | 4,195 | 0.633 | 0.652 | −0.019 |
-
-   Every holder is within 0.05; the pooled median falls only because 75 % of the new successes are slab
-   photos (low identity by nature: plastic between card and camera), where the baseline was 45 % bare
-   cards. The audit page (`dataset/registration_audit.html`) is there for your eye.
-
-2. **Adopting v2 breaks a slice-1 contract test.** With `registration_rules="v2"` as the default,
-   `tests/cardlab/test_measure.py::test_silhouette_sees_a_nicked_corner` fails: a bare card with a 1.5 mm
-   corner nick registers with `centering_tb` 0.269 (truth 0.5) and `silhouette_dev_mm` 3.06 (allowed
-   1.0–2.0), `px_per_mm` 13.76 (14.0). The v2 contour-based coarse quad follows the nick instead of the
-   card's true corners. That is a real geometry regression on bare cards, invisible to the identity check.
-   Slice-1 tests may not be edited, and a failing slice-1 contract test is on the standing stop list.
-
-### What I need from you
-
-- **Fix and then adopt** (my recommendation): a targeted fix so the v2 coarse quad ignores a corner nick
-  (fit each side's line to the contour between 15 % and 85 % of the side, as the mask path already does,
-  instead of letting `approxPolyDP` cut the corner), then re-run the slice-1 contract test, the rules-v2
-  pass and the check, and adopt if both pass.
-- Or **adopt v2 now** on the strength of the per-holder parity and accept that the nicked-corner
-  measurement stays wrong until a later task.
-- Or **keep v1 as the default** and run the rest of the night's live steps (Task 8, embeddings, grader) on
-  v1-registered data — which would discard the 2,050-versus-289 usable-listing gain.
-
-Nothing downstream has been started: Task 8, the embedding runs and `train-grader` all wait on this.
+The re-run before adoption (nick fix, same code minus the adoption defaults) gave 66.0 % / 73.8 % /
+2,052 usable, i.e. within 0.1 point of the adopted figures.
 
 ---
 
