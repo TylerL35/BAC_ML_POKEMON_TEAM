@@ -77,10 +77,11 @@ def test_create_read_roundtrip(tmp_path):
     assert datetime.fromisoformat(job["created"]).tzinfo is not None
     assert job["created"] == job["updated"]
 
-    # the photos land in input/ under their names and files/ is ready for the runner
+    # the photos land in input/ in upload order and files/ is ready for the runner
     inputs = store.input_paths(job_id)
-    assert sorted(path.name for path in inputs) == ["back.jpg", "front.jpg"]
-    assert (store.root / job_id / "input" / "front.jpg").read_bytes() == b"front-bytes"
+    assert [path.name for path in inputs] == ["p0_front.jpg", "p1_back.jpg"]
+    assert [path.read_bytes() for path in inputs] == [b"front-bytes", b"back-bytes"]
+    assert (store.root / job_id / "input" / "p0_front.jpg").read_bytes() == b"front-bytes"
     assert store.files_dir(job_id) == store.root / job_id / "files"
     assert store.files_dir(job_id).is_dir()
 
@@ -113,11 +114,21 @@ def test_create_sanitises_photo_names_to_the_basename(tmp_path):
         photos=[("../../escape.jpg", b"a"), ("sub/back.png", b"b")],
     )
 
-    assert sorted(path.name for path in store.input_paths(job_id)) == [
-        "back.png",
-        "escape.jpg",
+    assert [path.name for path in store.input_paths(job_id)] == [
+        "p0_escape.jpg",
+        "p1_back.png",
     ]
     assert not (tmp_path / "escape.jpg").exists()
+    assert store.read(job_id)["job"]["input"]["n_photos"] == 2
+
+
+def test_create_stores_a_photo_named_dot_dot_inside_input(tmp_path):
+    store = _store(tmp_path)
+    job_id = _create(store, photos=[("..", b"a"), (".", b"b")])
+
+    assert [path.name for path in store.input_paths(job_id)] == ["p0_photo", "p1_photo"]
+    assert all(path.is_file() for path in store.input_paths(job_id))
+    assert store.input_paths(job_id)[0].parent == store.root / job_id / "input"
     assert store.read(job_id)["job"]["input"]["n_photos"] == 2
 
 
@@ -125,8 +136,33 @@ def test_create_keeps_two_photos_with_the_same_name_apart(tmp_path):
     store = _store(tmp_path)
     job_id = _create(store, photos=[("photo.jpg", b"a"), ("photo.jpg", b"b")])
 
-    assert len(store.input_paths(job_id)) == 2
+    inputs = store.input_paths(job_id)
+    assert [path.read_bytes() for path in inputs] == [b"a", b"b"]
     assert store.read(job_id)["job"]["input"]["n_photos"] == 2
+
+
+def test_input_paths_returns_upload_order_not_alphabetical(tmp_path):
+    store = _store(tmp_path)
+    # alphabetical order would put a.jpg first, i.e. the second upload
+    job_id = _create(store, photos=[("z.jpg", b"first"), ("a.jpg", b"second")])
+
+    assert [path.name for path in store.input_paths(job_id)] == ["p0_z.jpg", "p1_a.jpg"]
+    assert [path.read_bytes() for path in store.input_paths(job_id)] == [
+        b"first",
+        b"second",
+    ]
+
+
+def test_input_paths_orders_more_than_nine_photos_by_upload(tmp_path):
+    store = _store(tmp_path)
+    photos = [(f"{index}.jpg", str(index).encode()) for index in range(11)]
+
+    job_id = _create(store, photos=photos)
+    inputs = store.input_paths(job_id)
+
+    # sorting by name alone would put p10_10.jpg first; the index is read as a number
+    assert [path.name for path in inputs][:3] == ["p0_0.jpg", "p1_1.jpg", "p2_2.jpg"]
+    assert [path.read_bytes() for path in inputs] == [str(index).encode() for index in range(11)]
 
 
 def test_next_queued_is_oldest_first(tmp_path):
@@ -253,6 +289,10 @@ def test_unknown_job_raises_keyerror(tmp_path):
     with pytest.raises(KeyError):
         store.read("nope")
     with pytest.raises(KeyError):
+        store.read("../x")
+    with pytest.raises(KeyError):
+        store.read("..")
+    with pytest.raises(KeyError):
         store.write("nope", {"schema_version": "1", "job": {}})
     with pytest.raises(KeyError):
         store.input_paths("nope")
@@ -260,3 +300,27 @@ def test_unknown_job_raises_keyerror(tmp_path):
         store.files_dir("nope")
     with pytest.raises(KeyError):
         store.set_status("nope", "running")
+
+
+def test_dot_job_ids_never_escape_the_root(tmp_path):
+    store = _store(tmp_path)
+    real = _create(store)  # the job root exists, so root / ".." really is tmp_path
+    result = {"schema_version": "1", "job": {"id": "..", "status": "queued"}}
+
+    for job_id in ("..", ".", "../x", "a/b", "/abs"):
+        with pytest.raises(KeyError):
+            store.write(job_id, result)
+        with pytest.raises(KeyError):
+            store.read(job_id)
+        with pytest.raises(KeyError):
+            store.files_dir(job_id)
+        with pytest.raises(KeyError):
+            store.input_paths(job_id)
+
+    # nothing was written beside the job root, and no files/ was made there
+    assert not (tmp_path / "result.json").exists()
+    assert not (tmp_path / "result.json.tmp").exists()
+    assert not (tmp_path / "files").exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["jobs"]
+    # the job that does exist is untouched
+    assert store.read(real)["job"]["id"] == real

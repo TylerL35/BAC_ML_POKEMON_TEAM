@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -39,6 +40,8 @@ INPUT_DIR = "input"
 FILES_DIR = "files"
 #: the result file's name inside a job folder; ``.tmp`` is its atomic-write sibling.
 RESULT_NAME = "result.json"
+#: ``create`` stores the n-th upload as ``p<n>_<basename>``; this reads ``n`` back.
+_UPLOAD_INDEX = re.compile(r"p(\d+)_")
 
 JobStatus = Literal["queued", "running", "done", "failed"]
 JobStep = Literal["fetched", "registered", "centering", "regions", "graded"]
@@ -87,26 +90,37 @@ def _new_job(
 
 
 def _photo_names(photos: list[tuple[str, bytes]]) -> list[str]:
-    """Each upload's basename, made unique within the job.
+    """Each upload's stored name: ``p<index>_<basename>``, in upload order.
 
     The caller names its files, and a name like ``../../etc/passwd`` must not
-    escape ``input/``, so only the basename is kept. Two uploads can still share
-    a basename (two phones both call it ``photo.jpg``); the later one then gets a
-    suffix (``photo-1.jpg``) so it is stored rather than silently overwriting its
-    twin, and ``input.n_photos`` always matches the files on disk.
+    escape ``input/``, so only the basename is kept; a name that is a dot (``.``
+    or ``..``, whose basename *is* the traversal) has no name to keep and becomes
+    ``photo`` instead, so it cannot address the job folder or its parent.
+
+    The ``p<index>`` prefix is the upload's position in ``photos``: it keeps
+    :meth:`JobStore.input_paths` in upload order (front, back) rather than
+    alphabetical order, and it stops two uploads both called ``photo.jpg`` from
+    overwriting each other (``p0_photo.jpg``, ``p1_photo.jpg``).
     """
     names: list[str] = []
-    used: set[str] = set()
-    for raw, _ in photos:
-        name = Path(raw).name or "photo"
-        stem, suffix = Path(name).stem, Path(name).suffix
-        candidate, counter = name, 0
-        while candidate in used:
-            counter += 1
-            candidate = f"{stem}-{counter}{suffix}"
-        used.add(candidate)
-        names.append(candidate)
+    for index, (raw, _) in enumerate(photos):
+        name = Path(raw).name
+        if name in {"", ".", ".."}:
+            name = "photo"
+        names.append(f"p{index}_{name}")
     return names
+
+
+def _upload_order(path: Path) -> tuple[int, int, str]:
+    """Sort key putting ``p<n>_<basename>`` files in upload order.
+
+    Compared numerically so ``p10_…`` comes after ``p2_…``; a file not named by
+    :meth:`JobStore.create` sorts after them, by name.
+    """
+    match = _UPLOAD_INDEX.match(path.name)
+    if match is None:
+        return (1, 0, path.name)
+    return (0, int(match.group(1)), path.name)
 
 
 class JobStore:
@@ -120,10 +134,11 @@ class JobStore:
         """``root/<job_id>``, refusing an id that is not a single path component.
 
         Ids come from :meth:`create` and are hex, but a job id arrives from an HTTP
-        path too (task 5), so ``..`` or a separator must never reach the filesystem.
-        A rejected id is simply not a job.
+        path too (task 5), so ``..``, ``.`` or a separator must never reach the
+        filesystem: ``root / ".."`` is ``root.parent``, so an unchecked id would
+        let a write escape the store. A rejected id is simply not a job.
         """
-        if not job_id or Path(job_id).name != job_id or Path(job_id).is_absolute():
+        if not job_id or job_id in {".", ".."} or Path(job_id).parts != (job_id,):
             raise KeyError(job_id)
         return self.root / job_id
 
@@ -131,14 +146,23 @@ class JobStore:
         return self._job_dir(job_id) / RESULT_NAME
 
     def input_paths(self, job_id: str) -> list[Path]:
-        """The photos the caller uploaded, in name order."""
+        """The photos the caller uploaded, in upload order.
+
+        ``input_paths(job_id)[i]`` is the ``i``-th photo the caller sent, because
+        :meth:`create` stores it as ``p<i>_<basename>``: the order here is upload
+        order (front, back), not alphabetical order, and task 4 indexes
+        ``photos[]`` and its pictures by that same order.
+        """
         job_dir = self._job_dir(job_id)
         if not job_dir.is_dir():
             raise KeyError(job_id)
         input_dir = job_dir / INPUT_DIR
         if not input_dir.is_dir():
             return []
-        return sorted(path for path in input_dir.iterdir() if path.is_file())
+        return sorted(
+            (path for path in input_dir.iterdir() if path.is_file()),
+            key=_upload_order,
+        )
 
     def files_dir(self, job_id: str) -> Path:
         """The folder the runner writes pictures into, created if needed."""
@@ -159,9 +183,11 @@ class JobStore:
     ) -> str:
         """Store a new job as ``queued``; return its id.
 
-        ``photos`` is ``(file name, bytes)`` per upload; each is written into
-        ``input/`` under its basename (see :func:`_photo_names`). ``files/`` is
-        created now so the runner never has to think about whether it exists.
+        ``photos`` is ``(file name, bytes)`` per upload, in upload order; the
+        ``i``-th is written into ``input/`` as ``p<i>_<basename>``, so
+        :meth:`input_paths` can hand them back in that order (see
+        :func:`_photo_names`). ``files/`` is created now so the runner never has
+        to think about whether it exists.
         """
         job_id = uuid4().hex
         job_dir = self._job_dir(job_id)
