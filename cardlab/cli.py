@@ -6,11 +6,13 @@ import numpy as np
 import pandas as pd
 import typer
 
+from cardlab import centering_check as _centering_check
 from cardlab import pipeline
 from cardlab.centering import canon_warp
 from cardlab.centering_refs import (
     CenteringRefs,
     build_back_reference,
+    load_centering_refs,
     nominal_frame,
     save_centering_refs,
 )
@@ -716,6 +718,54 @@ def recenter(
     typer.echo("ctr_reason counts:")
     for reason, count in measured.loc[~measured_ok, "ctr_reason"].value_counts().items():
         typer.echo(f"  {reason}: {count}")
+
+
+@app.command()
+def centering_check(
+    n: int = typer.Option(50, "--n", help="overlays per side in the report"),
+    seed: int = typer.Option(0, "--seed", help="sampling seed"),
+    calibrate: bool = typer.Option(
+        False, "--calibrate", help="print wrong/right-card confidence percentiles and exit"
+    ),
+) -> None:
+    """Stage 3: the centering validation report and wrong-card calibration."""
+    settings = get_settings()
+    if calibrate:
+        measured = pd.read_parquet(settings.measured_path)
+        refs = load_centering_refs(settings)
+        if refs is None:
+            typer.echo("no centering references: run `cardlab centering-refs` first", err=True)
+            raise typer.Exit(1)
+        card_refs = pipeline._load_pristine_refs(measured, settings)
+        wrong, right = _centering_check._sample_confidences(
+            measured, card_refs, refs, settings, n=300, seed=seed
+        )
+
+        def _percentile(values: np.ndarray, q: float) -> float:
+            return float(np.percentile(values, q)) if values.size else float("nan")
+
+        def _line(label: str, values: np.ndarray) -> str:
+            return (
+                f"{label}: n={len(values)} p50={_percentile(values, 50):.4f} "
+                f"p90={_percentile(values, 90):.4f} p99={_percentile(values, 99):.4f} "
+                f"max={_percentile(values, 100):.4f}"
+            )
+
+        typer.echo(_line("wrong-card", wrong))
+        typer.echo(_line("right-card", right))
+        typer.echo(f"suggest_align_min: {_centering_check.suggest_align_min(wrong):.2f}")
+        return
+
+    try:
+        path, summary = _centering_check.run(settings, n=n, seed=seed)
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    typer.echo(f"centering check: {path}")
+    typer.echo(f"json: {path.parent / 'centering_check.json'}")
+    for name, target in summary["targets"].items():
+        mark = "PASS" if target["pass"] else "FAIL"
+        typer.echo(f"  {name}: {mark}")
 
 
 @app.command()
