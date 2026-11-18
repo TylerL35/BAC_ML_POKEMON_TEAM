@@ -8,9 +8,10 @@ check (the plan forbids it).
 
 1. **Targets.** `coverage_back` passes (88.0 %). `coverage_front` fails (42.9 % vs 70 %) — predicted by
    the calibration: right-card confidence p50 is 0.5335 against the 0.50 threshold. `psa10_worse_than_60`
-   fails at 55.0 % (target ≤ 5 %), but the overlay audit says this is mostly **slab photos registered on
-   the slab's outline**, where any "centring" number is meaningless, not one PSA 10 card in two being
-   badly cut. `grades_separate` fails (medians 8: 0.112, 9: 0.111, 10: 0.117 — no ordering).
+   fails at 55.0 % (target ≤ 5 %), but the diagnosis below splits it: **90 % of the 202 PSA 10 outliers
+   (181 of 202) were measured by the `edge` fallback**, and dropping the fallback cuts the outlier rate to
+   19.1 %. The rest is **registration quads that sit on the slab, not the card** — no centring number can
+   be right on those photos. `grades_separate` fails (medians 8: 0.112, 9: 0.111, 10: 0.117 — no ordering).
    `consistency` fails (0.107 vs 0.80). `timing_p95_ms` fails (2,375 ms vs 1,000) — measured on a busy
    machine; p50 is 270 ms and the p95 needs re-measuring on an idle machine before it counts.
 2. **Did centering move accuracy?** Yes, a little, on balanced accuracy over the identical data:
@@ -21,11 +22,15 @@ check (the plan forbids it).
    (max 0.0088) says the arithmetic is right; the real-data front path is what fails.
 3. **What the owner should look at:**
    - `data/cardlab/dataset/centering_check.html` — targets table, overlays, and the PSA 10 outlier section.
-   - The PSA 10 outliers are the actionable finding: registration locks many slabs' outer edge, so
-     centring must be measured on the card **inside** the slab (a card-seeking inner search, like Task 5b
-     does for slabs) before this feature can help PSA grades.
-   - The front coverage failure is a threshold/confidence-calibration problem, not a measurement error:
-     backs measure at 88 % with the same code.
+   - The PSA 10 outliers are the actionable finding, in two parts: (1) the `edge` fallback has no
+     plausibility guard and produced 1 ratio outside 0–1 and 1 negative border in 1,342 rows — guard it
+     or drop it; (2) registration locks many slabs' outer edge, so centring must be measured on the card
+     **inside** the slab (a card-seeking inner search, like Task 5b does for slabs) before this feature
+     can help PSA grades.
+   - The front coverage failure is threshold/confidence calibration (right-card p50 0.5335 vs 0.50), not
+     a measurement error: backs measure at 88 % with the same code.
+   - The overlay audit read 2 fronts / 2 backs / 2 PSA 10 outliers (the plan asked 5/5/5) — the sample is
+     small, but the `edge`-vs-`align` split above is population-wide evidence, not a sample.
 
 Task 7 was run by the controller after the 04:45 ET refresh finished; every step's output is below.
 
@@ -149,6 +154,45 @@ p50 270 ms is the honest per-photo number. Re-measure on an idle machine before 
 So the PSA 10 "worse than 60/40" number is dominated by slab photos where registration measured the
 slab's edge, plus holo glare; it is not evidence that one PSA 10 card in two is badly cut. The front
 coverage failure is the calibration's own prediction (right-card p50 0.5335 against a 0.50 threshold).
+
+### Why the targets fail (diagnosis, recorded per steering 08:15 ET — **no fix started**)
+
+The artwork alignment works; the card edges it is measured against do not. Centring here is the art's
+position *relative* to the canon edges, and the canon edges are the registration quad's edges. A quad
+error of about 0.5 mm reads as about 10 points of centring — which is exactly the size of the medians
+below. Two sources, measured separately:
+
+| slice | coverage_front | psa10_worse_than_60 | medians 8 / 9 / 10 | grades_separate | consistency | AUC (PSA 10 vs not) |
+|---|---|---|---|---|---|---|
+| everything (`align` + `edge`) | 0.429 | **0.550** (202/367) | 0.112 / 0.111 / 0.117 | False | 0.107 (n=438) | 0.491 (n=1141 listings) |
+| `align` rows only (fallback treated as unmeasured) | 0.283 | **0.191** (22/115) | 0.058 / 0.066 / 0.059 | False | 0.562 (n=80) | 0.542 (n=383) |
+
+- **The edge fallback is the bigger problem, and it has no plausibility guard.** It measures 1,342 of the
+  9,943 eligible photo rows. Removing it roughly *halves* the PSA 10 outlier rate (0.550 → 0.191) and
+  raises consistency five-fold (0.107 → 0.562). It also produced **1 row with a ratio outside 0–1**
+  (`ctr_lr = -0.355`, a PSA 10) and **1 row with a negative border** — impossible values that the align
+  path rejects as `implausible_shift` but the fallback returns unchecked. The steer also saw it measure a
+  card **back** that registration had labelled a front.
+- **The remaining failure is the registration quad**, inherited from stage 2 (an explicit non-goal of
+  this spec): in the PSA 10 outliers the quad sits on the slab's inner window, and in the measured fronts
+  a gold card's canon cuts off its bottom and right edges. Even on `align`-only rows, `grades_separate`
+  stays False (0.058 / 0.066 / 0.059) and the AUC stays near chance (0.542), so the quad error — not the
+  alignment — is what keeps the numbers flat across PSA 8/9/10.
+- **Timing:** the p95 is the **edge** path plus a machine sharing CPU, not the align path.
+  `ctr_ms` align: n=3,262, p50 247 ms, p95 2,014 ms, max 3,989. `ctr_ms` edge: n=1,342, p50 925 ms,
+  p95 3,102 ms, max 3,965. The edge search is ~4× the align median; the 2.4 s p95 came from the recenter
+  run overlapping a full test-suite run (the suite was started at the same time for Step 7).
+
+**Two different "front measured" figures are both right:** `recenter` counts over all registered rows by
+`ctr_side` (40.8 %), `centering_check` counts over *eligible* rows by `is_back` (42.9 %). The align-only
+coverage of all eligible fronts is 28.3 % (2,604 / 9,195).
+
+**Next step is the owner's, not a code change in this branch** (steering 08:15 ET): the candidates are
+(a) guard the edge fallback (reject out-of-range ratios / negative borders, and never fall back on a
+photo whose `is_back` disagrees with the measurement), and (b) a card-inside-slab registration fix, which
+is stage 2 territory.
+
+---
 
 ### Step 6 — re-train on identical data, old vs new centering
 
