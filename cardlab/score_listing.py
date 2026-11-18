@@ -547,7 +547,11 @@ def score_photos(
             **_grader_keys(is_grader, None, methods, title_other_set, other_warning),
         }
 
-    features = grader_features(tiles, with_nn) if is_grader else listing_features(tiles)
+    features = (
+        grader_features(tiles, with_nn, centering=bundle.centering)
+        if is_grader
+        else listing_features(tiles)
+    )
     prediction = bundle.predict(features)
     reason = None if prediction.can_tell else _cannot_tell_reason(prediction.reason, rows, results)
 

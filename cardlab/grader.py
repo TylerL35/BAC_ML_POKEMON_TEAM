@@ -29,12 +29,14 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from cardlab.centering_listing import listing_centering
 from cardlab.config import Settings
 from cardlab.probe import ProbeSet
 from cardlab.regions import REGION_NAMES, SharpnessRefs, build_sharpness_refs
 from cardlab.scorer import (
     FEATURE_COLUMNS,
     Prediction,
+    _abs_dev,
     _json_safe,
     coverage,
     listing_features,
@@ -54,6 +56,31 @@ NN_COLUMNS = [
 
 _HOLDERS = ("none", "sleeve", "toploader", "slab")
 _SIDES = ("front", "back")
+
+#: the extra measurement columns ``"align"`` centering mode adds: the back side's deviations.
+CENTERING_EXTRA = ["back_centering_lr_dev", "back_centering_tb_dev"]
+#: every measurement column a grader row can carry (``"edge"`` mode fills the extra ones with NaN).
+MEASURE_COLUMNS = FEATURE_COLUMNS + CENTERING_EXTRA
+#: where ``centering_*_dev`` comes from: slice 1's border edge, or artwork alignment.
+_CENTERING_MODES = ("edge", "align")
+
+
+def _check_centering(centering: str) -> None:
+    if centering not in _CENTERING_MODES:
+        raise ValueError(
+            f"cardlab.grader: unknown centering mode {centering!r}; use 'edge' or 'align'"
+        )
+
+
+def _back_centering(tiles: pd.DataFrame, centering: str) -> dict[str, float]:
+    """``CENTERING_EXTRA`` for one group: the back side in ``"align"`` mode, NaN otherwise."""
+    if centering != "align":
+        return {c: float("nan") for c in CENTERING_EXTRA}
+    aligned = listing_centering(tiles)
+    return {
+        "back_centering_lr_dev": _abs_dev(aligned["back_lr"]),
+        "back_centering_tb_dev": _abs_dev(aligned["back_tb"]),
+    }
 
 
 def _utc_date() -> str:
@@ -103,13 +130,16 @@ def _best_view_positions(tiles: pd.DataFrame) -> dict[tuple[str, str], object]:
     return positions
 
 
-def grader_features(tiles: pd.DataFrame, with_nn: bool) -> dict[str, float]:
+def grader_features(tiles: pd.DataFrame, with_nn: bool, centering: str = "edge") -> dict[str, float]:
     """One feature vector for one group: ``listing_features`` plus, when asked, ``NN_COLUMNS``.
 
+    ``centering`` is passed through to ``listing_features``; ``"align"`` also fills
+    ``CENTERING_EXTRA`` (the back side's deviations) and ``"edge"`` leaves them NaN.
     The network columns come from the same best-view rows that supplied each region's
     measurements (``nan`` where a region has no gradable view or no network value).
     """
-    features = listing_features(tiles)
+    features = listing_features(tiles, centering=centering)
+    features.update(_back_centering(tiles, centering))
     if not with_nn:
         return features
     positions = _best_view_positions(tiles)
@@ -231,6 +261,7 @@ class GraderBundle:
     classes: list[float]
     metrics: dict
     version: str
+    centering: str = "edge"
 
     def predict(self, features: dict) -> Prediction:
         ok, reason = coverage(features)
@@ -278,6 +309,7 @@ class GraderBundle:
             "trained_range": list(self.trained_range),
             "classes": list(self.classes),
             "sharpness_refs": json.loads(self.sharpness_refs.to_json()),
+            "centering": self.centering,
         }
         (directory / "refs.json").write_text(json.dumps(refs))
         (directory / "metrics.json").write_text(json.dumps(_json_safe(self.metrics)))
@@ -301,6 +333,7 @@ class GraderBundle:
             classes=refs["classes"],
             metrics=metrics,
             version=refs["version"],
+            centering=refs.get("centering", "edge"),
         )
 
 
@@ -309,12 +342,17 @@ def train_grader(
     settings: Settings,
     nn: dict[str, dict] | None = None,
     probes: dict[str, ProbeSet] | None = None,
+    centering: str = "edge",
 ) -> GraderBundle:
     """Train the grader on one row per physical-card group, chosen by held-out balanced accuracy.
 
     ``nn`` maps an encoder name (``"dinov3"``, ``"siglip"``) to a ``nested_outputs``-style
     dict keyed by fold id and ``"final"``; each frame is aligned to ``manifest``'s rows.
+    ``centering`` picks where ``centering_*_dev`` comes from (``"edge"``: slice 1's border
+    measurement, ``"align"``: artwork alignment, which also fills ``CENTERING_EXTRA``);
+    the choice is carried in ``GraderBundle.centering`` and saved with the bundle.
     """
+    _check_centering(centering)
     manifest = manifest.reset_index(drop=True)
     nn = nn or {}
 
@@ -326,7 +364,8 @@ def train_grader(
         fold_values = rows["fold"].dropna()
         if fold_values.empty:
             continue
-        features = listing_features(rows)
+        features = listing_features(rows, centering=centering)
+        features.update(_back_centering(rows, centering))
         ok, _ = coverage(features)
         if not ok:
             continue
@@ -367,7 +406,7 @@ def train_grader(
     classes = sorted({float(g) for g in np.unique(grades)})
     n_per_grade = {g: int((grades == g).sum()) for g in GRADES}
 
-    X_measure = pd.DataFrame([r["features"] for r in records], columns=FEATURE_COLUMNS)
+    X_measure = pd.DataFrame([r["features"] for r in records], columns=MEASURE_COLUMNS)
 
     def _nn_matrix(encoder: str, key) -> pd.DataFrame:
         frames = nn[encoder]
@@ -486,4 +525,5 @@ def train_grader(
         classes=classes,
         metrics=metrics,
         version=_utc_date(),
+        centering=centering,
     )

@@ -365,8 +365,18 @@ def _align_nested(nested: dict, table: pd.DataFrame, manifest: pd.DataFrame) -> 
 
 
 @app.command()
-def train_grader() -> None:
+def train_grader(
+    centering: str = typer.Option(
+        "align", "--centering", help="centering features: 'align' (artwork alignment) or 'edge' (borders)"
+    ),
+    tag: str = typer.Option(
+        "", "--tag", help="suffix for the output directory: grader-{version}-{tag}"
+    ),
+) -> None:
     """Stage 11: train the 8/9/10 grader with network variants and save the bundle."""
+    if centering not in ("edge", "align"):
+        typer.echo(f"unsupported --centering {centering!r}: use 'edge' or 'align'", err=True)
+        raise typer.Exit(2)
     settings: Settings = get_settings()
     from cardlab.embed import _load_index, _load_vectors, _model_dir
     from cardlab.grader import train_grader as _train_grader
@@ -393,8 +403,9 @@ def train_grader() -> None:
     if not nn:
         typer.echo("no cached embeddings; training the measure-only grader")
 
-    bundle = _train_grader(manifest, settings, nn=nn, probes=probes)
-    out_dir = settings.guard_write(settings.models_dir / f"grader-{bundle.version}")
+    bundle = _train_grader(manifest, settings, nn=nn, probes=probes, centering=centering)
+    name = f"grader-{bundle.version}" + (f"-{tag}" if tag else "")
+    out_dir = settings.guard_write(settings.models_dir / name)
     bundle.save(out_dir)
     typer.echo(f"grader: {out_dir}")
     typer.echo(json.dumps(bundle.metrics, indent=2, default=str))

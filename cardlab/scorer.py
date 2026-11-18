@@ -30,6 +30,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from cardlab.centering_listing import listing_centering
 from cardlab.config import Settings
 from cardlab.regions import REGION_NAMES, SharpnessRefs, build_sharpness_refs
 
@@ -39,6 +40,8 @@ REGION_FEATURES = [
 ]
 
 _SIDES = ("front", "back")
+#: where ``centering_*_dev`` comes from: slice 1's border edge, or artwork alignment.
+_CENTERING_MODES = ("edge", "align")
 _CORNERS = ("corner_tl", "corner_tr", "corner_bl", "corner_br")
 _EDGES = ("edge_t", "edge_l", "edge_r", "edge_b")
 _HOLDERS = ("none", "sleeve", "toploader", "slab")
@@ -114,7 +117,7 @@ def _gradable_regions(features: dict, side: str) -> int:
     )
 
 
-def listing_features(tiles: pd.DataFrame) -> dict[str, float]:
+def listing_features(tiles: pd.DataFrame, centering: str = "edge") -> dict[str, float]:
     """One feature vector for the manifest rows of a single listing.
 
     Per side and region, the sharpest gradable tile supplies the six region
@@ -123,7 +126,19 @@ def listing_features(tiles: pd.DataFrame) -> dict[str, float]:
     (NaN when no front photo has measurable centering); ``holder_*`` comes from
     that same photo when it exists, else from the sharpest front photo so the
     holder is never silently dropped.
+
+    ``centering`` picks where the two front centering deviations come from:
+    ``"edge"`` (default) is slice 1's border measurement and is byte-for-byte the
+    slice 1 output; ``"align"`` uses the photo
+    ``centering_listing.listing_centering`` picks (highest alignment confidence).
+    Every other feature is identical in both modes, and any other mode raises
+    ``ValueError``.
     """
+    if centering not in _CENTERING_MODES:
+        raise ValueError(
+            f"cardlab.scorer.listing_features: unknown centering mode {centering!r}; "
+            "use 'edge' or 'align'"
+        )
     features: dict[str, float] = {c: float("nan") for c in FEATURE_COLUMNS}
 
     back = _is_back_series(tiles)
@@ -159,6 +174,11 @@ def listing_features(tiles: pd.DataFrame) -> dict[str, float]:
         holder = _holder_str(rep.get("holder"))
         for name in _HOLDERS:
             features[f"holder_{name}"] = 1.0 if holder == name else 0.0
+
+    if centering == "align":
+        aligned = listing_centering(tiles)
+        features["centering_lr_dev"] = _abs_dev(aligned["front_lr"])
+        features["centering_tb_dev"] = _abs_dev(aligned["front_tb"])
 
     features["n_gradable"] = float(max(
         _gradable_regions(features, "front"),
