@@ -22,6 +22,8 @@ import numpy as np
 import pandas as pd
 
 from cardlab.anomaly import score_tiles
+from cardlab.centering import CTR_COLUMNS, CenteringResult, measure_centering
+from cardlab.centering_refs import CenteringRefs, load_centering_refs
 from cardlab.config import Settings
 from cardlab.measure import Measurement, measure_photo
 from cardlab.pristine import PristineRef, load_pristine
@@ -45,6 +47,9 @@ STAGE3_COLUMNS = [
 #: computed by registration (their single writing stage) and carried forward here.
 MEASURED_CARRY = ["holder", "is_back", "register_quality", "register_reason", "register_method", "identity_score"]
 
+#: every per-photo measurement column ``measured.parquet`` carries from stages 3-4.
+MEASURED_COLUMNS = STAGE3_COLUMNS + CTR_COLUMNS
+
 #: one row per photo and region in ``tiles.parquet`` / ``scores.parquet``.
 TILE_COLUMNS = [
     "photo_id", "card_id", "tile_name", "canonical_box", "native_box", "px",
@@ -62,15 +67,26 @@ class PhotoResult:
     ``meas`` is ``None`` and ``tiles`` is empty when registration failed; the tile
     dicts carry ``tile_row``'s keys and are graded later by ``run`` (gradability
     needs the corpus-wide sharpness references, which ``process_photo`` cannot know).
+    ``ctr`` is the centering measurement, ``None`` only when the photo was not
+    registered at all.
     """
     reg: Registration
     meas: Measurement | None
     tiles: list[dict]
+    ctr: CenteringResult | None = None
 
 
 def _floats(values: np.ndarray) -> list[float]:
     """A numpy array (4 x 2 quad or 3 x 3 warp) as a flat list of Python floats."""
     return [float(v) for v in np.asarray(values, dtype=np.float64).reshape(-1)]
+
+
+def empty_ctr_columns(reason: str) -> dict:
+    """Every ``CTR_COLUMNS`` key for a photo with no centering measurement."""
+    return CenteringResult(
+        side=None, lr=None, tb=None, borders_mm=None, method=None, confidence=None,
+        reason=reason, affine=None, rot180=False, ms=0.0,
+    ).columns()
 
 
 def process_photo(
@@ -80,29 +96,38 @@ def process_photo(
     settings: Settings,
     grader_hint: str | None = None,
     segmenter=None,
+    centering_refs: CenteringRefs | None = None,
 ) -> PhotoResult:
-    """Register, measure and cut the nine regions of one photo."""
+    """Register, measure, cut and centre the one photo (nine regions)."""
     reg = register_photo(
         img, pristine, holder_hint, settings, grader_hint=grader_hint, segmenter=segmenter
     )
-    return _photo_from_registration(img, reg, pristine, settings)
+    return _photo_from_registration(
+        img, reg, pristine, settings, centering_refs=centering_refs
+    )
 
 
 def _photo_from_registration(
-    img: np.ndarray, reg: Registration, pristine: PristineRef | None, settings: Settings
+    img: np.ndarray,
+    reg: Registration,
+    pristine: PristineRef | None,
+    settings: Settings,
+    centering_refs: CenteringRefs | None = None,
 ) -> PhotoResult:
-    """Measure and cut one already-registered photo (or keep a failed registration)."""
+    """Measure, cut and centre one already-registered photo (or keep a failed registration)."""
     if reg.quad is None:
-        return PhotoResult(reg, None, [])
+        return PhotoResult(reg, None, [], None)
     meas = measure_photo(img, reg, pristine, settings)
     tiles = [tile_row(tile, meas) for tile in cut_regions(img, reg, settings)]
-    return PhotoResult(reg, meas, tiles)
+    ctr = measure_centering(img, reg, pristine, centering_refs, settings)
+    return PhotoResult(reg, meas, tiles, ctr)
 
 
 def photo_columns(result: PhotoResult) -> dict:
-    """The stage 2 and 3 columns for one photo, as a single flat dict."""
+    """The stage 2, 3 and centering columns for one photo, as a single flat dict."""
     reg = result.reg
     meas = result.meas
+    ctr = result.ctr
     return {
         "quad_xy": _floats(reg.quad) if reg.quad is not None else None,
         "warp_matrix": _floats(reg.warp) if reg.warp is not None else None,
@@ -124,6 +149,7 @@ def photo_columns(result: PhotoResult) -> dict:
         "silhouette_dev_mm": meas.silhouette_dev_mm if meas is not None else None,
         "border_kind": meas.border_kind if meas is not None else None,
         "color_cast": meas.color_cast if meas is not None else None,
+        **(ctr.columns() if ctr is not None else empty_ctr_columns("not_registered")),
     }
 
 
@@ -134,12 +160,18 @@ def photo_columns(result: PhotoResult) -> dict:
 
 _WORKER_SETTINGS: Settings | None = None
 _WORKER_PRISTINE: dict[str, PristineRef] = {}
+_WORKER_CENTERING: CenteringRefs | None = None
 
 
-def _init_worker(settings: Settings, pristine_refs: dict[str, PristineRef]) -> None:
-    global _WORKER_SETTINGS, _WORKER_PRISTINE
+def _init_worker(
+    settings: Settings,
+    pristine_refs: dict[str, PristineRef],
+    centering_refs: CenteringRefs | None = None,
+) -> None:
+    global _WORKER_SETTINGS, _WORKER_PRISTINE, _WORKER_CENTERING
     _WORKER_SETTINGS = settings
     _WORKER_PRISTINE = pristine_refs
+    _WORKER_CENTERING = centering_refs
 
 
 def _read_image(local_path: object) -> np.ndarray | None:
@@ -175,7 +207,8 @@ def _process_task(task: tuple) -> tuple[int, dict, list[dict]]:
         else:
             pristine = _WORKER_PRISTINE.get(card_id)
             result = process_photo(
-                img, pristine, holder_hint, _WORKER_SETTINGS, grader_hint=grader_hint
+                img, pristine, holder_hint, _WORKER_SETTINGS, grader_hint=grader_hint,
+                centering_refs=_WORKER_CENTERING,
             )
     except Exception as exc:  # noqa: BLE001 - flag, never drop
         print(
@@ -262,6 +295,7 @@ def _empty_stage_columns() -> tuple[dict, dict, dict, dict]:
     reg = {c: None for c in STAGE2_COLUMNS}
     meas = {c: None for c in STAGE3_COLUMNS}
     meas["centering_measurable"] = False
+    meas.update(empty_ctr_columns("not_registered"))
     carry = {c: None for c in MEASURED_CARRY}
     agg = {"sharpness": None, "glare_frac": None, "gradable": False, "gradable_reason": None}
     return reg, meas, carry, agg
@@ -334,6 +368,7 @@ def _second_pass(
     pristine_refs: dict,
     settings: Settings,
     segmenter,
+    centering_refs: CenteringRefs | None = None,
 ) -> None:
     """Run the segmentation fallback over rules-rejected photos, cached by sha256.
 
@@ -392,7 +427,9 @@ def _second_pass(
                     img, pristine, entry.get("holder", "unknown"), quad,
                     register_method="sam",
                 )
-                result = _photo_from_registration(img, reg, pristine, settings)
+                result = _photo_from_registration(
+                    img, reg, pristine, settings, centering_refs=centering_refs
+                )
                 results[i] = (photo_columns(result), result.tiles)
                 continue
         except Exception as exc:  # noqa: BLE001 - a cached quad must not abort the run
@@ -413,7 +450,7 @@ def _second_pass(
         try:
             result = process_photo(
                 img, pristine, holder_hints[i], settings,
-                grader_hint=graders[i], segmenter=segmenter,
+                grader_hint=graders[i], segmenter=segmenter, centering_refs=centering_refs,
             )
         except Exception as exc:  # noqa: BLE001 - flag, never drop (second pass)
             print(
@@ -491,6 +528,7 @@ def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[
     card_ids = corpus["card_id"].tolist() if "card_id" in corpus.columns else [None] * n
     graders = corpus["grader"].tolist() if "grader" in corpus.columns else [None] * n
     pristine_refs = _load_pristine_refs(corpus, settings)
+    centering_refs = load_centering_refs(settings)
 
     # Pass 1 over photos: register, measure and cut every region row.
     tasks = []
@@ -503,7 +541,7 @@ def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[
     results: list[tuple[dict, list[dict]] | None] = [None] * n
     if tasks:
         if workers == 0:
-            _init_worker(settings, pristine_refs)
+            _init_worker(settings, pristine_refs, centering_refs)
             for task in tasks:
                 index, columns, tiles = _process_task(task)
                 results[index] = (columns, tiles)
@@ -511,14 +549,15 @@ def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[
             with ProcessPoolExecutor(
                 max_workers=workers,
                 initializer=_init_worker,
-                initargs=(settings, pristine_refs),
+                initargs=(settings, pristine_refs, centering_refs),
             ) as executor:
                 for index, columns, tiles in executor.map(_process_task, tasks):
                     results[index] = (columns, tiles)
 
     if segmenter is not None:
         _second_pass(
-            corpus, results, card_ids, holder_hints, graders, pristine_refs, settings, segmenter
+            corpus, results, card_ids, holder_hints, graders, pristine_refs, settings,
+            segmenter, centering_refs=centering_refs,
         )
 
     # Assemble every tile row (still ungraded) and the per-photo maps gradability
@@ -573,7 +612,7 @@ def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[
         else:
             columns, _ = result
             reg_cols = {c: columns[c] for c in STAGE2_COLUMNS}
-            meas_cols = {c: columns[c] for c in STAGE3_COLUMNS}
+            meas_cols = {c: columns[c] for c in MEASURED_COLUMNS}
             carry = {c: columns[c] for c in MEASURED_CARRY}
             agg = _photo_aggregates(
                 photo_tiles.get(str(row["photo_id"]), []), columns["register_reason"]

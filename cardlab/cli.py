@@ -35,6 +35,7 @@ from cardlab.grader import GraderBundle
 from cardlab.ingest import run as ingest_run
 from cardlab.pristine import load_pristine
 from cardlab.qc import write_qc
+from cardlab.recenter import run as recenter_run
 from cardlab.register import from_row
 from cardlab.regcheck import registration_check, write_registration_audit
 from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
@@ -666,6 +667,44 @@ def centering_refs(
     )
     typer.echo(f"refs: {settings.centering_refs_path}")
     typer.echo(f"back image: {settings.back_reference_path}")
+
+
+@app.command()
+def recenter(
+    workers: int | None = typer.Option(
+        None, "--workers", help="worker processes (1 runs in this process)"
+    ),
+) -> None:
+    """Stage 3: refill the ctr_* centering columns from the stored registrations."""
+    settings = get_settings()
+    try:
+        path = recenter_run(settings, workers=workers)
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    measured = pd.read_parquet(path)
+
+    measured_ok = measured["ctr_reason"].isna()
+
+    def share(mask) -> float:
+        total = int(mask.sum())
+        return float((mask & measured_ok).sum()) / total if total else 0.0
+
+    front = measured["ctr_side"] == "front"
+    back = measured["ctr_side"] == "back"
+    typer.echo(f"recentered: {path}")
+    typer.echo(f"photos: {len(measured)}")
+    typer.echo(
+        f"front measured: {share(front):.1%} "
+        f"({int((front & measured_ok).sum())}/{int(front.sum())})"
+    )
+    typer.echo(
+        f"back measured: {share(back):.1%} "
+        f"({int((back & measured_ok).sum())}/{int(back.sum())})"
+    )
+    typer.echo("ctr_reason counts:")
+    for reason, count in measured.loc[~measured_ok, "ctr_reason"].value_counts().items():
+        typer.echo(f"  {reason}: {count}")
 
 
 @app.command()

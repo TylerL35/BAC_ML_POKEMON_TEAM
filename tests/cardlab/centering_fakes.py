@@ -8,12 +8,15 @@ back canon is a direct ``cv2.resize`` of the rendered back with a 4 mm frame.
 from __future__ import annotations
 
 import cv2
+import numpy as np
+import pandas as pd
 
-from cardlab.centering_refs import CenteringRefs
+from cardlab.centering_refs import CenteringRefs, save_centering_refs
+from cardlab.config import Settings
 from cardlab.geometry import native_size
 from cardlab.pristine import CANON_H, CANON_W, from_image
 from cardlab.register import Registration
-from cardlab.synth import render_card, to_asset
+from cardlab.synth import place, render_card, render_miscut, to_asset
 
 
 def _frame_mm(ref) -> tuple[float, float, float, float]:
@@ -55,3 +58,47 @@ def reg_from_scene(scene, is_back: bool | None) -> Registration:
         register_reason=None,
         register_method="fake",
     )
+
+
+def write_tiny_corpus(tmp_path) -> Settings:
+    """A tiny on-disk data root: one good photo, one ingest failure, one missing file.
+
+    Writes the synthetic pristine reference (``pristine/sv01/001.webp``), ``REFS_SYN``
+    through ``save_centering_refs``, the good photo and a 3-row ``measured.parquet``
+    that carries its registration geometry (``quad_xy``) the way a real one does not,
+    so ``recenter`` can be exercised without a full pipeline run.
+    """
+    settings = Settings(_env_file=None, data_root=tmp_path)
+    (settings.pristine_dir / "sv01").mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(settings.pristine_dir / "sv01" / "001.webp"), to_asset(render_card()))
+    save_centering_refs(REFS_SYN, settings)
+
+    settings.photos_dir.mkdir(parents=True, exist_ok=True)
+    scene = place(render_miscut((1.0, -0.5)))
+    good = settings.photos_dir / "good.png"
+    cv2.imwrite(str(good), scene.image)
+    missing = settings.photos_dir / "gone.png"
+
+    quad = [float(v) for v in np.asarray(scene.quad, dtype=np.float64).reshape(-1)]
+    native_w, native_h = native_size(scene.quad)
+    common = {
+        "card_id": "sv01-001",
+        "card_set_id": "sv01",
+        "card_local_id": "001",
+        "quad_xy": quad,
+        "native_w": native_w,
+        "native_h": native_h,
+        "is_back": False,
+        "holder": "unknown",
+        "register_quality": 1.0,
+    }
+    rows = [
+        {"photo_id": "x:1:0", "local_path": str(good), "ingest_ok": True, "keep_me": 1},
+        {"photo_id": "x:2:0", "local_path": str(good), "ingest_ok": False, "keep_me": 2},
+        {"photo_id": "x:3:0", "local_path": str(missing), "ingest_ok": True, "keep_me": 3},
+    ]
+    settings.measured_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([{**common, **row} for row in rows]).to_parquet(
+        settings.measured_path, index=False
+    )
+    return settings

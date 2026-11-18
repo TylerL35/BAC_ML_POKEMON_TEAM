@@ -30,6 +30,8 @@ import numpy as np
 import pandas as pd
 
 from cardlab.anomaly import score_tiles
+from cardlab.centering import CTR_COLUMNS
+from cardlab.centering_refs import CenteringRefs, load_centering_refs
 from cardlab.collect import image_urls
 from cardlab.config import Settings
 from cardlab.fetch import fetch_urls
@@ -59,6 +61,7 @@ _TILE_COLUMNS = [
     "sharpness", "glare_frac", "whitening_frac", "outline_dev_mm",
     "centering_lr", "centering_tb", "centering_measurable", "centering_reason",
     "px_per_mm", "holder", "register_quality", "register_reason",
+    *CTR_COLUMNS,
 ]
 
 _SIDES = ("front", "back")
@@ -167,6 +170,7 @@ def _tile_rows(
     settings: Settings,
     segmenter=None,
     grader_hint: str | None = None,
+    centering_refs: CenteringRefs | None = None,
 ) -> tuple[list[dict], list]:
     """``process_photo`` every image, then flatten the (ungraded) tiles into rows."""
     results = [
@@ -177,6 +181,7 @@ def _tile_rows(
             settings,
             grader_hint=grader_hint,
             segmenter=segmenter,
+            centering_refs=centering_refs,
         )
         for img in images
     ]
@@ -201,6 +206,7 @@ def _tile_rows(
                 "holder": columns["holder"],
                 "register_quality": columns["register_quality"],
                 "register_reason": columns["register_reason"],
+                **{column: columns[column] for column in CTR_COLUMNS},
             })
     return rows, results
 
@@ -465,6 +471,10 @@ def score_photos(
     card_id = resolve_card(title, cards)
     in_scope = card_id is not None
     pristine = _load_pristine(card_id, cards, settings) if card_id is not None else None
+    # The stage 3 centering references are set-wide: loaded once, absent on a root
+    # that has not run `cardlab centering-refs` (every ctr_reason is then
+    # "no_reference", exactly as in the batch pipeline).
+    centering_refs = load_centering_refs(settings)
 
     if not images:
         return _empty_result(
@@ -472,7 +482,8 @@ def score_photos(
         )
 
     rows, results = _tile_rows(
-        images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint
+        images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint,
+        centering_refs=centering_refs,
     )
 
     # Drop-to-unrecognised: when the title resolved a card but no front photo
@@ -482,7 +493,8 @@ def score_photos(
         in_scope = False
         pristine = None
         rows, results = _tile_rows(
-            images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint
+            images, pristine, settings, segmenter=segmenter, grader_hint=grader_hint,
+            centering_refs=centering_refs,
         )
 
     for row in rows:
