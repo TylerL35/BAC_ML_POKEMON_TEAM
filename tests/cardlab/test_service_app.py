@@ -9,6 +9,7 @@ network are touched.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -43,6 +44,24 @@ def _sleeping_run_job(job_id, store, ctx, segmenter=None, client=None, downloade
 
 def _raise_run_job(job_id, store, ctx, segmenter=None, client=None, downloader=None):
     raise RuntimeError("child dies before the job is marked running")
+
+
+#: a card_id no real job uses; the worker-child stand-in below exits 1 for it, so
+#: the retry test can make one specific child "always exit 1".
+_CRASH_CARD_ID = "crash-me"
+#: the real runner, captured at import time before any monkeypatch, so the crash
+#: stand-in can still run the other queued job through to ``done``.
+_REAL_RUN_JOB = runner.run_job
+
+
+def _crash_marker_then_run_real(job_id, store, ctx, segmenter=None, client=None, downloader=None):
+    """Child entry: exit 1 for the crash job, else run the real runner to ``done``."""
+    if store.read(job_id)["job"]["input"].get("card_id") == _CRASH_CARD_ID:
+        os._exit(1)
+    _REAL_RUN_JOB(
+        job_id, store, ctx,
+        segmenter=FakeSegmenter([]), client=client, downloader=downloader,
+    )
 
 
 def _runtime(tmp_path):
@@ -401,9 +420,46 @@ def test_worker_child_startup_failure_marks_failed(tmp_path, monkeypatch):
         time.sleep(0.1)
 
     assert job["status"] == "failed"
-    assert job["reason"] == "error: worker_process"
+    assert job["reason"] == "worker_crashed"
     assert job["step"] is None
+    assert job["attempts"] == 2
     jsonschema.validate(store.read(job_id), SCHEMA)
+
+
+def test_worker_crash_retries_once_then_next_job_runs(tmp_path, monkeypatch):
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    ctx = _runtime(tmp_path)
+    ctx.settings.segment_fallback = False
+    store = _store(tmp_path)
+    crash_id = store.create(
+        "photos", _CRASH_CARD_ID, None, [("front.jpg", _jpg_bytes(synthetic_photo()))]
+    )
+    next_id = store.create(
+        "photos", CARD_ID, None, [("front.jpg", _jpg_bytes(synthetic_photo()))]
+    )
+
+    monkeypatch.setattr(runner, "run_job", _crash_marker_then_run_real)
+    create_app(ctx, store, start_worker=True, job_timeout_s=30)
+
+    deadline = time.time() + 60
+    crash_job = next_job = None
+    while time.time() < deadline:
+        crash_job = store.read(crash_id)["job"]
+        next_job = store.read(next_id)["job"]
+        if crash_job["status"] == "failed" and next_job["status"] == "done":
+            break
+        time.sleep(0.1)
+
+    assert crash_job["status"] == "failed"
+    assert crash_job["reason"] == "worker_crashed"
+    assert crash_job["attempts"] == 2
+    assert crash_job["step"] is None
+    jsonschema.validate(store.read(crash_id), SCHEMA)
+
+    assert next_job["status"] == "done"
+    assert next_job["attempts"] == 1
+    jsonschema.validate(store.read(next_id), SCHEMA)
 
 
 def test_restart_recovers_running(tmp_path):

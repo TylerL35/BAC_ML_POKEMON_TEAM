@@ -58,6 +58,7 @@
         "reason": { "type": ["string", "null"] },
         "created": { "type": "string" },
         "updated": { "type": "string" },
+        "attempts": { "type": "integer", "minimum": 0 },
         "timings_s": { "$ref": "#/$defs/timings" },
         "input": { "$ref": "#/$defs/input" }
       }

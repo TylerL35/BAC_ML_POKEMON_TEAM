@@ -64,7 +64,13 @@ def _bool(value: object) -> bool:
 
 
 def empty_result(job: dict) -> dict:
-    """A fresh result: every top-level key present, nothing graded yet."""
+    """A fresh result: every top-level key present, nothing graded yet.
+
+    The ``job`` block is carried through untouched.  The worker records how many
+    times it has dispatched the job in ``job["attempts"]``; a job that has never
+    been dispatched has no ``attempts`` key yet (equivalently, 0 attempts), so a
+    freshly created result starts without one.
+    """
     return {
         "schema_version": SCHEMA_VERSION,
         "job": job,

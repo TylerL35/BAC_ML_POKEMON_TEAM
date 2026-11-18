@@ -5,8 +5,10 @@ endpoints, accepts a grading job either as uploaded photos or as an eBay listing
 URL, and exposes each job's result document and the pictures the runner wrote.
 One daemon thread drains the oldest ``queued`` job at a time and runs it in a
 ``multiprocessing`` ``spawn`` child so a crashed grader can never take the web
-process down with it; a child that hangs past ``job_timeout_s`` is terminated and
-the job is marked ``failed`` / ``timeout``.
+process down with it; a child that exits non-zero is re-queued once and, on a
+second crash, failed as ``worker_crashed`` (keeping its step), while a child that
+hangs past ``job_timeout_s`` is terminated and the job is marked ``failed`` /
+``timeout`` (no retry).
 
 Nothing here reads a dotenv file: the eBay keys come from the process environment
 (via ``RuntimeContext``, which builds its ``Settings`` with ``_env_file=None``),
@@ -125,23 +127,31 @@ def _mark_failed(store: JobStore, job_id: str, reason: str) -> None:
         pass
 
 
-def _mark_failed_after_child_exit(store: JobStore, job_id: str) -> None:
-    """After a non-zero child exit, fail the job it was working on.
+def _handle_child_crash(store: JobStore, job_id: str, attempts: int) -> None:
+    """After a non-zero child exit: re-queue once, then fail as ``worker_crashed``.
 
     A child can die before ``run_job`` marks the job ``running`` (building the
-    segmenter or the eBay client happens inside ``_child_entry`` first); that job
-    is still ``queued`` and must also end ``failed``, not be re-picked forever.
-    A job the child already finished (``done`` or ``failed``) is left alone.
+    segmenter or the eBay client happens inside ``_child_entry`` first) or
+    segfault part-way through a step.  ``attempts`` is the count
+    :meth:`JobStore.mark_dispatched` wrote just before this dispatch: the first
+    crash sends the job back to ``queued`` for one retry, and the second crash
+    fails it with reason ``worker_crashed``, keeping whatever ``step`` it had
+    (``set_status`` already keeps the step on a ``failed`` transition).  A job the
+    child already finished (``done`` or ``failed``) is left alone.
     """
     try:
         job = store.read(job_id)["job"]
     except KeyError:
         return
-    if job.get("status") in ("queued", "running"):
-        try:
-            store.set_status(job_id, "failed", reason="error: worker_process")
-        except KeyError:
-            pass
+    if job.get("status") not in ("queued", "running"):
+        return
+    try:
+        if attempts < 2:
+            store.set_status(job_id, "queued")
+        else:
+            store.set_status(job_id, "failed", reason="worker_crashed")
+    except KeyError:
+        pass
 
 
 def _worker_loop(
@@ -166,6 +176,13 @@ def _worker_loop(
             time.sleep(_WORKER_IDLE_S)
             continue
 
+        # Record the dispatch before the child starts: ``job.attempts`` is how the
+        # worker knows whether a crashing child has already used its one retry.
+        try:
+            attempts = store.mark_dispatched(job_id)
+        except KeyError:
+            continue  # the job vanished between next_queued and here
+
         # Look the runner up through the module attribute at dispatch time, never at
         # import time: a test can monkeypatch ``cardlab.service.runner.run_job`` with a
         # module-level stand-in and the ``spawn`` child picks it up by reference.
@@ -181,7 +198,7 @@ def _worker_loop(
             process.join()
             _mark_failed(store, job_id, "timeout")
         elif process.exitcode != 0:
-            _mark_failed_after_child_exit(store, job_id)
+            _handle_child_crash(store, job_id, attempts)
             time.sleep(_WORKER_IDLE_S)
 
 

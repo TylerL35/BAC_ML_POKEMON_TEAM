@@ -293,6 +293,20 @@ class JobStore:
         job["updated"] = _utc_now().isoformat()
         self.write(job_id, result)
 
+    def mark_dispatched(self, job_id: str) -> int:
+        """Record one worker dispatch and return the new attempt count.
+
+        ``job.attempts`` counts how many times the worker has handed this job to a
+        child process.  A freshly created job has never been dispatched, so the key
+        is absent (equivalently, 0 attempts); the first dispatch writes ``1``.  The
+        worker uses the returned count to give a crashed child exactly one retry.
+        """
+        result = self.read(job_id)
+        attempts = int(result["job"].get("attempts", 0)) + 1
+        result["job"]["attempts"] = attempts
+        self.write(job_id, result)
+        return attempts
+
     # ------------------------------------------------------------------- reading
     def read(self, job_id: str) -> dict:
         """The job's result; ``KeyError`` when there is no such job."""
