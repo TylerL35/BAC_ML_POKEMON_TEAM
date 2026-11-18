@@ -433,6 +433,87 @@ more (6 vs 2), so `settings.sam_checkpoint` is set to `facebook/sam2.1-hiera-sma
 
 ## Task 13: Final run, results and the stage 3 recommendation
 
+### Live run
+
+`.venv/bin/cardlab dataset && .venv/bin/cardlab qc` after the adoption (manifest 121,068 rows / 13,452
+photos, 7,462 labels, folds 19/19/19/18/18, `leak check: PASS`), `cardlab embed --model dinov3`
+(DINOv3 only — SigLIP deferred, see Task 9), `cardlab train-grader`, then five real listings scored.
+
+| Measure | Slice 1 | Stage 2 |
+|---|---|---|
+| PSA listings with a usable photo, by grade (8 / 9 / 10), mismatch excluded | 22 (3 / 8 / 11) | **1,960 (288 / 1,056 / 616)** |
+| Registration overall; focus photos; slabs; slabs by grader | 43.2 %; —; 40.7 %; — | **66.0 %; 73.7 %; 69.9 %; PSA 68.4 %** |
+| PSA 8/9/10 listings flagged as another set (Task 5a) | — | **842 of 3,082 (27.3 %)** |
+| Slab benchmark share (Task 5b, 200 real failed slabs) | — | **0.66 (132/200)** |
+| Registration method share (rules / rules_v1 / direct / segmentation) | 100 / 0 / 0 / 0 % | **47.9 / 5.6 / 41.9 / 4.7 %** |
+| Correctness check (rules v2; segmentation) | — | **PASS on per-holder parity (owner ruling R19); `sam` bucket PASS** |
+| Centering measurable, registered plain-border photos | 1.2 % | **21.6 % (target 70 %, missed)** |
+| Held-out exact and balanced accuracy, per variant | error 0.64 vs 0.73 | measure **0.348 / 0.343**; measure+dinov3 **0.441 / 0.363** |
+| Confusion table of the saved grader (measure) | — | 8→8 50, 8→9 46, 8→10 38; 9→8 154, 9→9 179, 9→10 148; 10→8 74, 10→9 91, 10→10 65 |
+| Within-one accuracy | — | 0.867 (measure) · **0.930 (measure+dinov3)** |
+| 10-vs-not accuracy; baseline | — | 0.585 (measure) · 0.634 (measure+dinov3); always-9 baseline 0.569 |
+| Balanced accuracy, slab vs non-slab test photos (and their n) | — | measure 0.342 (n=805) / 0.366 (n=40); meas+dinov3 **0.364 (n=805)** / 0.342 (n=40) |
+| Variant saved, and why | — | **`measure`** — `measure+dinov3` was only **+1.99 points** balanced (0.3625 vs 0.3426), under the unchanged +3-point keep rule |
+| Embedding throughput | — | DINOv3 frozen on `mps`: 39,404 region vectors for 9,199 photos in ~11 min (~60 vectors/s) |
+| eBay calls used | — | 3,689 of 4,800 on 2026-11-17 |
+
+### Did the network earn its place? No.
+
+The frozen DINOv3 arm improved held-out exact accuracy from 0.348 to 0.441 and within-one from 0.867 to
+0.930, but its **balanced** accuracy — the metric the keep rule uses, so that 8s count as much as 10s —
+rose only from 0.3426 to 0.3625, i.e. **+1.99 points against a +3-point requirement**. Per the rule, the
+measurements-only grader is saved and the network did not earn its place. The seen-versus-unseen gap is
+also a warning: the DINOv3 variant scores 0.968 exact on cards it trained on against 0.441 held out, which
+is the artwork-leakage diagnostic the design asks for, not a result to trust.
+
+The saved grader distinguishes 8 / 9 / 10 only weakly on cards it never saw (balanced 0.34, exact 0.35,
+within-one 0.87), so the honest reading is that stage 2 fixed *registration* — which is what the labels
+were missing — and did not yet fix *grading*. That is what the 22 → 1,960 usable labelled listings are for.
+
+### Five real listings scored (`score`, saved grader, segmentation fallback on)
+
+| Listing | Truth | `score` | `p8` / `p9` / `p10` | `interval` | method |
+|---|---|---|---|---|---|
+| bare card, sv01-253 hyper rare | ungraded | 9.9 | 0.000 / 0.131 / 0.869 | [10, 10] | rules |
+| sleeve, sv01-253 | ungraded | 9.0 | 0.357 / 0.273 / 0.370 | [8, 10] | rules |
+| toploader, single-photo listing | ungraded | 9.0 | 0.064 / 0.829 / 0.107 | [9, 9] | rules |
+| PSA 10 slab | PSA 10 | 9.3 | 0.111 / 0.448 / 0.440 | [9, 10] | rules |
+| PSA 8 slab | PSA 8 | 9.0 | 0.213 / 0.613 / 0.174 | [8, 9] | direct |
+
+All five return `can_tell: true` with `trained_range [8, 10]` and the new keys (`p8`/`p9`/`p10`,
+`register_methods`, per-region `regions` with `nn_grade`). The PSA 10 slab scored 9.3 and the PSA 8 slab
+9.0 — directionally right about the 10, wrong about the 8, consistent with the held-out confusion table.
+Outputs: `.superpowers/sdd/2026-11-17-cardlab-stage-2/logs/task12/score_*.json`.
+
+### Stage 3 gate
+
+| Gate | Target | Stage 2 |
+|---|---|---|
+| PSA-labelled physical cards | 3,000 | **1,409** (47 %) |
+| sv01 cards covered | 60 | **93** (155 %) |
+| Cards per grade (8 / 9 / 10) | 500 each | **223 / 765 / 421** — 8s short (45 %), 10s short (84 %) |
+
+**Recommendation: more collection before fine-tuning.** The cards-covered gate is met outright, but the
+labelled-card count is under half the target and grade 8 is the binding shortage (223 of 500). The next
+cheapest step is graded-first collection aimed at PSA 8 slabs (the class the grader most confuses: only
+50 of 134 held-out 8s were called 8), not a fine-tuning project. SigLIP 2 as a comparison arm also needs
+either a faster machine or a smaller input size before it can be part of the stage 3 evidence.
+
+---
+
+## Task 9 live: DINOv3 embeddings done; SigLIP 2 deferred (owner decision)
+
+- **DINOv3 ConvNeXt-Tiny (frozen, mps):** 9,199 photos → **39,404 region vectors** in
+  `embeddings/facebook_dinov3-convnext-tiny-pretrain-lvd1689m/`. First live attempt crashed with no
+  vectors (`measured.parquet` lacks the registration columns `from_row` needs); fixed in `193875d`
+  (`run()` joins `registered.parquet`, the CLI handles an empty index cleanly) and re-run successfully.
+- **SigLIP 2: DEFERRED by the owner.** The 1,500-photo chunk did not finish in 36 minutes on this Mac
+  (an earlier full run sat at 0 % CPU for an hour after loading weights), so the comparison arm is
+  dropped for stage 2. The partial `embeddings/google_siglip2-base-patch16-384/` stub (16 vectors from
+  a 2-photo smoke run) was deleted. Consequence: the Task 11 comparison is `measure` versus
+  `measure+dinov3` only; there is no `measure+siglip` variant, and the keep rule is unchanged
+  (+3 balanced-accuracy points). Recorded in Task 13's table.
+
 ---
 
 ## Task 9: Region embeddings (code; live embedding runs deferred)
