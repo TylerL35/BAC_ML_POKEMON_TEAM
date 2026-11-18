@@ -314,8 +314,8 @@ def summarize(measured: pd.DataFrame, settings: Settings) -> dict:
                 consistent += 1
     consistency = consistent / consistency_listings if consistency_listings else 0.0
 
-    if len(psa_measured) and grade_num.nunique() > 1:
-        y = (grade_num == 10).astype(int)
+    y = (grade_num == 10).astype(int)
+    if len(psa_measured) and y.nunique() > 1:
         auc_10_vs_not = float(roc_auc_score(y, -off_num))
     else:
         auc_10_vs_not = None

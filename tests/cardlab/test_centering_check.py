@@ -73,6 +73,15 @@ def test_summarize_numbers():
     assert s["targets"]["psa10_worse_than_60"]["pass"] is False
 
 
+def test_auc_10_vs_not_is_none_without_any_psa10(recwarn):
+    """A corpus with PSA 8 and 9 listings but no PSA 10 is single-class."""
+    frame = _frame()
+    frame = frame.loc[frame["grade_raw"].isin([8.0, 9.0])].reset_index(drop=True)
+    s = summarize(frame, Settings(_env_file=None))
+    assert s["auc_10_vs_not"] is None
+    assert [w for w in recwarn if issubclass(w.category, UserWarning)] == []
+
+
 def test_suggest_align_min():
     assert suggest_align_min(np.full(100, 0.1)) == 0.5
     assert suggest_align_min(np.full(100, 0.734)) == 0.74
