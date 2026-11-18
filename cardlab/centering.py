@@ -80,17 +80,18 @@ def align_to_reference(
     photo_grey = cv2.resize(photo_grey, (w_h, h_h), interpolation=cv2.INTER_AREA)
     photo_grey = cv2.GaussianBlur(photo_grey, (0, 0), 1.0)
 
-    # Occlusion mask for the ECC input: bright glare (LAB L > 245) and dark
-    # coverings such as a finger or sticker (LAB L < 30) are dilated so their
-    # blurred edges are ignored, and their grey values are replaced with the
-    # median of the rest so they cannot bias the match.
+    # Glare occlusion mask for the first ECC input: bright glare (LAB L > 245)
+    # is dilated so its blurred edges are ignored, and its grey values are
+    # replaced with the median of the rest so they cannot bias the match.
     photo_half_bgr = cv2.resize(photo_canon, (w_h, h_h), interpolation=cv2.INTER_AREA)
     lab_l = cv2.cvtColor(photo_half_bgr, cv2.COLOR_BGR2LAB)[..., 0]
-    occluded = (lab_l > 245) | (lab_l < 30)
-    occluded = cv2.dilate(occluded.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
-    if occluded.any() and not occluded.all():
-        photo_grey[occluded] = float(np.median(photo_grey[~occluded]))
-    ecc_mask = np.where(~occluded, 255, 0).astype(np.uint8)
+    glare = cv2.dilate(
+        (lab_l > 245).astype(np.uint8), np.ones((7, 7), np.uint8)
+    ).astype(bool)
+    photo_work = photo_grey.copy()
+    if glare.any() and not glare.all():
+        photo_work[glare] = float(np.median(photo_grey[~glare]))
+    ecc_mask = np.where(~glare, 255, 0).astype(np.uint8)
 
     # Art window on the reference (half res): inside the frame plus 2 % of each
     # dimension.
@@ -102,7 +103,7 @@ def align_to_reference(
     y0i, y1i = int(round(y0)), int(round(y1))
 
     ref_window = ref_grey[y0i:y1i, x0i:x1i]
-    photo_window = photo_grey[y0i:y1i, x0i:x1i]
+    photo_window = photo_work[y0i:y1i, x0i:x1i]
 
     # Coarse translational estimate from phase correlation.
     win_h, win_w = ref_window.shape
@@ -110,29 +111,82 @@ def align_to_reference(
     shift, _ = cv2.phaseCorrelate(ref_window, photo_window, hanning)
     sx, sy = float(shift[0]), float(shift[1])
 
-    # Fine affine refinement. The warp maps the reference-window's coordinates
-    # (window-local, anchored at (x0i, y0i) in the half-res reference) onto the
-    # half-res photo.
+    # First fine affine refinement. The warp maps the reference-window's
+    # coordinates (window-local, anchored at (x0i, y0i) in the half-res
+    # reference) onto the half-res photo.
     warp = np.array(
         [[1.0, 0.0, x0i + sx], [0.0, 1.0, y0i + sy]], dtype=np.float32
     )
     criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-5)
     try:
         ret = cv2.findTransformECC(
-            ref_window, photo_grey, warp, cv2.MOTION_AFFINE, criteria, ecc_mask, 5
+            ref_window, photo_work, warp, cv2.MOTION_AFFINE, criteria, ecc_mask, 5
         )
     except cv2.error:
         return Alignment(np.eye(2, 3, dtype=np.float64), 0.0, 1.0)
 
     # cv2.findTransformECC returns (correlation, warp_matrix).
-    correlation = float(ret[0])
-    a = np.asarray(ret[1], dtype=np.float64)
-    m = a[:, :2]
-    t = a[:, 2]
+    correlation = float(ret[0])  # confidence is the first pass's ECC value
+    first = np.asarray(ret[1], dtype=np.float64)
+    final = first
+
+    # Residual second pass: mask whatever the first alignment cannot explain,
+    # then refine the affine again with those pixels excluded. The first affine
+    # maps window-local -> photo coordinates, so WARP_INVERSE_MAP brings the
+    # photo back into the window's frame.
+    outlier_frac = 0.0
+    photo_frame = photo_grey  # original grey values, before any masking
+    warped_photo = cv2.warpAffine(
+        photo_frame,
+        first.astype(np.float32),
+        (win_w, win_h),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+    )
+    z_photo = (warped_photo - warped_photo.mean()) / (warped_photo.std() + 1e-6)
+    z_ref = (ref_window - ref_window.mean()) / (ref_window.std() + 1e-6)
+    residual = np.abs(z_photo - z_ref)
+    mad = float(np.median(np.abs(residual - np.median(residual))))
+    outlier = residual > (float(np.median(residual)) + 4.0 * 1.4826 * mad)
+    outlier_frac = float(outlier.mean())
+
+    if outlier_frac <= 0.30:
+        # Warp the outlier mask forward onto the photo's coordinate frame and
+        # combine it with the glare mask; masked pixels are set to the median of
+        # the rest before the second ECC refinement.
+        outlier_photo = cv2.warpAffine(
+            outlier.astype(np.uint8),
+            first.astype(np.float32),
+            (w_h, h_h),
+            flags=cv2.INTER_NEAREST,
+        ).astype(bool)
+        outlier_photo = cv2.dilate(
+            outlier_photo.astype(np.uint8), np.ones((7, 7), np.uint8)
+        ).astype(bool)
+        occluded = glare | outlier_photo
+        photo_work2 = photo_grey.copy()
+        if occluded.any() and not occluded.all():
+            photo_work2[occluded] = float(np.median(photo_grey[~occluded]))
+        ecc_mask2 = np.where(~occluded, 255, 0).astype(np.uint8)
+        second_warp = first.copy()
+        try:
+            ret2 = cv2.findTransformECC(
+                ref_window,
+                photo_work2,
+                second_warp.astype(np.float32),
+                cv2.MOTION_AFFINE,
+                criteria,
+                ecc_mask2,
+                5,
+            )
+            final = np.asarray(ret2[1], dtype=np.float64)
+        except cv2.error:
+            pass  # keep the first affine
 
     # Fold into the full-res reference -> photo affine:
     #   p -> 2 * A * (p / 2 - (x0i, y0i))
     anchor = np.array([x0i, y0i], dtype=np.float64)
+    m = final[:, :2]
+    t = final[:, 2]
     affine = np.empty((2, 3), dtype=np.float64)
     affine[:, :2] = m
     affine[:, 2] = 2.0 * (t - m @ anchor)

@@ -42,6 +42,13 @@ def test_covered_art_still_measures():  # Review Focus 3: finger / sticker over 
     _, got, truth = _run(render_miscut((-0.7, 0.6)), image_fn=cover)
     assert max(abs(g - t) for g, t in zip(_lr_tb(got), _lr_tb(truth))) <= 0.01
 
+def test_skin_coloured_cover_still_measures():
+    def cover(scene):
+        img = scene.image.copy(); x, y = scene.quad[0].astype(int)
+        img[y + 500:y + 760, x + 150:x + 560] = (120, 150, 200); return img
+    _, got, truth = _run(render_miscut((-0.7, 0.6)), image_fn=cover)
+    assert max(abs(g - t) for g, t in zip(_lr_tb(got), _lr_tb(truth))) <= 0.01
+
 def test_back_shift():
     _, got, truth = _run(render_miscut((0.8, -0.6), back=True), ref=BACK, frame=B_FRAME, angle_deg=-7.0)
     assert max(abs(g - t) for g, t in zip(_lr_tb(got), _lr_tb(truth))) <= 0.01
