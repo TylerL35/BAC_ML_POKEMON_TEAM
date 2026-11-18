@@ -1,5 +1,23 @@
 # cardlab Stage 3 — centering results
 
+## Question for the owner
+
+Task 7 is finished and the build is **stopped here** per steering 08:15 ET. The live numbers say the
+alignment is sound and the centring it reports is limited by two things outside it, in order of size:
+
+1. **The `edge` fallback has no plausibility guard.** It produced a ratio of −0.355 and a negative border
+   among 1,342 rows, and it accounts for 181 of the 202 PSA 10 outliers. Dropping it takes
+   `psa10_worse_than_60` from 55.0 % to 19.1 % and consistency from 0.107 to 0.562. **Guard it (reject
+   out-of-range ratios and negative borders, never fall back when `is_back` disagrees), or turn it off?**
+2. **The registration quad is the remaining error** — on slabs it sits on the slab, on some front photos it
+   clips a card edge; ~0.5 mm of quad error is ~10 points of centring. That is stage 2 registration work
+   (a card-inside-slab search like Task 5b), not centring code.
+
+**One decision needed from you:** which of the two to do next, and whether the edge fallback should be
+guarded or disabled in the meantime. Nothing in this branch is changed pending your answer.
+
+---
+
 ## Summary (read this first)
 
 **The measure works on backs and on clean fronts, but the front path does not yet carry the grader.**
