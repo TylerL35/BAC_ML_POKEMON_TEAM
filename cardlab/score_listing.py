@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -454,6 +455,8 @@ def score_photos(
     segmenter=None,
     encoder=None,
     strict_set: bool = False,
+    card_id: str | None = None,
+    on_step: Callable[[str, dict], None] | None = None,
 ) -> dict:
     """Score one listing's photos; ``images`` is a list of BGR arrays.
 
@@ -462,14 +465,32 @@ def score_photos(
     encoder the grader's network variant would otherwise create for itself. An other-set
     title (``cardlab.sources.other_set_title``) warns by default and refuses only when
     ``strict_set`` is true.
+
+    ``card_id`` overrides ``resolve_card`` (an unknown id raises ``ValueError``), and
+    ``on_step``, when given, receives the ``"card"``, ``"registered"`` and ``"regions"``
+    checkpoints in that order as grading proceeds.
     """
     is_grader = isinstance(bundle, GraderBundle)
     with_nn = is_grader and bundle.probes is not None and bundle.embed_model is not None
     grader_hint = _title_grader(title)
     title_other_set, other_warning = _other_set_info(title)
 
-    card_id = resolve_card(title, cards)
+    if card_id is not None:
+        if cards is None or len(cards) == 0 or card_id not in set(cards["card_id"].astype(str)):
+            raise ValueError(f"unknown card_id: {card_id}")
+    else:
+        card_id = resolve_card(title, cards)
     in_scope = card_id is not None
+    if on_step is not None:
+        on_step(
+            "card",
+            {
+                "card_id": card_id,
+                "in_scope": in_scope,
+                "title_other_set": title_other_set,
+                "warning": other_warning,
+            },
+        )
     pristine = _load_pristine(card_id, cards, settings) if card_id is not None else None
     # The stage 3 centering references are set-wide: loaded once, absent on a root
     # that has not run `cardlab centering-refs` (every ctr_reason is then
@@ -497,6 +518,9 @@ def score_photos(
             centering_refs=centering_refs,
         )
 
+    if on_step is not None:
+        on_step("registered", {"results": results, "card_id": card_id})
+
     for row in rows:
         gradable, reason = region_gradable(
             row, row["register_quality"], row["px_per_mm"], card_id,
@@ -510,6 +534,9 @@ def score_photos(
 
     tiles = pd.DataFrame(rows) if rows else pd.DataFrame(columns=_TILE_COLUMNS)
     tiles = score_tiles(tiles)
+
+    if on_step is not None:
+        on_step("regions", {"tiles": tiles})
 
     centering, holder = _centering_and_holder(tiles)
     regions = _regions(tiles, with_nn)
