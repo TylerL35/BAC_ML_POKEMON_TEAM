@@ -1,0 +1,72 @@
+{
+  "after": {
+    "10": 638,
+    "8": 295,
+    "9": 1068,
+    "registered_photos": 11587,
+    "total_8_9_10": 2001
+  },
+  "before": {
+    "10": 616,
+    "8": 288,
+    "9": 1056,
+    "registered_photos": 11452,
+    "total_8_9_10": 1960
+  },
+  "calls_used": 492,
+  "new_listings": 1723,
+  "new_photos": 185,
+  "new_rows": 4350,
+  "outcome": "complete",
+  "stages": [
+    {
+      "ledger_after": 96,
+      "returncode": 0,
+      "seconds": 73,
+      "stage": "collect --graded --refresh",
+      "tail": "browse rows written: 193 | cards searched: 93 x 5 pages (graded sweep, refreshed) | eBay calls used today: 96 of 4800"
+    },
+    {
+      "ledger_after": 444,
+      "returncode": 0,
+      "seconds": 297,
+      "stage": "collect --refresh",
+      "tail": "browse rows written: 4157 | cards searched: 93 x 5 pages (general sweep, refreshed) | eBay calls used today: 444 of 4800"
+    },
+    {
+      "ledger_after": 492,
+      "returncode": 0,
+      "seconds": 26,
+      "stage": "galleries",
+      "tail": "gallery item calls made: 48 | eBay calls used today: 492 of 4800"
+    },
+    {
+      "ledger_after": 492,
+      "returncode": 0,
+      "seconds": 13,
+      "stage": "fetch --limit-per-card 25",
+      "tail": "photos: 18142 rows, 185 new files |   ok: 18142 | pristine: 93 rows, 0 new files |   ok: 93"
+    },
+    {
+      "ledger_after": 492,
+      "returncode": 0,
+      "seconds": 7,
+      "stage": "ingest",
+      "tail": "corpus: 171367 rows -> /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/corpus.parquet |   ingest_ok: 18523 |   ingest_reason no_url: 1 |   ingest_reason not_fetched: 152843 |   duplicate_of set: 990"
+    },
+    {
+      "ledger_after": 492,
+      "returncode": 0,
+      "seconds": 1184,
+      "stage": "process",
+      "tail": "  multi_card: 393 |   not_convex: 319 |   holder_no_inner_quad: 221 |   angle: 94 |   area: 37 |   no_foreground: 4"
+    },
+    {
+      "ledger_after": 492,
+      "returncode": 0,
+      "seconds": 12,
+      "stage": "dataset",
+      "tail": "  psa_grade: 5513 |   other_grade: 2078 | labels by label_source_rank: |   1: 7591 | cards with >= 30 gradable photos: 93 | leak check: PASS"
+    }
+  ]
+}

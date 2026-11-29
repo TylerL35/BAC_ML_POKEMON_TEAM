@@ -1,0 +1,59 @@
+dataset: group 6 spans cards sv01-015, sv01-019, sv01-023, sv01-032, sv01-038, sv01-041, sv01-043, sv01-045, sv01-054, sv01-061, sv01-065, sv01-076, sv01-080, sv01-081, sv01-086, sv01-088, sv01-096, sv01-109, sv01-118, sv01-122, sv01-123, sv01-124, sv01-125, sv01-131, sv01-134, sv01-142, sv01-143, sv01-153, sv01-158, sv01-164, sv01-189, sv01-190, sv01-199, sv01-201, sv01-202, sv01-204, sv01-208, sv01-209, sv01-211, sv01-213, sv01-214, sv01-217, sv01-218, sv01-220, sv01-223, sv01-226, sv01-227, sv01-228, sv01-229, sv01-230, sv01-232, sv01-233, sv01-235, sv01-236, sv01-239, sv01-240, sv01-241, sv01-242, sv01-243, sv01-244, sv01-245, sv01-247, sv01-248, sv01-249, sv01-250, sv01-252, sv01-253, sv01-254, sv01-255, sv01-257
+dataset: group 12 spans cards sv01-227, sv01-253
+dataset: group 31 spans cards sv01-081, sv01-253
+dataset: group 78 spans cards sv01-227, sv01-253
+dataset: group 80 spans cards sv01-015, sv01-253
+dataset: group 106 spans cards sv01-253, sv01-254
+dataset: group 169 spans cards sv01-247, sv01-254
+dataset: group 182 spans cards sv01-124, sv01-254
+dataset: group 184 spans cards sv01-124, sv01-254
+dataset: group 210 spans cards sv01-124, sv01-254
+dataset: group 227 spans cards sv01-231, sv01-254
+dataset: group 249 spans cards sv01-231, sv01-254
+dataset: group 259 spans cards sv01-201, sv01-254
+dataset: group 293 spans cards sv01-231, sv01-254
+dataset: group 295 spans cards sv01-247, sv01-254
+dataset: group 446 spans cards sv01-232, sv01-255
+dataset: group 921 spans cards sv01-124, sv01-254
+dataset: group 926 spans cards sv01-124, sv01-254
+dataset: group 964 spans cards sv01-254, sv01-255
+dataset: group 1063 spans cards sv01-249, sv01-253
+dataset: group 1293 spans cards sv01-244, sv01-254
+dataset: group 1444 spans cards sv01-200, sv01-255
+dataset: group 1740 spans cards sv01-199, sv01-204, sv01-258
+dataset: group 1884 spans cards sv01-015, sv01-023, sv01-043, sv01-054, sv01-061, sv01-076, sv01-080, sv01-106, sv01-124, sv01-142, sv01-153, sv01-164
+dataset: group 3443 spans cards sv01-023, sv01-038, sv01-041, sv01-054, sv01-061, sv01-080, sv01-109, sv01-118, sv01-122, sv01-124, sv01-125, sv01-134, sv01-143, sv01-153, sv01-164, sv01-190
+dataset: group 5210 spans cards sv01-054, sv01-061, sv01-096, sv01-109, sv01-122, sv01-134, sv01-189
+dataset: group 13661 spans cards sv01-189, sv01-190
+dataset: group 15536 spans cards sv01-202, sv01-220
+dataset: group 16106 spans cards sv01-204, sv01-205, sv01-206, sv01-211, sv01-212, sv01-214, sv01-224, sv01-225, sv01-245, sv01-251
+dataset: group 16178 spans cards sv01-204, sv01-213
+dataset: group 17093 spans cards sv01-207, sv01-239
+dataset: group 17222 spans cards sv01-019, sv01-032, sv01-038, sv01-054, sv01-061, sv01-076, sv01-080, sv01-086, sv01-134, sv01-208, sv01-222, sv01-228, sv01-246
+dataset: group 17745 spans cards sv01-210, sv01-240
+dataset: group 17815 spans cards sv01-210, sv01-239
+dataset: group 17838 spans cards sv01-210, sv01-213, sv01-245
+dataset: group 18366 spans cards sv01-212, sv01-214
+dataset: group 19758 spans cards sv01-216, sv01-235, sv01-237, sv01-239, sv01-240, sv01-241, sv01-244, sv01-248
+dataset: group 20246 spans cards sv01-218, sv01-222
+dataset: group 20899 spans cards sv01-218, sv01-219, sv01-221
+dataset: group 25767 spans cards sv01-222, sv01-233
+dataset: group 27697 spans cards sv01-238, sv01-251
+dataset: group 33783 spans cards sv01-019, sv01-153
+dataset: group 33791 spans cards sv01-019, sv01-032, sv01-054, sv01-061, sv01-080, sv01-134, sv01-153, sv01-208, sv01-222
+dataset: group 33827 spans cards sv01-038, sv01-054, sv01-061, sv01-080, sv01-134, sv01-208, sv01-222
+dataset: group 33838 spans cards sv01-038, sv01-061
+dataset: group 33999 spans cards sv01-080, sv01-189, sv01-256
+dataset: group 34435 spans cards sv01-153, sv01-235
+dataset: group 34913 spans cards sv01-245, sv01-248, sv01-250
+manifest: 122409 rows, 13601 photos -> /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/dataset/manifest.parquet
+labels: 7591 rows -> /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/dataset/labels.parquet
+groups: 63533 physical, 4834 in the manifest
+by_card folds: 0: 19, 1: 19, 2: 19, 3: 18, 4: 18
+labels by label_type:
+  psa_grade: 5513
+  other_grade: 2078
+labels by label_source_rank:
+  1: 7591
+cards with >= 30 gradable photos: 93
+leak check: PASS

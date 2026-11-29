@@ -1,0 +1,5 @@
+corpus: 171367 rows -> /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/corpus.parquet
+  ingest_ok: 18523
+  ingest_reason no_url: 1
+  ingest_reason not_fetched: 152843
+  duplicate_of set: 990

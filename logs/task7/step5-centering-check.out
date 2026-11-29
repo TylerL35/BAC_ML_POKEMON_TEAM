@@ -1,0 +1,8 @@
+centering check: /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/dataset/centering_check.html
+json: /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/dataset/centering_check.json
+  coverage_front: FAIL
+  coverage_back: PASS
+  psa10_worse_than_60: FAIL
+  grades_separate: FAIL
+  consistency: FAIL
+  timing_p95_ms: FAIL

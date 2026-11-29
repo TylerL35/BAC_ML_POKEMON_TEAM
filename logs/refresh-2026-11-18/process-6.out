@@ -1,0 +1,94 @@
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.
+  warnings.warn(
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in divide
+  ret = ret.dtype.type(ret / rcount)
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/numpy/_core/_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+fetched single photos: 17533
+registered (register_quality >= 0.6): 66.1%
+measurable centering: 14.7%
+gradable: 59.6%
+holder counts:
+  slab: 8393
+  none: 2868
+  unknown: 2559
+  sleeve: 1961
+  toploader: 1752
+register_reason counts:
+  (ok): 13601
+  cut_off: 2454
+  aspect: 410
+  multi_card: 393
+  not_convex: 319
+  holder_no_inner_quad: 221
+  angle: 94
+  area: 37
+  no_foreground: 4

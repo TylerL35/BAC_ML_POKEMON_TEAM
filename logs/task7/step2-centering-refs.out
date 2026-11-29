@@ -1,0 +1,10 @@
+front references: 93
+front frame raw (L R T B): 2.34 2.40 2.34 2.34 mm
+front frame symmetric (L R T B): 2.37 2.37 2.34 2.34 mm
+back photos selected: 300 (of the top 300 by px_per_mm)
+back frame raw (L R T B): 3.20 3.20 3.75 3.57 mm
+back frame symmetric (L R T B): 3.20 3.20 3.66 3.66 mm
+backs rotated: 13, dropped: 3, used: 297
+back photos skipped: 0 missing/unreadable, 0 without registration geometry
+refs: /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/pristine/centering_refs.json
+back image: /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/pristine/back_reference.png

@@ -1,0 +1,67 @@
+[2026-11-18 01:39:09 ET] refresh job armed
+[2026-11-18 01:39:09 ET] waiting 85 min until 03:05 EST
+[2026-11-18 01:49:09 ET] waiting 75 min until 03:05 EST
+[2026-11-18 01:59:09 ET] waiting 65 min until 03:05 EST
+[2026-11-18 02:09:09 ET] waiting 55 min until 03:05 EST
+[2026-11-18 02:19:09 ET] waiting 45 min until 03:05 EST
+[2026-11-18 02:29:09 ET] waiting 35 min until 03:05 EST
+[2026-11-18 02:39:09 ET] waiting 25 min until 03:05 EST
+[2026-11-18 02:49:09 ET] waiting 15 min until 03:05 EST
+[2026-11-18 02:59:09 ET] waiting 5 min until 03:05 EST
+[2026-11-18 03:04:59 ET] waiting 0 min until 03:05 EST
+[2026-11-18 03:05:00 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 7910, "limit": 5000, "remaining": 0, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:10:01 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:15:02 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:20:03 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:25:04 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:30:05 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:35:06 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:40:06 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:45:07 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:50:08 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 03:55:09 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:00:09 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:03:00 ET] NOTE (owner's assistant, not this script): this job cannot start. Its quota check reads "remaining" at the API level, but eBay nests it under resources[].rates[] (buy.browse shows remaining 5000 since 03:10). It will stop at 05:05 ET with "no quota headroom". Fix and restart per docs/superpowers/STEERING.md, note "2026-11-18 03:30 ET — URGENT".
+[2026-11-18 04:03:00 ET] NOTE (owner's assistant): same pointer, second line so `tail -2` shows it.
+[2026-11-18 04:05:11 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:10:11 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:15:12 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:18:07 EST] restarted after fixing the quota health check (walked api.resources[].rates[] for buy.browse)
+[2026-11-18 04:18:07 ET] refresh job armed
+[2026-11-18 04:18:07 ET] refresh job armed
+[2026-11-18 04:18:08 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:18:08 ET] getRateLimits browse: {"status": 200, "browse": [{"apiContext": "buy", "apiName": "Browse", "apiVersion": "v1", "resources": [{"name": "buy.browse", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}, {"name": "buy.browse.item.bulk", "rates": [{"count": 0, "limit": 5000, "remaining": 5000, "reset": "2026-11-19T08:00:00.000Z", "timeWindow": 86400}]}]}]}
+[2026-11-18 04:18:09 ET] post-reset probe: 200 {"href":"https://api.ebay.com/buy/browse/v1/item_summary/search?q=Pikachu+025%2F198+PSA&limit=1&category_ids=183454&offset=0","total":0,"limit":1,"offset":0}
+[2026-11-18 04:18:09 ET] post-reset probe: 200 {"href":"https://api.ebay.com/buy/browse/v1/item_summary/search?q=Pikachu+025%2F198+PSA&limit=1&category_ids=183454&offset=0","total":0,"limit":1,"offset":0}
+[2026-11-18 04:18:10 ET] before: {"raw_sv01_rows": 164250, "raw_distinct_listings": 63597, "gallery_rows": 3044, "photo_files": 17348, "ledger": {"2026-11-18": 1}, "usable": {"8": 288, "9": 1056, "10": 616, "total_8_9_10": 1960, "registered_photos": 11452}, "corpus_rows": 167017, "corpus_distinct_listings": 65133, "corpus_distinct_photos": 167017}
+[2026-11-18 04:18:10 ET] before: {"raw_sv01_rows": 164250, "raw_distinct_listings": 63597, "gallery_rows": 3044, "photo_files": 17348, "ledger": {"2026-11-18": 1}, "usable": {"8": 288, "9": 1056, "10": 616, "total_8_9_10": 1960, "registered_photos": 11452}, "corpus_rows": 167017, "corpus_distinct_listings": 65133, "corpus_distinct_photos": 167017}
+[2026-11-18 04:18:10 ET] START collect --graded --refresh (ledger 1)
+[2026-11-18 04:18:10 ET] START collect --graded --refresh (ledger 1)
+[2026-11-18 04:19:24 ET] END collect --graded --refresh rc=0 73s ledger=96
+[2026-11-18 04:19:24 ET] END collect --graded --refresh rc=0 73s ledger=96
+[2026-11-18 04:19:24 ET] START collect --refresh (ledger 96)
+[2026-11-18 04:19:24 ET] START collect --refresh (ledger 96)
+[2026-11-18 04:24:21 ET] END collect --refresh rc=0 297s ledger=444
+[2026-11-18 04:24:21 ET] END collect --refresh rc=0 297s ledger=444
+[2026-11-18 04:24:21 ET] START galleries (ledger 444)
+[2026-11-18 04:24:21 ET] START galleries (ledger 444)
+[2026-11-18 04:24:48 ET] END galleries rc=0 26s ledger=492
+[2026-11-18 04:24:48 ET] END galleries rc=0 26s ledger=492
+[2026-11-18 04:24:48 ET] START fetch --limit-per-card 25 (ledger 492)
+[2026-11-18 04:24:48 ET] START fetch --limit-per-card 25 (ledger 492)
+[2026-11-18 04:25:01 ET] END fetch --limit-per-card 25 rc=0 13s ledger=492
+[2026-11-18 04:25:01 ET] END fetch --limit-per-card 25 rc=0 13s ledger=492
+[2026-11-18 04:25:01 ET] START ingest (ledger 492)
+[2026-11-18 04:25:01 ET] START ingest (ledger 492)
+[2026-11-18 04:25:09 ET] END ingest rc=0 7s ledger=492
+[2026-11-18 04:25:09 ET] END ingest rc=0 7s ledger=492
+[2026-11-18 04:25:09 ET] START process (ledger 492)
+[2026-11-18 04:25:09 ET] START process (ledger 492)
+[2026-11-18 04:44:54 ET] END process rc=0 1184s ledger=492
+[2026-11-18 04:44:54 ET] END process rc=0 1184s ledger=492
+[2026-11-18 04:44:54 ET] START dataset (ledger 492)
+[2026-11-18 04:44:54 ET] START dataset (ledger 492)
+[2026-11-18 04:45:07 ET] END dataset rc=0 12s ledger=492
+[2026-11-18 04:45:07 ET] END dataset rc=0 12s ledger=492
+[2026-11-18 04:45:08 ET] COMPLETE calls=492 before={'8': 288, '9': 1056, '10': 616, 'total_8_9_10': 1960, 'registered_photos': 11452} after={'8': 295, '9': 1068, '10': 638, 'total_8_9_10': 2001, 'registered_photos': 11587}
+[2026-11-18 04:45:08 ET] COMPLETE calls=492 before={'8': 288, '9': 1056, '10': 616, 'total_8_9_10': 1960, 'registered_photos': 11452} after={'8': 295, '9': 1068, '10': 638, 'total_8_9_10': 2001, 'registered_photos': 11587}

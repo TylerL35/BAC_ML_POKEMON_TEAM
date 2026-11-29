@@ -1,0 +1,9 @@
+recentered: /Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/measured.parquet
+photos: 171367
+front measured: 40.8% (4799/11753)
+back measured: 91.3% (725/794)
+ctr_reason counts:
+  not_registered: 157766
+  low_alignment: 5059
+  implausible_shift: 1964
+  low_resolution: 1054

@@ -1,0 +1,19 @@
+{
+  "corpus_distinct_listings": 66856,
+  "corpus_distinct_photos": 171367,
+  "corpus_rows": 171367,
+  "gallery_rows": 3092,
+  "ledger": {
+    "2026-11-18": 492
+  },
+  "photo_files": 17533,
+  "raw_distinct_listings": 65320,
+  "raw_sv01_rows": 168600,
+  "usable": {
+    "10": 638,
+    "8": 295,
+    "9": 1068,
+    "registered_photos": 11587,
+    "total_8_9_10": 2001
+  }
+}

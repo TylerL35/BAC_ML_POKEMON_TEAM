@@ -1,0 +1,156 @@
+/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/BAC_ML_POKEMON_TEAM/.venv/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.
+  warnings.warn(
+{
+  "score": null,
+  "interval": null,
+  "trained_range": [
+    8.0,
+    10.0
+  ],
+  "can_tell": false,
+  "reason": "0 of 9 regions gradable: register",
+  "label_basis": null,
+  "regions": {
+    "front:corner_tl": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:corner_tr": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:corner_bl": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:corner_br": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:edge_t": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:edge_l": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:edge_r": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:edge_b": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "front:surface_art": {
+      "gradable": false,
+      "reason": "register",
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:corner_tl": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:corner_tr": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:corner_bl": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:corner_br": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:edge_t": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:edge_l": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:edge_r": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:edge_b": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    },
+    "back:surface_art": {
+      "gradable": false,
+      "reason": null,
+      "photo": null,
+      "anomaly_border": null,
+      "anomaly_silhouette": null
+    }
+  },
+  "centering": {
+    "unmeasurable": "low_resolution"
+  },
+  "holder": "none",
+  "card_id": "sv01-253",
+  "in_scope": true,
+  "p8": null,
+  "p9": null,
+  "p10": null,
+  "register_methods": [
+    "sam",
+    "rules_v1"
+  ],
+  "title_other_set": false,
+  "warnings": []
+}

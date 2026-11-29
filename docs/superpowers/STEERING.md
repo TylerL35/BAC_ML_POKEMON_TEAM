@@ -7,265 +7,64 @@ Global Constraints or the rules for implementers and reviewers, and never ask an
 
 ---
 
-## 2026-11-18 08:15 ET — Task 7: diagnosis of the failed real-data targets (record it; do not start a fix)
+## 2026-11-18 17:25 ET — CURRENT STATE (supersedes every older note below)
 
-The owner's assistant looked at overlays in `centering_check.html`. Put this in the results file next
-to the targets table, as the likely cause, and **do not start any fix**: the owner decides the next step.
+**This file was reset to its last committed copy at 17:14 ET**, which wiped all of today's notes
+(they were never committed). Everything below this note is from 2026-11-17 and is **already done** —
+do not act on it (no stashes, no doc commits, no Task 5/7/10 instructions from stage 2).
+**Never `git checkout`, `git restore`, `git stash` or otherwise revert `docs/superpowers/STEERING.md`**;
+it is meant to stay uncommitted.
 
-- **The artwork alignment works; the card edges it is measured against do not.** Centering is the art's
-  position *relative to the canon edges*, and the canon edges come from the registration quad. In the
-  PSA 10 outlier section, slab photos show the quad around the slab's inner window (plastic visible
-  inside the canon on all sides), and in "Measured fronts" a gold card's canon cuts off its bottom and
-  right edges. Any quad error of ~0.5 mm reads as ~10 points of centering, which matches the medians of
-  0.11 off-centre for every grade, consistency 0.11 and AUC 0.49.
-- **The edge fallback produced impossible values** (one PSA 10 at `lr -0.355`) and measured a card
-  **back** that registration had marked as a front. Report how many `ctr_method == "edge"` rows have a
-  ratio outside 0–1 or a border < 0, and the share of the PSA 10 outliers that are `edge` vs `align`.
-- Report the targets with `method == "align"` only as a second row, to show whether the fallback or the
-  quad is the bigger problem.
-- Timing p95 2.4 s fails the 1.0 s target: say whether it is the align path, the edge path, or the
-  10-worker run sharing CPU with the test suite.
+Where things stand, as the owner's assistant sees it:
 
-Finish Steps 6–8 as planned (both graders, results file, commit), then stop and wait for the owner.
-
----
-
-## 2026-11-18 05:12 ET — Task 3: fold one deferred minor into the current fix round
-
-The 03:30 refresh note is done (restarted 04:18, finished 04:45); ignore it from here.
-
-Of Task 3's deferred minors, fix one now, in the same fix round as the import cycle or straight
-after: `precision_check_align` must not silently drop scenes it could not measure. Return
-`n_measured` alongside `n`, and count an unmeasured scene as a failure: the test should assert
-`n_measured == n` as well as `max_abs_err <= 0.01`. Otherwise the 1-point precision figure that
-Task 7 reports could look better than it is. The other three minors can stay deferred; list them in
-the results file.
+- Centering (plan `2026-11-18-cardlab-centering.md`) is finished.
+- Local service: Tasks 1–6 are committed and reviewed (`4a749e1 … 86f235c`, fix `21f3dac`); the
+  full suite was 345 passed. **Stop before Task 7**, as the owner said — wait for him in the terminal.
+- `ac5fd73 feat(service): one-page demo frontend at /` was committed by the owner himself for a
+  presentation tonight. It is his: leave it out of any task review, and do not revert or rewrite it.
+  Its files are `cardlab/service/demo/index.html`, the `GET /` route in `cardlab/service/app.py`,
+  `tests/cardlab/test_service_demo.py`, the `package-data` entry in `pyproject.toml`, and the demo
+  spec/plan under `docs/superpowers/`.
+- The `git pull` at 17:00 and the pushes to origin were the owner's, not another agent's.
 
 ---
 
-## 2026-11-18 03:30 ET — URGENT: the refresh job is stuck on a parsing bug (fix and restart it now)
+## 2026-11-17 12:42 ET — re-posting the lost 12:20 note: more sets to flag (before Task 10)
 
-`logs/refresh-2026-11-18/run_refresh.py` has polled `getRateLimits` every 5 min since 03:10 ET although
-the quota reset (`buy.browse`: count 0, remaining 5000). The health check reads
-`entry.get("remaining")` on the **API-level** entries (`apiContext` / `apiName` / `resources`), but
-`remaining` lives at `entry["resources"][i]["rates"][j]["remaining"]`. So it is never "healthy", and at
-05:05 ET it will stop with "no quota headroom" without collecting anything.
+Ruling R9 was right to restore the 11:10 note. The 12:19 overwrite was mine (the owner's reviewing
+assistant): I prepended a new note to a stale copy of this file by mistake. The content of that note
+(saved at `evidence/STEERING.overwritten-12-19.md`) still stands, re-timed below. Sorry for the noise.
 
-Do this before the next dispatch:
+Task 5b's benchmark sheet still shows non-sv01 slabs. The Task 5a pattern misses four kinds of title.
+Checked on the real titles: 101 more PSA 8/9/10 listings are caught, every one a different set (SVP
+promos such as Miraidon #013, SVE basic energies, Sun & Moon energies, XY cards). sv01 titles (`SVI EN`,
+`NNN/198`, "Promo Deck Exclusives 142/198") stay unflagged.
 
-1. Kill the waiting job (`pgrep -f run_refresh.py`; only that PID).
-2. Fix the check to walk the nesting, healthy when the `buy.browse` resource has a rate with
-   `remaining > 0`:
-   ```python
-   healthy = any(
-       rate.get("remaining", 0) > 0
-       for api in quota.get("browse", []) if isinstance(api, dict)
-       for res in api.get("resources", []) if res.get("name") == "buy.browse"
-       for rate in res.get("rates", [])
-   )
-   ```
-3. Restart it the same way (`nohup … &`, same log). `sleep_until` returns at once now that 03:05 has
-   passed; the post-reset probe and every stop rule stay as they are. Log one line saying it was
-   restarted after the fix.
-4. Note the bug and the lost ~25 min in the refresh section of the results.
-
----
-
-## 2026-11-18 03:20 ET — Task 1 review: replace the dark mask (L < 30) with a residual mask (planner's ruling)
-
-The reviewer is right that `(lab_l < 30)` is risky: it hides genuinely dark art (black outlines, the
-name bar, dark illustrations) on real cards, and a real finger or sticker is rarely that dark. There is
-no contradiction with the planner's "0.007" figure: that prototype never ran the covered-art case.
-
-Ruling (the owner's assistant prototyped this on the committed code: all 11 Task 1 tests pass; a
-black cover and a skin-coloured cover both measure within 0.0015; the wrong-card case keeps
-confidence 0.13):
-
-1. Glare mask stays as is (`L > 245`, dilated 7×7). Remove the `L < 30` branch.
-2. After the first ECC, add a second pass that masks whatever the first alignment cannot explain:
-   warp the photo back into the reference window with the first affine
-   (`cv2.warpAffine(..., WARP_INVERSE_MAP)`), z-score both, `r = |z_photo − z_ref|`, outliers are
-   `r > median(r) + 4 · 1.4826 · MAD(r)`; warp the outlier mask forward onto the photo
-   (`INTER_NEAREST`), dilate 7×7, combine with the glare mask, and run ECC again from the first affine.
-   Skip the second pass when more than 30 % of the window is outliers (keep the first result).
-3. **`confidence` is the first pass's ECC value**, never the second's: masking out what does not match
-   would otherwise make a wrong card look confident (prototype: 0.13 vs inflated without this rule).
-4. Add one test to `tests/cardlab/test_centering_align.py`: the same cover as
-   `test_covered_art_still_measures` but skin-coloured `(120, 150, 200)` BGR, same 0.01 tolerance.
-5. The reviewer's minor point (speed test excludes `canon_warp`) is accepted as is; Task 6's
-   `timing_ms` p95 on real photos is the binding check.
-
-One fix round (strongest tier), then the normal re-review, then Task 2. The refresh is running: the
-Browse quota reset at 03:10 ET with 5,000 calls remaining.
-
----
-
-## 2026-11-18 02:35 ET — Task 1 fix round: the frame mismatch was the plan's test, not the algorithm
-
-The Task 1 report is right that the 2.6 mm case failed, but the cause is the plan's test data: the
-synthetic reference `from_image(to_asset(render_card()))` has its frame at ~2.89 mm (the asset resize
-plus the 1 px trim), and the plan's tests passed 3 mm. Checked by the owner's assistant: with the
-reference's real frame passed in, plain phase correlation + `MOTION_AFFINE` ECC (the plan's
-algorithm, no correction) gives max ratio error 0.0018 on all four shifts, including 2.6 mm.
-
-The plan is corrected (see its "Plan correction (02:35 ET)" note and the Task 1 / Task 3 test text).
-Before Task 2, run one Task 1 fix round (strongest tier):
-
-1. **Remove `_measure_frame_edges` and `_correct_frame`** (the per-reference frame measurement and
-   correction) from `cardlab/centering.py`. `align_to_reference` / `borders_from_alignment` must use
-   exactly the `frame_mm` they are given. Per-reference frame finding is what fails on the real 93
-   references (spec §5.1), so it must not come back in through Task 1.
-2. **Update `tests/cardlab/test_centering_align.py`** to the corrected plan text (`F_FRAME` / `B_FRAME`
-   from the reference's own `frame_frac`). This passes the true frame; it does not loosen any tolerance.
-3. Keep the dark-cover mask (L < 30) only if `test_covered_art_still_measures` needs it; say which in
-   the report, since on real cards it also hides genuinely dark art.
-4. **Re-extract the Task 3 brief** from the corrected plan (`REFS_SYN` front frame = `FRONT_REF`'s
-   frame in mm; back canon from a direct resize, 4 mm), because `task-3-brief.md` was cut from the old
-   text.
-5. Make sure only one implementer process runs at a time (the stray `pi` that committed `e5ee392`
-   should stay dead); check with `ps` before each dispatch.
-
----
-
-## 2026-11-18 01:05 ET — refresh retry after the reset + build the centering plan meanwhile (owner-approved)
-
-1. **Refresh: option (a).** In the background (`nohup … &`, log under `logs/refresh-2026-11-18/`), wait
-   until 03:05 ET, check `getRateLimits` shows the Browse quota reset, then run the refresh chain you
-   planned (collect --graded --refresh, collect --refresh, galleries, fetch --limit-per-card 25, ingest,
-   process, dataset) and add the before/after section to the stage 2 results file. If the first call
-   after the reset still returns 429, stop the chain and report; do not loop.
-2. **Meanwhile, build `docs/superpowers/plans/2026-11-18-cardlab-centering.md`** (spec:
-   `docs/superpowers/specs/2026-11-18-cardlab-centering-design.md`) with
-   superpowers:subagent-driven-development: Tasks 1–6 now (code and tests only, no writes under
-   `data/cardlab/`), strongest model for Tasks 1, 3 and 6. Task 7 (live) only after the refresh chain
-   has finished, as its Step 1 says.
-3. The ledger bug stays noted, not fixed. All plan Global Constraints apply; never `git add -A`.
-
----
-
-## 2026-11-17 14:55 ET — work on code while the SAM pass runs (owner-approved)
-
-The owner approved overlapping work to save about 3 hours: the Task 7 SAM pass (~5,500 photos at
-~2.4 s, roughly 3.5–4 h) does not block writing and testing the code for Tasks 9–12.
-
-1. **Start the SAM pass in the background** (`nohup … &`, as you already do for `process`), with its log
-   under `.superpowers/sdd/2026-11-17-cardlab-stage-2/logs/task7/`. Poll it between dispatches, not in a
-   long `sleep`.
-2. **While it runs, dispatch the code halves of Tasks 9, 10, 11 and 12, in that order**, each with its
-   own implementer and review as the Execution section says: Steps 1–4 (tests first, implement, suite
-   green) and the commit. Use the strongest model for 10 and 11, as the tier table says.
-3. **Nothing may write under `data/cardlab/` while the SAM pass runs**, except the SAM pass itself. So
-   defer every live step until Task 7 has finished (SAM pass, `regcheck`, adoption, the
-   `process`/`dataset`/`qc` re-run and the focus stop rule):
-   - no `cardlab process`, `ingest`, `dataset`, `qc`, `embed`, `train-grader` or `score` on real data;
-   - Task 9's real-model step waits too, **except one access check**: as soon as Task 9's code is
-     committed, try loading the DINOv3 checkpoint (`facebook/dinov3-convnext-tiny-pretrain-lvd1689m`)
-     on CPU once, without embedding anything. If Hugging Face refuses (gated model, no login), write
-     the "accept the licence and log in" question at the top of the results file and tell the owner,
-     but keep going with Tasks 10–12 code. The owner is accepting the licence and logging in now.
-     Never read, print or handle any token yourself.
-4. **Task 8 (centering) waits until Task 7 is finished**, because it audits and re-measures real data.
-5. **Then the live runs, in order:** Task 8 (whole task), Task 9's embedding runs, Task 10's and 11's
-   live steps (`train-grader`), Task 12's live checks, then Task 13.
-6. Tests run while SAM uses the GPU, so they will be slower; that is expected. If the suite times out
-   because of it, re-run it once SAM is idle between photos, or after it finishes; do not change any
-   timeout or test.
-
----
-
-## 2026-11-17 13:30 ET — STOP Task 7's live run: rules v2 rejects bare cards (fix round, then re-run)
-
-I read `measured_rules_v2.parquet` (written 13:13 by Task 7 Step 6). Slabs improved a lot, but rules v2
-**loses 2,152 photos that rules v1 registered**: 1,055 bare cards, 447 in sleeves, 268 in toploaders and
-382 slabs. Of the 2,468 bare cards v1 registered, 1,055 now fail and the rest are labelled `slab`
-(no photo has `holder == "none"` any more); 447 of 873 sleeves and 268 of 885 toploaders fail. Every
-failure is `holder_no_inner_quad`; no `aspect`, `area` or `cut_off` reason appears at all, which means
-the Task 4 outline path is never reached. Two causes:
-
-1. **`grader_hint` is NaN, not `None`, for ungraded photos.** `pipeline.run` passes
-   `corpus["grader"].tolist()`, which yields `nan` for missing graders, and `_register_rules_v2` tests
-   `grader_hint is not None`. So every photo is treated as slab-like: it goes to `find_card_direct` and,
-   when found, is labelled `holder="slab"` (4,527 ungraded photos now carry `slab`).
-2. **When the direct search finds nothing on a card-shaped outline, the photo fails** (line ~1143,
-   `return _failed("holder_no_inner_quad", ...)`) instead of falling back to the Task 4 outline path.
-   This was in the rev 3 plan's pseudocode; the plan was wrong, not the builder.
-
-**What to do:**
-
-1. The owner is stopping the running Task 7 live dispatch. Do not adopt anything from it. Keep
-   `measured_rules_v2.parquet` aside as `measured_rules_v2_buggy.parquet` for the record.
-2. **Fix round for Task 7 (strongest model), with its own review:**
-   - In `register.register_photo`, normalise the hint first: a `grader_hint` that is not a non-empty
-     `str` (`None`, `float('nan')`, `""`) becomes `None`. Do the same for `holder_hint` values that are
-     not strings (treat as `"unknown"`).
-   - In `_register_rules_v2`, when `find_card_direct` returns nothing and `why != "multi_card"`: if
-     `reason is None and shape != "card"`, keep the existing inner-search branch; **otherwise fall
-     through to the Task 4 outline path below it** instead of failing. Only a photo that also fails that
-     path is rejected, with that path's own reason.
-   - New test file `tests/cardlab/test_register_rev3c.py` (do not edit other test files):
-     - `test_nan_grader_hint_is_not_slab_like`: `scene = place(CARD, angle_deg=4.0)`;
-       `r = register_photo(scene.image, REF, "unknown", V2, grader_hint=float("nan"))`;
-       assert `r.register_reason is None and r.holder == "none" and r.register_method == "rules"` and
-       `np.abs(r.quad - scene.quad).max() <= 3.0`.
-     - `test_graded_photo_falls_back_to_the_outline_path`: monkeypatch
-       `cardlab.register.find_card_direct` to return `(None, "no_card_quad")`; a bare `place(CARD,
-       angle_deg=4.0)` scene with `grader_hint="PSA"` still registers (`register_reason is None`,
-       corner error ≤ 3.0 px).
-     - `test_sleeves_and_toploaders_with_nan_hint` for `holder in ("sleeve", "toploader")`:
-       `place(CARD, angle_deg=4.0, holder=holder)` with `grader_hint=float("nan")` gives
-       `r.holder == holder`.
-3. **Then re-run Task 7 from Step 6,** in this order:
-   a. `.venv/bin/cardlab process --rules v1 --no-segment` → save as `measured_rules_v1.parquet`
-      (the 12:20 note's baseline refresh: the old file predates Task 5a's flags);
-   b. `.venv/bin/cardlab process --rules v2 --no-segment` → `measured_rules_v2.parquet`, then
-      `regcheck` v1 vs v2. **Before the SAM pass, check by holder that none / sleeve / toploader are
-      back to at least 95 %** of their v1 counts; if not, stop and report;
-   c. only then the SAM pass, `regcheck` v1 vs v2+SAM, adoption and the focus-photo stop rule, as
-      Steps 6–8 say.
-4. The 12:20 note's other-set pattern follow-up still applies; do it in the same fix round (it touches
-   only `sources.py` and a new test file) so the re-run in step 3 carries the new flags.
-
-For scale, rules v2 with this bug already gives: registration 50.4 % of single photos (v1 29.0 %), PSA
-slab photos 66.6 %, and **2,003 sv01 PSA 8/9/10 listings with a usable photo (307 / 1,082 / 614; v1: 40
-/ 168 / 81)**. The fix should add the 2,152 lost photos back on top.
-
----
-
-## 2026-11-17 12:20 ET — Task 5a follow-up: more sets to flag (before Task 7)
-
-Task 5b's benchmark sheet still shows non-sv01 slabs (SV energies, Sun & Moon, SV black star promos).
-Some are stale flags (the benchmark reads `measured_rules_v1.parquet`, which predates Task 5a), but the
-pattern also misses four kinds of title. Checked on the real titles: 101 more PSA 8/9/10 listings are
-caught, every one a different set (SVP promos such as Miraidon #013, SVE basic energies, Sun & Moon
-energies, XY cards). sv01 titles (`SVI EN`, `NNN/198`, "Promo Deck Exclusives 142/198") stay unflagged.
-
-1. **After Task 6 and its review, before Task 7**, dispatch a small follow-up (lighter model is fine)
+1. **After Task 7 and its review, before Task 8**, dispatch a small follow-up (lighter model is fine)
    with its own review: in `cardlab/sources.py`, change `_OTHER_SET_CODES` to
    `r"PAL|OBF|PAR|MEW|PAF|TEF|TWM|SFA|SCR|SSP|PRE|JTG|DRI|BLK|WHT|SVP|SVE|MEP"` and append these
    alternatives to `OTHER_SET`, verbatim:
    `r"|\bSVP\b|BLACK STAR PROMO|SUN\s*(?:&|AND)\s*MOON|\bXY\b"`.
-2. Add these titles to the flagged cases in a **new** test file `tests/cardlab/test_sources_rev3b.py`
-   (do not edit `test_sources_stage2.py`):
+2. Put these in a **new** test file `tests/cardlab/test_sources_rev3b.py` (do not edit
+   `test_sources_stage2.py`). Flagged:
    - `"2023 POKEMON SVP EN-SV BLACK STAR PROMO #013 MIRAIDON PSA 10"`
    - `"Pokemon Miraidon SVP 013 Sv: Scarlet & Violet Promo Holo PSA 9 English"`
    - `"2025 POKEMON SVE EN-BASIC ENERGIES TINSEL HOLO #020 BASIC LIGHTNING ENERGY PSA 8"`
    - `"2017 POKEMON SUN & MOON SECRET #163 METAL ENERGY PSA 8"`
    - `"2014 Magnezone EX Pokemon XY Flashfire Card Holo #35 PSA 9 Mint"`
 
-   and these to the not-flagged cases: `"Revavroom 142/198 Promo Deck Exclusives Pokemon PSA 9"`,
+   Not flagged: `"Revavroom 142/198 Promo Deck Exclusives Pokemon PSA 9"`,
    `"Basic Fighting Energy 258/198 Scarlet & Violet Hyper Rare PSA 10"`.
-3. Commit as `feat(cardlab): flag SV promos, SV energies, Sun & Moon and XY titles`, then
-   `.venv/bin/cardlab ingest && .venv/bin/cardlab dataset`, and append the new flagged counts by grade
-   under "Task 5a" in the results file.
-4. **Task 7 must compare like with like.** Its Step 6 `regcheck` uses `measured_rules_v1.parquet` as the
-   baseline, whose `match_confidence` predates Task 5a. Before Step 6, re-run
-   `.venv/bin/cardlab process --rules v1 --no-segment` and save it as `measured_rules_v1.parquet` again,
-   so baseline and candidate carry the same flags and the focus-photo shares are comparable. Record that
-   you did this. (If `process` has no `--rules` flag yet when you get there, do it right after Task 7's
-   code lands, before Step 6.)
-
-Task 5b's result is good: 132 of 200 real failed slabs now register (66 %); I spot-checked 30 found and
-20 missed thumbnails, and the found outlines sit on the card's edge.
+3. Commit as `feat(cardlab): flag SV promos, SV energies, Sun & Moon and XY titles`, then run
+   `.venv/bin/cardlab ingest && .venv/bin/cardlab process && .venv/bin/cardlab dataset` with the
+   defaults Task 7 adopted, and append the new flagged counts by grade under "Task 5a" in the results
+   file. This must land before Task 10 trains anything.
+4. **Task 7's comparison baseline.** `measured_rules_v1.parquet` predates Task 5a, so its
+   `match_confidence` is stale. The identity check is unaffected, but focus-photo shares computed on the
+   baseline include other-set photos. If Task 7 Step 6 has not run yet, re-run
+   `.venv/bin/cardlab process --rules v1 --no-segment` first and save it as `measured_rules_v1.parquet`
+   again; if it has, just note the staleness in the results file next to the baseline numbers. The stop
+   rule uses the candidate's focus share, which is current either way.
 
 ---
 
