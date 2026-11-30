@@ -403,6 +403,8 @@ def corner_label(seed: int = typer.Option(0, "--seed", help="sampling seed")) ->
     measured = pd.read_parquet(settings.measured_path)
     sample = sample_benchmark(measured, seed=seed)
     sample_path = settings.guard_write(settings.corner_dir / "bench_sample.parquet")
+    sample_path.parent.mkdir(parents=True, exist_ok=True)
+    sample.to_parquet(sample_path, index=False)
     page = write_label_page(sample, settings.guard_write(settings.corner_dir / "label.html"))
     typer.echo(f"benchmark sample: {len(sample)} photos -> {sample_path}")
     for holder, count in sample["holder"].value_counts().sort_index().items():
