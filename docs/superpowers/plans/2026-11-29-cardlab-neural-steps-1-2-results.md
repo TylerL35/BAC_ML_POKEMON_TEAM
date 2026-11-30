@@ -157,7 +157,60 @@ Live collection was not run; see Task 10.
 
 ## Task 10 — live set choice and daily collection
 
-Waiting on eBay keys and the owner's run. No live calls were made in this session.
+### Step 1 — PSA 8 volume per set (2026-12-01)
+
+One Browse search per set, `"<set names[0]> PSA 8"`, `conditionIds:{2750}` (graded),
+`limit=1`, reading `total`. **15 calls** spent (ledger: 15 of 4,800 that day).
+
+| rank | set_id | code | set | PSA 8 listings | chosen |
+|---|---|---|---|---|---|
+| 1 | sv03.5 | MEW | 151 | **2,408** | ✅ |
+| 2 | sv08.5 | PRE | Prismatic Evolutions | **988** | ✅ |
+| 3 | sv10 | DRI | Destined Rivals | **851** | ✅ |
+| 4 | sv03 | OBF | Obsidian Flames | **580** | ✅ |
+| 5 | sv09 | JTG | Journey Together | **520** | ✅ |
+| 6 | sv08 | SSP | Surging Sparks | **508** | ✅ |
+| 7 | sv02 | PAL | Paldea Evolved | **386** | ✅ |
+| 8 | sv10.5w | WHT | White Flare | **334** | ✅ |
+| 9 | sv10.5b | BLK | Black Bolt | 326 | |
+| 10 | sv05 | TEF | Temporal Forces | 277 | |
+| 11 | sv04 | PAR | Paradox Rift | 231 | |
+| 12 | sv06 | TWM | Twilight Masquerade | 231 | |
+| 13 | sv04.5 | PAF | Paldean Fates | 223 | |
+| 14 | sv07 | SCR | Stellar Crown | 180 | |
+| 15 | sv06.5 | SFA | Shrouded Fable | 82 | |
+
+**Chosen: the top 8** (the spec asks for ≥ 6; the extra two buy more PSA 8 volume, which is the
+binding shortage, and the daily routine still fits the cap — see Step 3). `collect_sets` becomes
+the 9 ids `sv01` (the test set) plus those 8. The owner can override the list.
+
+### Step 2 — card lists and pristine art for the chosen sets (2026-12-01)
+
+`cardlab cards-sync --set sv03.5 --set sv08.5 --set sv10 --set sv03 --set sv09 --set sv08
+--set sv02 --set sv10.5w` → `cards_extra.jsonl` 2,013 rows in 53 s (tcgdex; 5xx retried).
+Then `cardlab fetch --limit-per-card 25` with the 9-set `CARDLAB_COLLECT_SETS`:
+
+| set_id | tcgdex card count | in scope (rank ≥ 2) | pristine `ok` |
+|---|---|---|---|
+| sv01 (test set) | 258 | 93 | 93 (already present) |
+| sv02 | 279 | 128 | 128 new |
+| sv03 | 230 | 64 | 64 new |
+| sv03.5 | 207 | 79 | 79 new |
+| sv08 | 252 | 103 | 103 new |
+| sv08.5 | 180 | 101 | 101 new |
+| sv09 | 190 | 63 | 63 new |
+| sv10 | 244 | 97 | 97 new |
+| sv10.5w | 173 | 103 | 103 new |
+| **total** | 2,013 | **831** | **831 ok, 738 new files** |
+
+`photos: 18142 rows, 0 new files` (every existing candidate already on disk). Pristine fetch
+took 17.6 s; free disk 14 GiB, above the 5 GiB floor.
+
+**Blocker found and fixed on the way:** `cardlab fetch` fetched pristine only for B's sv01
+cards, so the 738 new-set cards would have had no art for `corner-synth`. Fixed in `3044b2d`
+(+ `a60cce0` keeping `fetch`'s exit code 0 on an empty scope, after a task review called the
+change a default-path regression), tests `tests/cardlab/test_fetch_scope_cli.py`. Suite: **423
+passed**. The 738 new files above are the result of that fix.
 
 ## Task 11 — re-matching, `train_only`, frozen sv01 folds, cross-set leak check
 
