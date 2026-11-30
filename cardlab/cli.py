@@ -45,7 +45,7 @@ from cardlab.score_listing import parse_listing_ref, score_listing, score_photos
 from cardlab.scorer import ScorerBundle, train as train_scorer
 from cardlab.service.runtime import export_runtime as _export_runtime
 from cardlab.slabbench import run_slab_bench
-from cardlab.sources import read_cards, scope_cards
+from cardlab.sources import read_cards
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -130,7 +130,7 @@ def fetch(
     log = fetch_urls(urls, settings)
     _print_statuses("photos", log["status"], _file_count(settings.photos_dir) - photos_before)
 
-    cards = scope_cards(read_cards(settings.silver_dir), settings.scope_min_rarity_rank)
+    cards = _scope(settings)
     pristine = fetch_pristine(cards, settings)
     _print_statuses("pristine", pristine["status"], _file_count(settings.pristine_dir, ".webp") - pristine_before)
 
