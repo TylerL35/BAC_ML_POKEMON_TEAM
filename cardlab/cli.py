@@ -301,6 +301,49 @@ def embed(
 
 
 @app.command()
+def corner_label(seed: int = typer.Option(0, "--seed", help="sampling seed")) -> None:
+    """Step 1: sample the real-photo corner benchmark and write the click page."""
+    from cardlab.cornerbench import sample_benchmark, write_label_page
+
+    settings: Settings = get_settings()
+    if not settings.measured_path.exists():
+        typer.echo(f"no measured.parquet at {settings.measured_path}; run `cardlab process` first")
+        raise typer.Exit(1)
+    measured = pd.read_parquet(settings.measured_path)
+    sample = sample_benchmark(measured, seed=seed)
+    sample_path = settings.guard_write(settings.corner_dir / "bench_sample.parquet")
+    page = write_label_page(sample, settings.guard_write(settings.corner_dir / "label.html"))
+    typer.echo(f"benchmark sample: {len(sample)} photos -> {sample_path}")
+    for holder, count in sample["holder"].value_counts().sort_index().items():
+        typer.echo(f"  {holder}: {count}")
+    typer.echo(f"label page: {page}")
+
+
+@app.command()
+def corner_import(
+    file: Path = typer.Argument(..., help="labels.json exported by the click page"),
+) -> None:
+    """Step 1: import the click page's labels as the benchmark truth."""
+    from cardlab.cornerbench import import_labels
+
+    settings: Settings = get_settings()
+    sample_path = settings.corner_dir / "bench_sample.parquet"
+    if not sample_path.exists():
+        typer.echo(f"no benchmark sample at {sample_path}; run `cardlab corner-label` first")
+        raise typer.Exit(1)
+    try:
+        bench = import_labels(file, pd.read_parquet(sample_path))
+    except ValueError as error:
+        typer.echo(f"corner-import: {error}")
+        raise typer.Exit(2)
+    out = settings.guard_write(settings.corner_bench_path)
+    bench.to_parquet(out, index=False)
+    typer.echo(f"benchmark: {len(bench)} labelled photos -> {out}")
+    for holder, count in bench["holder"].value_counts().sort_index().items():
+        typer.echo(f"  {holder}: {count}")
+
+
+@app.command()
 def dataset() -> None:
     """Stage 6: physical groups, by_card split, labels and the training manifest."""
     settings: Settings = get_settings()

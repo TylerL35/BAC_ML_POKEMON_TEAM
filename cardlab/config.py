@@ -67,6 +67,17 @@ class Settings(BaseSettings):
     grader_min_per_grade: int = 100
     grader_keep_margin: float = 0.03
 
+    # step 1: the corner network
+    corner_pseudo_quality_min: float = 0.9
+    corner_input_px: int = 512
+    corner_net: str = "off"
+    corner_checkpoint: str | None = None
+
+    # step 2: multi-set collection, frozen folds and self-supervised adaptation
+    collect_sets: tuple[str, ...] = ("sv01",)
+    test_set_id: str = "sv01"
+    free_space_min_gib: float = 5.0
+
     @property
     def cardlab_dir(self) -> Path:
         return self.data_root / "cardlab"
@@ -90,6 +101,22 @@ class Settings(BaseSettings):
     @property
     def dataset_dir(self) -> Path:
         return self.cardlab_dir / "dataset"
+
+    @property
+    def frozen_splits_path(self) -> Path:
+        return self.dataset_dir / "splits_frozen.json"
+
+    @property
+    def corner_dir(self) -> Path:
+        return self.cardlab_dir / "corner"
+
+    @property
+    def corner_bench_path(self) -> Path:
+        return self.corner_dir / "bench.parquet"
+
+    @property
+    def cards_extra_path(self) -> Path:
+        return self.cardlab_dir / "cards_extra.jsonl"
 
     @property
     def models_dir(self) -> Path:
