@@ -681,7 +681,7 @@ def dataset() -> None:
 def gn_cache(
     workers: int = typer.Option(4, "--workers", help="threads that read photos"),
 ) -> None:
-    """GraderNet: cache every bag's photo/reference token images under dataset/gn_cache."""
+    """GraderNet: cache every bag's photo/reference token images under cardlab/gn_cache."""
     from cardlab.gn_data import build_bags, unlabelled_raw_bags
     from cardlab.gn_tiles import build_cache
     from cardlab.regions import SharpnessRefs, build_sharpness_refs
@@ -699,7 +699,7 @@ def gn_cache(
     )
     bags, bag_counts = build_bags(manifest, refs)
     pool = unlabelled_raw_bags(manifest, refs, settings.test_set_id)
-    root = settings.guard_write(settings.dataset_dir / "gn_cache")
+    root = settings.guard_write(settings.cardlab_dir / "gn_cache")
     counts = build_cache([*bags, *pool], settings, root, workers=workers)
 
     typer.echo(f"bags: {bag_counts['bags']} labelled, {len(pool)} unlabelled")

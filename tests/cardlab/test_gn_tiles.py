@@ -246,6 +246,29 @@ def test_ring_keeps_half_mm_outside():
     assert r == round(0.5 * t.px / tile_height_mm(t)) and r >= 1
 
 
+def test_ring_keeps_half_mm_outside_on_every_region():
+    """Every region's ring is >= 1 px and is the mm-true width on its height axis.
+
+    ``native_box`` height is the pixel axis that ``tile_height_mm`` measures, so this
+    holds for the full-height ``edge_l``/``edge_r`` strips and the wide ``surface_art``
+    too, not just the square corners.
+    """
+    tiles = {
+        tile.name: tile
+        for tile in cut_regions(SCENE.image, from_row(reg_row(SCENE)), settings())
+    }
+    assert set(tiles) == {
+        "corner_tl", "corner_tr", "corner_bl", "corner_br",
+        "edge_t", "edge_b", "edge_l", "edge_r", "surface_art",
+    }
+    for name, tile in tiles.items():
+        px_per_mm = (tile.native_box[3] - tile.native_box[1]) / tile_height_mm(tile)
+        r = ring_px(tile, RING_MM)
+        assert r >= 1, name
+        assert abs(r - RING_MM * px_per_mm) <= 0.5, name
+        assert r == max(1, round(RING_MM * px_per_mm)), name
+
+
 def test_outside_ring_is_grey():
     ti = token_images(token("corner_tl", "front"), SLAB_SCENE.image, reg_row(SLAB_SCENE), ART_CANON, None, settings())
     assert (far_outside_pixels(ti.photo[0]) == 128).all()   # slab plastic beyond the ring is gone
@@ -385,4 +408,6 @@ def test_gn_cache_cli_caches_the_manifest_bags(tmp_path, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert "tokens: 1" in result.output and "missing_photo: 0" in result.output
-    assert TokenCache(st.dataset_dir / "gn_cache").get("p1", "corner_tl") is not None
+    # the brief's cache location: ``cardlab_dir / "gn_cache"``, not ``dataset/gn_cache``
+    assert f"cache: {st.cardlab_dir / 'gn_cache'}" in result.output
+    assert TokenCache(st.cardlab_dir / "gn_cache").get("p1", "corner_tl") is not None

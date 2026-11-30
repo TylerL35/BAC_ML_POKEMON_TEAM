@@ -119,15 +119,20 @@ def _tile_height_mm(tile: RegionTile) -> float:
 
 
 def ring_px(tile: RegionTile, ring_mm: float = RING_MM) -> int:
-    """The ring width in tile pixels: ``ring_mm`` at the tile's px-per-mm.
+    """The ring width in tile pixels: ``ring_mm`` at the tile's px-per-mm, at least 1.
 
-    ``tile.px`` is the short side of the native box and ``_tile_height_mm`` is the
-    same side in mm, so their ratio is the tile's px per mm.
+    ``_tile_height_mm`` measures the box's height, so the pixel axis must be the box's
+    height too (``native_box[3] - native_box[1]``). ``tile.px`` is the *short* side, which
+    is the height only for corners and top/bottom edges: for the full-height ``edge_l``/
+    ``edge_r`` strips it would give 0 px, and for the wide ``surface_art`` box it would
+    under-dilate. The floor of 1 px keeps the ring present on regions whose height is
+    below one ring pixel at their resolution.
     """
     height_mm = _tile_height_mm(tile)
-    if height_mm <= 0.0:
+    if height_mm <= 0.0 or float(ring_mm) <= 0.0:
         return 0
-    return int(round(float(ring_mm) * tile.px / height_mm))
+    height_px = tile.native_box[3] - tile.native_box[1]
+    return max(1, int(round(float(ring_mm) * height_px / height_mm)))
 
 
 def _dilate(mask: np.ndarray, radius: int) -> np.ndarray:
