@@ -150,7 +150,7 @@ class _Branch(nn.Module):
 
 
 class DinoSSL(nn.Module):
-    """Student and EMA teacher, each a frozen-architecture backbone plus a projection head."""
+    """Student and EMA teacher, each a backbone plus a projection head."""
 
     def __init__(
         self,
@@ -179,26 +179,22 @@ class DinoSSL(nn.Module):
         centered = teacher_logits - self.center
         return F.softmax(centered / self.teacher_temperature, dim=-1)
 
-    def byol_loss(self, views: list[torch.Tensor], global_count: int = 2) -> torch.Tensor:
-        """BYOL alignment: negative cosine similarity between student and teacher views.
+    @torch.no_grad()
+    def teacher_stats(self, views: list[torch.Tensor], global_count: int = 2) -> dict[str, float]:
+        """The collapse check: spread and entropy of the teacher's softmax targets.
 
-        DINO's cross-entropy rises in the first steps on a tiny batch (the teacher's
-        entropy grows before any signal is learned), which makes a short smoke run look
-        broken. BYOL uses the same two branches and EMA teacher and decreases from step
-        zero; ``ssl_train`` records this choice in ``ssl_config.json`` (spec 5.3 allows it).
+        ``teacher_std`` is the mean over output dimensions of the standard deviation
+        across the batch; a collapsed teacher gives every crop the same target, so it
+        goes to zero. ``teacher_entropy`` is the mean entropy of those targets.
         """
-        student = [self.student(view) for view in views]
-        with torch.no_grad():
-            teacher = [self.teacher(view) for view in views[:global_count]]
-        total = views[0].new_zeros(())
-        n_terms = 0
-        for i, logits in enumerate(student):
-            for j, target in enumerate(teacher):
-                if i == j:
-                    continue
-                total = total + (2.0 - 2.0 * (logits * target).sum(dim=-1)).mean()
-                n_terms += 1
-        return total / max(1, n_terms)
+        logits = [self.teacher(view) for view in views[:global_count]]
+        targets = torch.cat([self._teacher_targets(entry) for entry in logits], dim=0)
+        spread = targets.std(dim=0, unbiased=False)
+        entropy = -(targets * torch.log(targets.clamp_min(1e-12))).sum(dim=-1)
+        return {
+            "teacher_std": float(spread.mean()),
+            "teacher_entropy": float(entropy.mean()),
+        }
 
     def ssl_loss(self, views: list[torch.Tensor], global_count: int = 2) -> torch.Tensor:
         """DINO cross-entropy: every view against every other *global* teacher view."""
@@ -286,7 +282,13 @@ def ssl_train(
     seed: int = 0,
     device: str | None = None,
 ) -> Path:
-    """Self-distil the backbone on the crop table; save the teacher backbone."""
+    """Self-distil the backbone on the crop table; save the teacher backbone.
+
+    The bundle must be loadable by ``embed.DinoV3Encoder`` (``config.json`` plus
+    weights), so a backbone without ``save_pretrained`` is refused rather than
+    silently writing a ``teacher.pt``-only directory. ``teacher.pt`` is still written,
+    for callers that want the projection head too.
+    """
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = device or select_device()
@@ -316,7 +318,15 @@ def ssl_train(
         raise ValueError("ssl_train: no readable crops")
 
     model = DinoSSL(backbone_factory).to(device)
+    teacher_backbone = model.teacher.backbone
+    if not hasattr(teacher_backbone, "save_pretrained"):
+        raise TypeError(
+            "ssl_train: the backbone has no save_pretrained, so the bundle would not be "
+            "loadable by ssl-gate; refusing to write a teacher.pt-only directory"
+        )
     model.train()
+    # The teacher never trains: its targets must not carry dropout/drop-path noise.
+    model.teacher.eval()
     optimizer = torch.optim.AdamW(
         [p for p in model.student.parameters() if p.requires_grad], lr=float(lr)
     )
@@ -331,7 +341,7 @@ def ssl_train(
             batch_views.append(_to_tensors(_views(images[int(index)], rng)))
         # every sample contributes 6 views; stack by view slot
         stacked = [torch.stack([views[slot] for views in batch_views]).to(device) for slot in range(6)]
-        loss = model.byol_loss(stacked, global_count=2)
+        loss = model.ssl_loss(stacked, global_count=2)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -339,11 +349,12 @@ def ssl_train(
         model.ema_update(momentum)
         loss_value = float(loss.detach())
         if step % log_every == 0 or step == int(steps) - 1:
-            metrics.append({"step": step, "loss": loss_value})
+            entry = {"step": step, "loss": loss_value}
+            # The extra teacher forward only runs on logged steps.
+            entry.update(model.teacher_stats(stacked, global_count=2))
+            metrics.append(entry)
 
-    teacher = model.teacher.backbone
-    if hasattr(teacher, "save_pretrained"):
-        teacher.save_pretrained(out_dir)
+    teacher_backbone.save_pretrained(out_dir)
     torch.save(model.teacher.state_dict(), out_dir / "teacher.pt")
     config = {
         "n_crops": len(images),
@@ -351,11 +362,7 @@ def ssl_train(
         "batch_size": int(batch_size),
         "lr": float(lr),
         "seed": int(seed),
-        "objective": "byol",
-        "objective_reason": (
-            "DINO cross-entropy rises in the first steps on small batches (teacher entropy); "
-            "BYOL keeps the same EMA-teacher interface and a loss that decreases immediately."
-        ),
+        "objective": "dino",
         "augment": AUGMENTS,
         "global_px": _GLOBAL_PX,
         "local_px": _LOCAL_PX,
