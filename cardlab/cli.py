@@ -88,9 +88,11 @@ def _ebay_client(settings: Settings) -> tuple[EbayClient, CallLedger]:
 
 
 def _scope(settings: Settings) -> pd.DataFrame:
-    cards = scope_cards(read_cards(settings.silver_dir), settings.scope_min_rarity_rank)
+    from cardlab.tcgdex import read_scope_cards
+
+    cards = read_scope_cards(settings)
     if cards.empty:
-        typer.echo(f"no in-scope cards in {settings.silver_dir}")
+        typer.echo(f"no in-scope cards in {settings.silver_dir} or {settings.cards_extra_path}")
         raise typer.Exit(1)
     return cards
 
@@ -192,6 +194,29 @@ def galleries(
     calls = collect_galleries(client, settings, max_calls=max_calls)
     typer.echo(f"gallery item calls made: {calls}")
     typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
+
+
+@app.command()
+def cards_sync(
+    sets: list[str] = typer.Option(
+        None, "--set", help="set id to sync (repeatable); defaults to collect_sets"
+    ),
+) -> None:
+    """Step 2: fetch card lists and pristine URLs for the collected sets from tcgdex."""
+    from cardlab.sets import SETS
+    from cardlab.tcgdex import sync_cards
+
+    settings: Settings = get_settings()
+    wanted = list(sets) if sets else list(settings.collect_sets)
+    unknown = [set_id for set_id in wanted if set_id not in SETS]
+    if unknown:
+        typer.echo(f"unknown set id(s): {', '.join(unknown)}; known: {', '.join(SETS)}")
+        raise typer.Exit(2)
+    path = sync_cards(settings, wanted)
+    frame = pd.read_json(path, lines=True) if path.exists() else pd.DataFrame()
+    typer.echo(f"cards extra: {len(frame)} rows -> {path}")
+    for set_id, group in frame.groupby("set_id", sort=False):
+        typer.echo(f"  {set_id}: {len(group)} cards")
 
 
 @app.command()

@@ -48,11 +48,18 @@ No model downloads or training runs were made in this session.
 
 ## Task 7 — set registry and per-set title matching
 
-Pending.
+Code: `cardlab/sets.py`, tests `tests/cardlab/test_sets_neural.py` (sv01 output matches
+the old `other_set_title` on every known and extra title).
+Live tcgdex total verification (plan Step 5) was **not** run in this session; the
+`printed_total` / `tcgdex_id` table is recorded in `cardlab/sets.py` and must be checked
+on the next live run.
 
 ## Task 8 — card lists and pristine URLs from tcgdex
 
-Pending.
+Code: `cardlab/tcgdex.py`, `sources.read_scope_cards` via `tcgdex`,
+`cardlab cards-sync --set`, `fetch.fetch_min_free_bytes`; tests
+`tests/cardlab/test_tcgdex_neural.py`.
+Live `cards-sync --set sv01` (93 in-scope cards) was not run here.
 
 ## Task 9 — multi-set collection with grade 8 first
 

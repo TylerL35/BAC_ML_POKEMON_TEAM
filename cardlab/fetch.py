@@ -46,7 +46,13 @@ PRISTINE_COLUMNS = ["card_id", "local_path", "status"]
 HEADERS = {"User-Agent": "cardlab/0.1 (condition corpus factory; python-httpx)"}
 
 # Controller ruling 3: stop fetching when the data volume drops below this much free space.
+# Kept as the default floor; the live value comes from ``free_space_min_gib``.
 FREE_SPACE_MIN_BYTES = 5 * 1024**3
+
+
+def fetch_min_free_bytes(settings: Settings) -> int:
+    """The disk floor in bytes, from ``settings.free_space_min_gib``."""
+    return int(float(settings.free_space_min_gib) * 1024**3)
 
 
 def _now() -> str:
@@ -181,7 +187,7 @@ async def _fetch_photo(
 
 async def _fetch_all(urls: list[str], settings: Settings) -> list[dict]:
     sem = asyncio.Semaphore(settings.download_concurrency)
-    disk_guard = _DiskGuard(settings.photos_dir, FREE_SPACE_MIN_BYTES)
+    disk_guard = _DiskGuard(settings.photos_dir, fetch_min_free_bytes(settings))
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=HEADERS) as client:
         return await asyncio.gather(
             *(_fetch_photo(client, sem, url, settings, disk_guard) for url in urls)
