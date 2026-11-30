@@ -147,6 +147,15 @@ The centering arithmetic is accurate on synthetic cards. On real photos, it is l
 Which of these to fix first is still an open decision. See
 [`2026-11-18-cardlab-centering-results.md`](docs/superpowers/plans/2026-11-18-cardlab-centering-results.md).
 
+**Neural steps 1–2 (code complete; live numbers pending).** The corner network
+(`corner-label`, `corner-import`, `corner-synth`, `corner-train`, `corner-bench`), the
+multi-set collector (`cards-sync`, `collect --sets/--grade`), the frozen sv01 folds and
+the self-supervised adapter (`ssl-train`, `ssl-gate`) are implemented and covered by new
+offline tests. No live training, benchmark labels or extra-set collection has been run
+yet, so no before/after corner error or centering coverage is claimed here. The results
+file records code status and what the next live run must produce:
+[`2026-11-29-cardlab-neural-steps-1-2-results.md`](docs/superpowers/plans/2026-11-29-cardlab-neural-steps-1-2-results.md).
+
 ---
 
 ## Roadmap
@@ -157,6 +166,12 @@ Which of these to fix first is still an open decision. See
   HTTP API is next. Spec:
   [`2026-11-18-cardlab-local-service-design.md`](docs/superpowers/specs/2026-11-18-cardlab-local-service-design.md).
 - **Better registration on slabs**, so centering can be measured on the card inside the holder.
+- **Neural step 1 live:** label the ~300-photo corner benchmark, train the corner network,
+  and adopt `fallback`/`first` only if it beats the rules on median mm, rescues failures and
+  keeps identity parity within 0.05.
+- **Neural step 2 live:** collect grade-8-first listings from the chosen SV-era sets, freeze
+  the sv01 folds, then run the SSL gate. The frozen DINOv3 stays the default until both
+  probe metrics improve.
 - **Stage 3 fine-tuning** once there are about 3,000 labelled cards.
 
 ## Design documents
@@ -167,6 +182,8 @@ Which of these to fix first is still an open decision. See
 | [`specs/2026-11-17-cardlab-stage-2-design.md`](docs/superpowers/specs/2026-11-17-cardlab-stage-2-design.md) | Stage 2: graded data, registration, 8/9/10 grader |
 | [`specs/2026-11-18-cardlab-centering-design.md`](docs/superpowers/specs/2026-11-18-cardlab-centering-design.md) | Centering measurement |
 | [`specs/2026-11-18-cardlab-local-service-design.md`](docs/superpowers/specs/2026-11-18-cardlab-local-service-design.md) | Docker grading service |
+| [`specs/2026-11-29-cardlab-neural-steps-1-2-design.md`](docs/superpowers/specs/2026-11-29-cardlab-neural-steps-1-2-design.md) | Corner network, multi-set data, self-supervised DINOv3 |
+| [`plans/2026-11-29-cardlab-neural-steps-1-2.md`](docs/superpowers/plans/2026-11-29-cardlab-neural-steps-1-2.md) | Implementation plan for neural steps 1–2 |
 | [`STEERING.md`](docs/superpowers/STEERING.md) | Running decisions and notes during the build |
 
 ## Model licences

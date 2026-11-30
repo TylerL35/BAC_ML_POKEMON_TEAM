@@ -430,8 +430,10 @@ def always9_baseline(manifest: pd.DataFrame) -> dict:
         frame = frame[~frame["train_only"].fillna(False).astype(bool)]
     if "fold" in frame.columns:
         frame = frame[frame["fold"].notna()]
-    lo = pd.to_numeric(frame.get("label_lo"), errors="coerce")
-    hi = pd.to_numeric(frame.get("label_hi"), errors="coerce")
+    if "label_lo" not in frame.columns or "label_hi" not in frame.columns:
+        return {"n": 0, "exact": None, "per_grade": grades}
+    lo = pd.to_numeric(frame["label_lo"], errors="coerce")
+    hi = pd.to_numeric(frame["label_hi"], errors="coerce")
     point = frame[(lo == hi) & lo.isin(list(grades))].copy()
     if point.empty:
         return {"n": 0, "exact": None, "per_grade": grades}

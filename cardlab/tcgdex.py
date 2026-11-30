@@ -63,6 +63,9 @@ def rarity_rank(rarity: object) -> int:
     if text in RARITY_RANK:
         return RARITY_RANK[text]
     folded = text.casefold()
+    for name, rank in RARITY_RANK.items():
+        if name.casefold() == folded:
+            return rank
     if "common" in folded and "uncommon" not in folded:
         return 0
     if "uncommon" in folded:

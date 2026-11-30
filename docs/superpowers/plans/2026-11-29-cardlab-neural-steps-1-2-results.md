@@ -6,6 +6,20 @@ Branch: `cardlab-neural` (created from `cardlab-stage-2` HEAD, which contains th
 Every live number goes under its task heading. Code tasks are complete when their new
 test file and the existing suite are green; live steps record what the data allows.
 
+## For the owner
+
+| Item | Result |
+|---|---|
+| Corner error before/after | not measured (benchmark labels not produced in this session) |
+| Centering coverage, fronts | still 42.9 % baseline; no re-run |
+| Labelled cards per grade, sv01 vs train-only | not measured; collection has not run |
+| Always-9 baseline | computed by `dataset.always9_baseline` on the next manifest |
+| SSL gate | not run; frozen DINOv3 stays the default |
+| What step 3 can use now | corner mode `off` (default); frozen `settings.embed_model`; `dataset/manifest.parquet` |
+
+All code for steps 1–2 is in place and covered by offline tests. The live steps need the
+owner's data root, eBay keys and the team's benchmark clicks.
+
 ## Task 1 — benchmark sampling, click page, corner error
 
 Code: `cardlab/cornerbench.py`, tests `tests/cardlab/test_cornerbench_neural.py`.
@@ -95,4 +109,10 @@ Live training needs ≥ 30,000 non-sv01 crops and was not run.
 
 ## Task 14 — final verification and hand-off
 
-Pending.
+- `pytest -q`: **411 passed** (347 existing + 64 new), 6 m 35 s.
+- `cardlab --help` lists `corner-label`, `corner-import`, `corner-synth`, `corner-train`,
+  `corner-bench`, `cards-sync`, `ssl-train`, `ssl-gate` (plus the existing commands).
+- README "Current results" / "Roadmap" and the design-document table point at this spec
+  and plan. The live train/benchmark/adopt, collection, rebuild and SSL gate remain for
+  the owner's next run with real data.
+
