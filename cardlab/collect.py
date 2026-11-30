@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -34,6 +35,11 @@ MARKETPLACE = "EBAY_US"
 CATEGORY_POKEMON = "183454"
 TOKEN_MARGIN_S = 60
 SEARCH_LIMIT = 200
+
+#: eBay throttles bursts with 429 and occasionally answers 5xx; retry those with exponential
+#: backoff. Matches `tcgdex._get_json`, so both collectors behave the same way.
+MAX_ATTEMPTS = 5
+BACKOFF_START = 1.0
 
 SOURCE = "ebay_browse"
 LEDGER_NAME = "call_ledger.json"
@@ -221,16 +227,40 @@ class EbayClient:
         response.raise_for_status()
         return response.json()
 
-    def get_item(self, legacy_item_id: str) -> dict:
-        """One full item; spends one ledger unit before the request."""
-        self.ledger.spend(1)
-        response = self.client.get(
-            ITEM_URL,
-            params={"legacy_item_id": str(legacy_item_id)},
-            headers=self._headers(),
-        )
-        response.raise_for_status()
-        return response.json()
+    def get_item(
+        self,
+        legacy_item_id: str,
+        *,
+        attempts: int = MAX_ATTEMPTS,
+        backoff: float = BACKOFF_START,
+        sleep=time.sleep,
+    ) -> dict:
+        """One full item, retrying throttling (429/5xx) and transport errors.
+
+        Same contract as `tcgdex._get_json`: a 429, any 5xx or a transport error is retried
+        with exponential backoff and the last status error is raised; any other 4xx fails
+        immediately. Each attempt spends one ledger unit, because each is a real call.
+        """
+        for attempt in range(attempts):
+            last_attempt = attempt == attempts - 1
+            self.ledger.spend(1)
+            try:
+                response = self.client.get(
+                    ITEM_URL,
+                    params={"legacy_item_id": str(legacy_item_id)},
+                    headers=self._headers(),
+                )
+            except httpx.TransportError:
+                if last_attempt:
+                    raise
+            else:
+                if response.status_code != 429 and response.status_code < 500:
+                    response.raise_for_status()
+                    return response.json()
+                if last_attempt:
+                    response.raise_for_status()
+            sleep(backoff * 2**attempt)
+        raise AssertionError("unreachable: attempts must be >= 1")  # pragma: no cover
 
 
 def _item_urls(item: dict) -> list[str]:
@@ -626,8 +656,26 @@ def _gallery_card(row: dict) -> dict:
     }
 
 
+def _skippable_listing_error(error: httpx.HTTPStatusError) -> bool:
+    """True for a per-listing 4xx that should be skipped, not retried or fatal.
+
+    404 keeps its own `"missing"` record, and 401/403 mean the credentials are wrong
+    rather than this one listing being dead. A 4xx from the token endpoint is never a
+    listing failure, even though it reaches here through `get_item`.
+    """
+    status = error.response.status_code
+    if not 400 <= status < 500 or status in (401, 403, 404, 429):
+        return False
+    return str(error.response.request.url).startswith(ITEM_URL)
+
+
 def collect_galleries(
-    client: EbayClient, settings: Settings, max_calls: int | None = None
+    client: EbayClient,
+    settings: Settings,
+    max_calls: int | None = None,
+    *,
+    summary: dict | None = None,
+    sleep=time.sleep,
 ) -> int:
     """One `get_item` per graded Browse listing, adding its other photos.
 
@@ -635,8 +683,12 @@ def collect_galleries(
     `settings.graded_grades`, are not a `mismatch`, and its `item_group` is not yet in
     `raw_ebay/galleries.jsonl`. The payload's rows go through `parse_summary`, skipping
     `(item_id, position)` keys already in `raw_ebay/`, and `{"item_group", "status": "ok"}`
-    is recorded; an HTTP 404 records `"missing"`. Returns the number of calls made, stopping
-    before any call the daily cap would refuse and after `max_calls`.
+    is recorded; an HTTP 404 records `"missing"`. A 4xx other than 429/401/403 on one
+    listing records `"skipped"` with its item id and status, counts it in `summary`, and
+    moves on, so one dead listing cannot abort the pass. Returns the number of listings
+    attempted, stopping before any call the daily cap would refuse and after `max_calls`
+    listings; `summary["attempts"]` is the real requests the ledger paid for, retries
+    included, so it can exceed that return value.
     """
     raw_dir = settings.raw_ebay_dir
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -656,7 +708,13 @@ def collect_galleries(
             wanted.setdefault(str(group), row)
 
     calls = 0
+    skipped = 0
+    attempts = 0
     handles: dict[str, object] = {}
+
+    def attempts_spent(spent_before: int) -> int:
+        """Ledger units this listing's `get_item` really spent: one per attempt."""
+        return max(0, client.ledger.used_today() - spent_before)
 
     def handle_for(card: dict):
         set_id = str(card.get("set_id") or "sv01")
@@ -669,16 +727,32 @@ def collect_galleries(
         for group, row in wanted.items():
             if max_calls is not None and calls >= int(max_calls):
                 break
+            spent_before = client.ledger.used_today()
             try:
-                payload = client.get_item(group)
+                payload = client.get_item(group, sleep=sleep)
             except DailyCapReached:
+                attempts += attempts_spent(spent_before)
                 break
             except httpx.HTTPStatusError as error:
-                if error.response.status_code != 404:
+                attempts += attempts_spent(spent_before)
+                if error.response.status_code == 404:
+                    calls += 1
+                    _append_jsonl(log, {"item_group": group, "status": "missing"})
+                    continue
+                if not _skippable_listing_error(error):
                     raise
                 calls += 1
-                _append_jsonl(log, {"item_group": group, "status": "missing"})
+                skipped += 1
+                _append_jsonl(
+                    log,
+                    {
+                        "item_group": group,
+                        "status": "skipped",
+                        "http_status": error.response.status_code,
+                    },
+                )
                 continue
+            attempts += attempts_spent(spent_before)
             calls += 1
             card = _gallery_card(row)
             set_id = str(card.get("set_id") or "sv01")
@@ -693,6 +767,10 @@ def collect_galleries(
                 handle.write(json.dumps(new) + "\n")
             handle.flush()
             _append_jsonl(log, {"item_group": group, "status": "ok"})
+    if summary is not None:
+        summary["calls"] = calls
+        summary["attempts"] = attempts
+        summary["skipped"] = skipped
     return calls
 
 
