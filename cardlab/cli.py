@@ -321,6 +321,9 @@ def embed(
     model: str = typer.Option(
         "dinov3", "--model", help="encoder: dinov3 or siglip"
     ),
+    model_path: Path | None = typer.Option(
+        None, "--model-path", help="a saved DINOv3 backbone directory (e.g. a ssl-train bundle)"
+    ),
     limit: int | None = typer.Option(
         None, "--limit", help="Embed at most N photos (a smoke run)."
     ),
@@ -330,7 +333,12 @@ def embed(
     from cardlab.embed import DinoV3Encoder, ModelAccessError, SiglipEncoder
     from cardlab.embed import run as embed_run
 
-    if model == "dinov3":
+    if model_path is not None:
+        if model != "dinov3":
+            typer.echo("--model and --model-path are mutually exclusive")
+            raise typer.Exit(2)
+        encoder = DinoV3Encoder(str(model_path))
+    elif model == "dinov3":
         encoder = DinoV3Encoder(settings.embed_model)
     elif model == "siglip":
         encoder = SiglipEncoder(settings.embed_compare_model)
@@ -522,6 +530,81 @@ def corner_bench(
             f"identity parity {holder}: rules={parity['rules']} net={parity['net']} "
             f"delta={parity['delta']}"
         )
+
+
+@app.command()
+def ssl_train(
+    steps: int = typer.Option(20000, "--steps", help="self-distillation steps"),
+    batch_size: int = typer.Option(32, "--batch-size", help="crops per step"),
+    lr: float = typer.Option(5e-5, "--lr", help="AdamW learning rate"),
+    tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
+    seed: int = typer.Option(0, "--seed", help="training seed"),
+) -> None:
+    """Step 2: self-supervised DINO/BYOL adaptation on non-sv01 region crops."""
+    from datetime import datetime, timezone
+
+    from cardlab.cornernet import TinyBackbone, hf_backbone
+    from cardlab.ssl import ssl_crop_table, ssl_train as _ssl_train
+
+    settings: Settings = get_settings()
+    manifest_path = settings.dataset_dir / "manifest.parquet"
+    if not manifest_path.exists():
+        typer.echo(f"no manifest at {manifest_path}; run `cardlab dataset` first")
+        raise typer.Exit(1)
+    crops = ssl_crop_table(pd.read_parquet(manifest_path), settings.test_set_id)
+    if crops.empty:
+        typer.echo("no non-sv01 gradable crops; collection must accumulate first")
+        raise typer.Exit(1)
+    factory = TinyBackbone if tiny else (lambda: hf_backbone(settings.embed_model))
+    name = "ssl-dinov3-" if not tiny else "ssl-tiny-"
+    out = settings.guard_write(
+        settings.models_dir / (name + datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    )
+    _ssl_train(
+        crops, out, steps=steps, batch_size=batch_size, lr=lr,
+        backbone_factory=factory, settings=settings, seed=seed,
+    )
+    typer.echo(f"ssl model: {out}")
+    typer.echo(f"non-sv01 crops: {len(crops)}")
+
+
+@app.command()
+def ssl_gate(
+    model_path: Path = typer.Option(..., "--model-path", help="adapted DINOv3 directory"),
+) -> None:
+    """Step 2: ADOPT the adapted backbone only if both probe metrics improve."""
+    from cardlab.embed import DinoV3Encoder, _load_index, _load_vectors, _model_dir
+    from cardlab.embed import run as embed_run
+    from cardlab.probe import training_table
+    from cardlab.ssl import heldout_probe_metrics
+
+    settings: Settings = get_settings()
+    manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
+    results = {}
+    for label, encoder in (
+        ("frozen", DinoV3Encoder(settings.embed_model)),
+        ("adapted", DinoV3Encoder(str(model_path))),
+    ):
+        embed_run(settings, encoder)
+        directory = _model_dir(settings, encoder.model_name)
+        index = _load_index(directory / "index.parquet")
+        vectors = _load_vectors(directory / "vectors.npy")
+        table = training_table(index, manifest)
+        results[label] = heldout_probe_metrics(table, vectors, settings)
+        typer.echo(
+            f"{label}: balanced={results[label]['balanced']} "
+            f"log_loss={results[label]['log_loss']} n={results[label]['n']}"
+        )
+    frozen, adapted = results["frozen"], results["adapted"]
+    adopt = (
+        adapted["balanced"] is not None
+        and frozen["balanced"] is not None
+        and adapted["log_loss"] is not None
+        and frozen["log_loss"] is not None
+        and adapted["balanced"] > frozen["balanced"]
+        and adapted["log_loss"] < frozen["log_loss"]
+    )
+    typer.echo("ADOPT" if adopt else "DO NOT ADOPT")
 
 
 @app.command()
