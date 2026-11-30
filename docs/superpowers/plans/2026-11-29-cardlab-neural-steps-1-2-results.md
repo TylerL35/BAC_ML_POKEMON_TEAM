@@ -256,3 +256,58 @@ Live training needs ≥ 30,000 non-sv01 crops and was not run.
   and plan. The live train/benchmark/adopt, collection, rebuild and SSL gate remain for
   the owner's next run with real data.
 
+
+### Step 3 — the daily routine, run 1 (UTC 2026-11-30)
+
+```bash
+cardlab collect --graded --grade 8 --sets sv02,sv03,sv03.5,sv08,sv08.5,sv09,sv10,sv10.5w
+cardlab collect --graded --sets <same>
+cardlab galleries          # BLOCKED: crashes on one listing (HTTP 400 from get_item_by_legacy_id)
+cardlab fetch --limit-per-card 25
+```
+
+| Sweep | cards | pages/card | rows written | eBay calls (cumulative that day) |
+|---|---|---|---|---|
+| `graded8` (`PSA 8`, `conditionIds:{2750}`) | 738 | 5 | **43,105** | 791 / 4,800 |
+| `graded` (`PSA`, same filter) | 738 | 5 | **76,767** | **1,607 / 4,800** |
+
+New raw files: `raw_ebay/sv02|sv03|sv03.5|sv08|sv08.5|sv09|sv10|sv10.5w.jsonl`. The 4,800 cap was
+never approached (1,607 used), and the sweep log means a completed sweep costs nothing on a re-run.
+
+**`cardlab galleries` is broken on the live corpus.** It aborts the whole pass on the first 4xx from
+`get_item_by_legacy_id` (item `116890980802`, HTTP 400), so the gallery pass stopped early and the
+fetch below ran on an incomplete gallery set. Dispatched as a small fix (log the item id, count it,
+skip it; 429/5xx keep their retry) per STEERING 11:35 ET.
+
+**`cardlab fetch --limit-per-card 25` (17:10–17:36 UTC)**
+
+```
+photos: 103452 rows, 7362 new files
+  error: 66564
+  ok:    36888
+pristine: 831 rows, 0 new files
+  ok: 831
+```
+
+Photo files on disk after the run: **43,026** (was 35,664). The 66,564 `error` rows are *not* dead
+URLs and *not* the disk guard. Evidence, per STEERING 12:56 ET:
+
+| Check | Result |
+|---|---|
+| `status` counts in `fetch_log.parquet` | `error` 66,564, `ok` 36,888 |
+| `error` rows' `fetched_at` range | 17:16:38 → 17:35:35 UTC |
+| `error` rows per minute | 3 minutes only: 17:16 → 8,867; 17:31 → 7,786; **17:35 → 49,911** |
+| `ok` rows up to | 17:35:36 — successes continue *past* the biggest error burst, so the disk guard never latched (it latches for the rest of the run) |
+| free space on the data volume | **23 GiB** (`df -h ../data`), above the 5 GiB floor and above the 10 GiB "stop and ask" line |
+| 20 of the `error` URLs re-requested by hand afterwards | **20/20 HTTP 200** |
+
+So the failures are transient throttling / connection drops from eBay's image CDN at
+`download_concurrency = 8`: three short bursts, not a spread, and not a latch. `error` in
+`fetch._get` covers exactly two things — a timeout/DNS/TLS/truncated-body exception, or the disk
+guard having tripped — and the 200-on-retry result rules out both the guard and bad URLs.
+
+**Decision (STEERING 12:56 ET item 4): no owner escalation — 23 GiB free is above the 10 GiB line.**
+The re-run will use `download_concurrency = 4` (half the current 8), and only after the
+fetch-checkpoint fix lands (`fetch_urls` writes `fetch_log.parquet` once at the end, so a killed fetch
+downloads everything again). The next run retries all 66,564 `error` rows automatically, because only
+rows with `status == "ok"` are skipped.
