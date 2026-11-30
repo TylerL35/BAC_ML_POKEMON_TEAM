@@ -745,6 +745,78 @@ def gn_cache(
 
 
 @app.command()
+def train_grader_net(
+    variant: str = typer.Option("A", "--variant", help="ablation variant A-F"),
+    seeds: str = typer.Option("0,1,2", "--seeds", help="comma-separated training seeds"),
+    tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
+    max_epochs: int = typer.Option(40, "--max-epochs", help="epoch cap per fold and seed"),
+    ssl_model: Path | None = typer.Option(
+        None, "--ssl-model", help="self-supervised encoder directory (default: settings.embed_model)"
+    ),
+) -> None:
+    """GraderNet: run the sv01 folds with inner validation, then refit on everything."""
+    from datetime import datetime, timezone
+
+    from cardlab.cornernet import TinyBackbone, hf_backbone
+    from cardlab.gn_data import build_bags, unlabelled_raw_bags
+    from cardlab.gn_model import VARIANTS
+    from cardlab.gn_tiles import TokenCache
+    from cardlab.gn_train import refit_final, run_cv
+    from cardlab.regions import SharpnessRefs, build_sharpness_refs
+
+    settings: Settings = get_settings()
+    manifest_path = settings.dataset_dir / "manifest.parquet"
+    if not manifest_path.exists():
+        typer.echo(f"no manifest at {manifest_path}; run `cardlab dataset` first")
+        raise typer.Exit(1)
+    if variant not in VARIANTS:
+        raise typer.BadParameter(f"unknown variant {variant!r}; pick one of {sorted(VARIANTS)}")
+    cache_root = settings.cardlab_dir / "gn_cache"
+    if not cache_root.exists():
+        typer.echo(f"no token cache at {cache_root}; run `cardlab gn-cache` first")
+        raise typer.Exit(1)
+
+    seed_values = tuple(int(value) for value in seeds.split(",") if value.strip())
+    if not seed_values:
+        raise typer.BadParameter("--seeds needs at least one integer")
+    manifest = pd.read_parquet(manifest_path)
+    refs = (
+        SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
+        if settings.sharpness_refs_path.exists()
+        else build_sharpness_refs(manifest, "manifest")
+    )
+    bags, _ = build_bags(manifest, refs)
+    pool = unlabelled_raw_bags(manifest, refs, settings.test_set_id)
+    if tiny:
+        factory = TinyBackbone
+    else:
+        model_name = str(ssl_model) if ssl_model is not None else settings.embed_model
+        factory = lambda: hf_backbone(model_name, trainable=True)  # noqa: E731
+
+    cfg = VARIANTS[variant]
+    name = f"grader-net-{variant}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+    out = settings.guard_write(settings.models_dir / name)
+    cv_dir = out / "cv"
+    oof = run_cv(
+        bags, pool, TokenCache(cache_root), cfg, factory, seed_values, cv_dir, max_epochs=max_epochs
+    )
+    best = [
+        entry["best_epoch"]
+        for entry in json.loads((cv_dir / "history.json").read_text())["folds"].values()
+    ]
+    epochs = max(1, int(round(float(np.median(best))))) if best else 1
+    refit_final(
+        bags, pool, TokenCache(cache_root), cfg, factory, epochs, seed_values[0], out,
+        seeds=seed_values,
+    )
+
+    typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled, seeds: {list(seed_values)}")
+    typer.echo(f"oof rows: {len(oof)} ({(oof['split'] == 'test').sum()} test)")
+    typer.echo(f"refit epochs: {epochs} (median CV best epoch)")
+    typer.echo(f"grader net: {out}")
+
+
+@app.command()
 def train() -> None:
     """Stage 7: train the condition scorer and save the bundle under models/."""
     settings: Settings = get_settings()
