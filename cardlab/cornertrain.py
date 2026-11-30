@@ -1,10 +1,12 @@
 """Step 1, Task 4: train the corner network and save a self-describing bundle.
 
 The bundle is ``model.pt`` (state dict), ``config.json`` (backbone, input size, decoder
-width, row counts, seed, creation time) and ``metrics.json`` (one entry per epoch).
-Augmentation is geometric only -- 90-degree turns, flips and scale jitter -- and every
-corner is re-ordered after each transform, because ``geometry.order_quad`` is the
-vocabulary the rest of the pipeline trusts.
+width, row counts, seed, creation time, and the backbone fine-tuning settings) and
+``metrics.json`` (one entry per epoch). The backbone is fine-tuned at a lower learning
+rate, after a frozen warmup, unless ``freeze_backbone`` keeps it frozen for the whole run
+(the ablation). Augmentation is geometric only -- 90-degree turns, flips and scale jitter
+-- and every corner is re-ordered after each transform, because ``geometry.order_quad`` is
+the vocabulary the rest of the pipeline trusts.
 """
 from __future__ import annotations
 
@@ -190,6 +192,19 @@ def _batches(dataset: CornerDataset, batch_size: int, shuffle: bool, seed: int):
     )
 
 
+def _set_backbone_trainable(net: CornerNet, trainable: bool) -> None:
+    """Freeze or unfreeze the backbone in place; the optimizer already holds its params.
+
+    Freezing also puts the backbone in eval mode, so a frozen run cannot drift its
+    BatchNorm running statistics (a ``requires_grad=False`` parameter is only half a
+    freeze). Must be called *after* ``net.train()``, which resets the mode of every
+    submodule.
+    """
+    for parameter in net.backbone.parameters():
+        parameter.requires_grad_(bool(trainable))
+    net.backbone.train(bool(trainable))
+
+
 def _median_px(net: CornerNet, loader: DataLoader, device: str) -> float:
     errors: list[float] = []
     net.eval()
@@ -220,8 +235,16 @@ def train_corner(
     seed: int = 0,
     backbone_name: str | None = None,
     device: str | None = None,
+    backbone_lr_mult: float = 0.1,
+    freeze_backbone: bool = False,
+    warmup_epochs: int = 1,
 ) -> Path:
-    """Train, validate and write the bundle; returns ``out_dir``."""
+    """Train, validate and write the bundle; returns ``out_dir``.
+
+    The backbone is fine-tuned at ``lr * backbone_lr_mult`` while every other weight
+    uses ``lr``. It stays frozen for the first ``warmup_epochs`` epochs, and
+    ``freeze_backbone=True`` keeps it frozen for the whole run (the ablation).
+    """
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = device or select_device()
@@ -243,12 +266,23 @@ def train_corner(
     val_loader = _batches(val_ds, max(1, batch_size), False, seed) if len(val_ds) else None
 
     net = CornerNet(backbone_factory()).to(device)
-    optimizer = torch.optim.AdamW(net.parameters(), lr=float(lr), weight_decay=1e-4)
+    backbone_parameters = list(net.backbone.parameters())
+    backbone_ids = {id(parameter) for parameter in backbone_parameters}
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": backbone_parameters, "lr": float(lr) * float(backbone_lr_mult)},
+            {"params": [p for p in net.parameters() if id(p) not in backbone_ids], "lr": float(lr)},
+        ],
+        lr=float(lr),
+        weight_decay=1e-4,
+    )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, int(epochs)))
+    warmup = max(0, int(warmup_epochs))
 
     metrics: list[dict] = []
     for epoch in range(int(epochs)):
         net.train()
+        _set_backbone_trainable(net, not freeze_backbone and epoch >= warmup)
         losses: list[float] = []
         for batch in train_loader:
             batch = {key: value.to(device) if torch.is_tensor(value) else value for key, value in batch.items()}
@@ -291,6 +325,9 @@ def train_corner(
         "decoder_ch": int(net.decoder_ch),
         "train_rows": len(train_items),
         "seed": int(seed),
+        "backbone_trainable": not bool(freeze_backbone),
+        "backbone_lr_mult": float(backbone_lr_mult),
+        "warmup_epochs": int(warmup),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     (out_dir / "config.json").write_text(json.dumps(config, indent=2))
