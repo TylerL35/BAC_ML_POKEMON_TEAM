@@ -13,6 +13,7 @@ the earlier reviews are pinned here by name:
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -505,12 +506,12 @@ def test_run_cv_averages_the_seeds(tmp_path, monkeypatch):
             val_groups=[b.group for b in val],
         )
 
-    def fake_predict(state_dict, target, cache, cfg, factory, device=None):
+    def fake_predict_scored(state_dict, target, cache, cfg, factory, device=None):
         probs = np.tile(seed_probs[state_dict["seed"]], (len(target), 1))
-        return probs, [np.ones(len(b.tokens)) for b in target]
+        return probs, [np.ones(len(b.tokens)) for b in target], [b.group for b in target]
 
     monkeypatch.setattr(gn_train, "train_one", fake_train_one)
-    monkeypatch.setattr(gn_train, "predict", fake_predict)
+    monkeypatch.setattr(gn_train, "predict_scored", fake_predict_scored)
     oof = run_cv(
         bags, [], TokenCache(tmp_path / "c"), VARIANTS["A"], TinyBackbone, (0, 1),
         tmp_path / "cv", **cv_kwargs(),
@@ -521,6 +522,58 @@ def test_run_cv_averages_the_seeds(tmp_path, monkeypatch):
     assert np.allclose(
         test_rows[["p8", "p9", "p10"]].to_numpy(), np.tile(mean, (len(test_rows), 1))
     )
+
+
+def test_run_cv_scores_only_the_bags_its_models_could_read(tmp_path, monkeypatch):
+    """A bag with no cached token is skipped, counted, and never shifts its neighbours.
+
+    ``markers`` make every probability row's group self-evident (``p8 == group``), so a
+    positional off-by-one from a skipped bag shows up as a wrong p8 -- which is what a
+    bag left out of the batch would otherwise cause silently.
+    """
+    bags = bags_5_folds()
+    missing = 1  # fold 0's first bag: the position a positional shift would overwrite
+    cache = TokenCache(tmp_path / "partial")
+    for position, bag in enumerate(bags):
+        if bag.group == missing:
+            continue
+        for index, tok in enumerate(bag.tokens):
+            cache.put(tok.photo_id, tok.tile_name, images(1000 * position + index))
+
+    def cached_groups(target):
+        return [
+            b.group for b in target if any(cache.get(t.photo_id, t.tile_name) for t in b.tokens)
+        ]
+
+    def markers(groups):
+        return np.array([[float(g), 1000.0 + g, 2000.0 + g] for g in groups]).reshape(-1, 3)
+
+    def fake_predict(state_dict, target, token_cache, cfg, factory, device=None):
+        return markers(cached_groups(target)), [np.ones(len(b.tokens)) for b in target]
+
+    def fake_predict_scored(state_dict, target, token_cache, cfg, factory, device=None):
+        groups = cached_groups(target)
+        return markers(groups), [np.ones(len(b.tokens)) for b in target], groups
+
+    monkeypatch.setattr(gn_train, "predict", fake_predict)
+    monkeypatch.setattr(gn_train, "predict_scored", fake_predict_scored, raising=False)
+    oof = run_cv(
+        bags, [], cache, VARIANTS["A"], TinyBackbone, (0,), tmp_path / "cv", **cv_kwargs()
+    )
+
+    assert missing not in set(oof["group"])          # no row pretends to score it
+    for group, row in oof.set_index("group").iterrows():
+        # every row carries its own group's marker: nothing slid into its place
+        assert (row["p8"], row["p9"]) == (float(group), 1000.0 + group)
+    for fold in range(5):
+        scored = set(oof[(oof.split == "test") & (oof.fold == fold)]["group"])
+        assert scored == groups_in_fold(bags, fold) - ({missing} if fold == 0 else set())
+    history = json.loads((tmp_path / "cv" / "history.json").read_text())
+    assert history["skipped"]["f0"]["test"] == [missing]   # skipped, and reported
+    assert [fold for fold in range(5) if history["skipped"][f"f{fold}"]["train_seen"]] == [
+        1, 2, 3
+    ]                                       # it is only in those folds' train (0 not in {f, f+1})
+    assert history["skipped"]["f1"]["train_seen"] == [missing]
 
 
 # ---------------------------------------------------------------- refit
@@ -553,6 +606,77 @@ def test_refit_takes_the_mean_of_the_fold_biases(tmp_path):
 
     config = json.loads((out / "config.json").read_text())
     assert np.allclose(config["beta"], [0.3, 0.0, -0.3])
+
+
+def real_shaped_oof_rows() -> tuple[pd.DataFrame, dict[int, list[float]]]:
+    """The oof frame exactly as ``run_cv`` writes it, with distinct per-fold βs.
+
+    Each fold's block is its ``test`` rows (fold *f*) followed by its ``train_seen``
+    rows, which carry the *bag's own* fold. So fold 2's first frame row is a seen row
+    from fold 0's block -- holding fold 0's β, not fold 2's.
+    """
+    betas = {fold: [0.1 * (fold + 1), 0.0, -0.1 * (fold + 1)] for fold in range(5)}
+    rows: list[dict] = []
+    for fold in range(5):
+        beta8, _, beta10 = betas[fold]
+        seen_folds = sorted(f for f in range(5) if f not in (fold, (fold + 1) % 5))
+        for split, folds in (("test", [fold]), ("train_seen", seen_folds)):
+            for own_fold in folds:
+                for grade in GRADES:
+                    rows.append(
+                        {
+                            "group": 100 * own_fold + int(grade),
+                            "fold": own_fold,
+                            "grade": grade,
+                            "p8": 0.2,
+                            "p9": 0.5,
+                            "p10": 0.3,
+                            "pred": 9.0,
+                            "beta8": beta8,
+                            "beta10": beta10,
+                            "split": split,
+                            "holder_mix": "slab",
+                        }
+                    )
+    return pd.DataFrame(rows), betas
+
+
+def test_refit_takes_the_outer_fold_biases_on_a_real_shaped_oof(tmp_path):
+    """β8 = mean(0.1, 0.2, 0.3, 0.4, 0.5) = 0.3, not the 0.12 a seen-row dedup gives."""
+    bags = bags_5_folds()
+    cache = filled_cache(tmp_path, bags)
+    cv_dir = tmp_path / "cv"
+    cv_dir.mkdir()
+    oof, betas = real_shaped_oof_rows()
+    oof.to_parquet(cv_dir / "oof.parquet", index=False)
+    history = cv_dir / "history.json"
+    history.write_text(
+        json.dumps(
+            {"seeds": [0], "folds": {}, "betas": {f"f{f}": betas[f] for f in range(5)}}
+        )
+    )
+
+    out = refit_final(bags, [], cache, VARIANTS["A"], TinyBackbone, 1, 0, cv_dir / "m")
+    assert np.allclose(json.loads((out / "config.json").read_text())["beta"], [0.3, 0.0, -0.3])
+
+    # history.json is the authority; the oof's own test rows must agree without it.
+    history.unlink()
+    out = refit_final(bags, [], cache, VARIANTS["A"], TinyBackbone, 1, 0, cv_dir / "m2")
+    assert np.allclose(json.loads((out / "config.json").read_text())["beta"], [0.3, 0.0, -0.3])
+
+
+def test_refit_records_the_backbone_the_run_used(tmp_path):
+    bags = bags_5_folds()
+    cache = filled_cache(tmp_path, bags)
+    model = "facebook/dinov3-vitb16-pretrain-lvd1689m"
+    out = refit_final(
+        bags, [], cache, VARIANTS["A"], lambda: TinyBackbone(), 1, 0,
+        tmp_path / "named", backbone_name=model,
+    )
+    assert json.loads((out / "config.json").read_text())["backbone"] == model
+
+    smoke = refit_final(bags, [], cache, VARIANTS["A"], TinyBackbone, 1, 0, tmp_path / "tiny")
+    assert json.loads((smoke / "config.json").read_text())["backbone"] == "tiny"
 
 
 def test_train_grader_net_cli_without_a_manifest_exits_cleanly(tmp_path, monkeypatch):

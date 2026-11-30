@@ -272,6 +272,27 @@ def _predict_net(
     return probs, attention, list(batch["groups"])
 
 
+def predict_scored(
+    state_dict: dict,
+    bags: list[Bag],
+    cache: TokenCache,
+    cfg: GraderNetConfig,
+    backbone_factory: Callable[[], nn.Module],
+    device: str | None = None,
+) -> tuple[np.ndarray, list[np.ndarray], list[int]]:
+    """Probs, per-bag attention and the ``group`` ids of the bags actually scored.
+
+    ``collate`` leaves out bags with no cached token, so the returned ``groups`` are the
+    scored bags in ``probs``' row order. Callers that pair predictions with bags must
+    use them: indexing ``probs`` by the caller's bag position misassigns every bag after
+    a skipped one.
+    """
+    device = device or select_device()
+    net = GraderNet(backbone_factory(), cfg, len(MEASURE_KEEP)).to(device)
+    net.load_state_dict(state_dict)
+    return _predict_net(net, bags, cache, cfg, device)
+
+
 def predict(
     state_dict: dict,
     bags: list[Bag],
@@ -283,12 +304,9 @@ def predict(
     """Probs ``[n, 3]`` and per-bag attention for ``bags`` under a saved state dict.
 
     Evaluation takes every cached token and chunk and never augments; bags with no
-    cached token are left out (print their count rather than pretending to score them).
+    cached token are left out (``predict_scored`` returns which groups were scored).
     """
-    device = device or select_device()
-    net = GraderNet(backbone_factory(), cfg, len(MEASURE_KEEP)).to(device)
-    net.load_state_dict(state_dict)
-    probs, attention, _ = _predict_net(net, bags, cache, cfg, device)
+    probs, attention, _ = predict_scored(state_dict, bags, cache, cfg, backbone_factory, device)
     return probs, attention
 
 
@@ -506,21 +524,42 @@ def _reject_foldless_bags(bags: list[Bag]) -> None:
 
 
 def _oof_rows(
-    bags: list[Bag], probs: np.ndarray, beta: np.ndarray, fold: int, split: str
+    bags: list[Bag],
+    probs: np.ndarray,
+    beta: np.ndarray,
+    fold: int,
+    split: str,
+    scored_groups: list[int] | None = None,
 ) -> list[dict]:
-    """The out-of-fold rows of one fold and split (``test`` or ``train_seen``)."""
-    preds = GRADES[np.argmax(np.asarray(probs) + np.asarray(beta), axis=1)]
+    """The out-of-fold rows of one fold and split (``test`` or ``train_seen``).
+
+    ``probs`` has one row per entry of ``scored_groups`` (default: every bag). Bags left
+    out of ``scored_groups`` -- no cached token, so never scored -- get no row; rows are
+    matched to bags by group, never by list position.
+    """
+    probs = np.asarray(probs, dtype=np.float64)
+    groups = [int(bag.group) for bag in bags] if scored_groups is None else list(scored_groups)
+    if len(groups) != len(probs):
+        raise ValueError(
+            f"gn_train: {len(probs)} probability rows but {len(groups)} scored groups; "
+            "oof rows would be misassigned"
+        )
+    preds = GRADES[np.argmax(probs + np.asarray(beta), axis=1)] if len(probs) else np.zeros(0)
+    position = {int(group): index for index, group in enumerate(groups)}
     rows: list[dict] = []
-    for position, bag in enumerate(bags):
+    for bag in bags:
+        index = position.get(int(bag.group))
+        if index is None:
+            continue
         rows.append(
             {
                 "group": int(bag.group),
                 "fold": int(bag.fold) if bag.fold is not None else int(fold),
                 "grade": float(bag.grade) if bag.grade is not None else float("nan"),
-                "p8": float(probs[position, 0]),
-                "p9": float(probs[position, 1]),
-                "p10": float(probs[position, 2]),
-                "pred": float(preds[position]),
+                "p8": float(probs[index, 0]),
+                "p9": float(probs[index, 1]),
+                "p10": float(probs[index, 2]),
+                "pred": float(preds[index]),
                 "beta8": float(beta[0]),
                 "beta10": float(beta[2]),
                 "split": split,
@@ -569,6 +608,7 @@ def run_cv(
     rows: list[dict] = []
     history: dict[str, dict] = {}
     betas: dict[str, list[float]] = {}
+    skipped: dict[str, dict[str, list[int]]] = {}
     for fold in range(N_FOLDS):
         inner = (fold + 1) % N_FOLDS
         test = [bag for bag in bags if not bag.train_only and bag.fold == fold]
@@ -582,6 +622,8 @@ def run_cv(
         seen_probs: list[np.ndarray] = []
         val_probs: list[np.ndarray] = []
         val_groups: list[int] | None = None
+        test_scored: list[int] | None = None
+        seen_scored: list[int] | None = None
         for seed in seed_values:
             result = train_one(
                 train, val, unlabelled, cache, cfg, backbone_factory, seed=seed, **train_kw
@@ -595,12 +637,22 @@ def run_cv(
                 val_groups = list(result.val_groups)
             elif list(result.val_groups) != val_groups:
                 raise ValueError(f"run_cv: fold {fold} seeds disagree on the validation bags")
-            test_probs.append(
-                predict(result.state_dict, test, cache, cfg, backbone_factory, device)[0]
+            probs, _, scored = predict_scored(
+                result.state_dict, test, cache, cfg, backbone_factory, device
             )
-            seen_probs.append(
-                predict(result.state_dict, seen, cache, cfg, backbone_factory, device)[0]
+            test_probs.append(probs)
+            seen_pred, _, seen_here = predict_scored(
+                result.state_dict, seen, cache, cfg, backbone_factory, device
             )
+            seen_probs.append(seen_pred)
+            if test_scored is None:
+                test_scored = scored
+            elif list(scored) != list(test_scored):
+                raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored test bags")
+            if seen_scored is None:
+                seen_scored = seen_here
+            elif list(seen_here) != list(seen_scored):
+                raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored seen bags")
             val_probs.append(np.asarray(result.val_probs))
 
         grade_of = {bag.group: float(bag.grade) for bag in val}
@@ -609,13 +661,24 @@ def run_cv(
             np.asarray([grade_of[g] for g in (val_groups or [])], dtype=np.float64),
         )
         betas[f"f{fold}"] = [float(value) for value in beta]
-        rows.extend(_oof_rows(test, np.mean(test_probs, axis=0), beta, fold, "test"))
-        rows.extend(_oof_rows(seen, np.mean(seen_probs, axis=0), beta, fold, "train_seen"))
+        rows.extend(
+            _oof_rows(test, np.mean(test_probs, axis=0), beta, fold, "test", test_scored)
+        )
+        rows.extend(
+            _oof_rows(seen, np.mean(seen_probs, axis=0), beta, fold, "train_seen", seen_scored)
+        )
+        skipped[f"f{fold}"] = {
+            "test": [b.group for b in test if b.group not in set(test_scored or [])],
+            "train_seen": [b.group for b in seen if b.group not in set(seen_scored or [])],
+        }
 
     oof = pd.DataFrame(rows)
     oof.to_parquet(out_dir / "oof.parquet", index=False)
     (out_dir / "history.json").write_text(
-        json.dumps({"seeds": list(seed_values), "folds": history, "betas": betas}, indent=2)
+        json.dumps(
+            {"seeds": list(seed_values), "folds": history, "betas": betas, "skipped": skipped},
+            indent=2,
+        )
     )
     return oof
 
@@ -631,31 +694,81 @@ def _variant_name(cfg: GraderNetConfig) -> str:
     return "custom"
 
 
-def _backbone_name(backbone_factory: Callable[[], nn.Module]) -> str:
-    """A readable name for the bundle's ``backbone`` field."""
+def _backbone_name(backbone_factory: Callable[[], nn.Module], explicit: str | None = None) -> str:
+    """A readable name for the bundle's ``backbone`` field.
+
+    ``explicit`` is what the caller knows it built (the CLI's model name or ``"tiny"``)
+    and wins: a ``lambda: hf_backbone(model_name, ...)`` has ``__name__ == "<lambda>"``, so
+    it cannot describe itself.
+    """
+    if explicit:
+        return str(explicit)
     if backbone_factory is not None and getattr(backbone_factory, "__name__", "") == "TinyBackbone":
         return "tiny"
     name = str(getattr(backbone_factory, "__name__", "") or "")
     return name if name and not name.startswith("<") else "custom"
 
 
+def _mean_beta(per_fold: np.ndarray) -> np.ndarray:
+    """The bundle's β: the mean of the folds' β, with β9 held at its reference 0."""
+    per_fold = np.asarray(per_fold, dtype=np.float64).reshape(-1, 3)
+    return np.array([float(per_fold[:, 0].mean()), 0.0, float(per_fold[:, 2].mean())])
+
+
+def _betas_from_history(path: Path) -> np.ndarray | None:
+    """The per-fold β ``run_cv`` recorded in ``history.json``, averaged; ``None`` if absent."""
+    if not path.exists():
+        return None
+    betas = json.loads(path.read_text()).get("betas")
+    if not betas:
+        return None
+    return _mean_beta([betas[fold] for fold in sorted(betas)])
+
+
+def _betas_from_oof(path: Path) -> np.ndarray | None:
+    """The per-fold β averaged from an ``oof.parquet``'s ``test`` rows; ``None`` if absent.
+
+    The ``fold`` column is overloaded: ``test`` rows carry the outer fold that scored
+    them, but ``train_seen`` rows carry the bag's *own* fold and repeat a different
+    fold's β. Only ``test`` rows name a fold's β, so keep those before deduplicating.
+    """
+    if not path.exists():
+        return None
+    frame = pd.read_parquet(path)
+    if not {"fold", "beta8", "beta10"} <= set(frame.columns):
+        return None
+    if "split" in frame.columns:
+        frame = frame[frame["split"] == "test"]
+    per_fold = frame.drop_duplicates("fold")
+    if per_fold.empty:
+        return None
+    return _mean_beta(
+        np.column_stack(
+            [
+                per_fold["beta8"].to_numpy(dtype=np.float64),
+                np.zeros(len(per_fold)),
+                per_fold["beta10"].to_numpy(dtype=np.float64),
+            ]
+        )
+    )
+
+
 def _fold_betas(out_dir: Path) -> np.ndarray:
     """The mean of the CV folds' β (per fold, then averaged), or zeros when there is no CV.
 
-    ``refit_final`` looks next to and inside its own output for a CV ``oof.parquet``.
+    ``refit_final`` looks next to and inside its own output for a CV run; ``history.json``
+    is authoritative (it holds the exact tuned β per fold) and the oof frame is the
+    fallback.
     """
-    for candidate in (
-        out_dir / "oof.parquet",
-        out_dir / "cv" / "oof.parquet",
-        out_dir.parent / "oof.parquet",
+    searched = (out_dir, out_dir / "cv", out_dir.parent)
+    for name, finder in (
+        ("history.json", _betas_from_history),
+        ("oof.parquet", _betas_from_oof),
     ):
-        if not candidate.exists():
-            continue
-        frame = pd.read_parquet(candidate)
-        if not {"fold", "beta8", "beta10"} <= set(frame.columns):
-            continue
-        per_fold = frame.drop_duplicates("fold")
-        return np.array([float(per_fold["beta8"].mean()), 0.0, float(per_fold["beta10"].mean())])
+        for directory in searched:
+            beta = finder(directory / name)
+            if beta is not None:
+                return beta
     return np.zeros(3, dtype=np.float64)
 
 
@@ -671,13 +784,17 @@ def refit_final(
     *,
     seeds: tuple[int, ...] | None = None,
     beta: np.ndarray | None = None,
+    backbone_name: str | None = None,
 ) -> Path:
     """The "6th model": train on every sv01 fold plus ``train_only`` for ``epochs``.
 
     No inner fold, no early stopping (``patience`` is set past the last epoch, so the
     final epoch's weights are the bundle). Writes ``final.pt`` and ``config.json`` (the
     config, variant, epochs, backbone, seeds, creation time and β -- the mean of the CV
-    folds' β, found next to ``out_dir`` unless given). Returns ``out_dir``.
+    folds' β, found next to ``out_dir`` unless given). ``backbone_name`` lets the caller
+    name a backbone whose factory is a ``lambda`` (the CLI's model name or ``"tiny"``);
+    without it the factory's own name is used, ``"tiny"`` for ``TinyBackbone``.
+    Returns ``out_dir``.
     """
     _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
@@ -693,7 +810,7 @@ def refit_final(
         "cfg": asdict(cfg),
         "variant": _variant_name(cfg),
         "epochs": int(epochs),
-        "backbone": _backbone_name(backbone_factory),
+        "backbone": _backbone_name(backbone_factory, backbone_name),
         "seeds": [int(value) for value in (seeds if seeds is not None else (seed,))],
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "beta": [float(value) for value in fold_beta],

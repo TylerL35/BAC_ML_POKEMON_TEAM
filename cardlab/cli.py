@@ -789,9 +789,11 @@ def train_grader_net(
     pool = unlabelled_raw_bags(manifest, refs, settings.test_set_id)
     if tiny:
         factory = TinyBackbone
+        backbone_name = "tiny"
     else:
         model_name = str(ssl_model) if ssl_model is not None else settings.embed_model
         factory = lambda: hf_backbone(model_name, trainable=True)  # noqa: E731
+        backbone_name = model_name
 
     cfg = VARIANTS[variant]
     name = f"grader-net-{variant}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
@@ -800,18 +802,21 @@ def train_grader_net(
     oof = run_cv(
         bags, pool, TokenCache(cache_root), cfg, factory, seed_values, cv_dir, max_epochs=max_epochs
     )
-    best = [
-        entry["best_epoch"]
-        for entry in json.loads((cv_dir / "history.json").read_text())["folds"].values()
-    ]
+    history = json.loads((cv_dir / "history.json").read_text())
+    best = [entry["best_epoch"] for entry in history["folds"].values()]
     epochs = max(1, int(round(float(np.median(best))))) if best else 1
     refit_final(
         bags, pool, TokenCache(cache_root), cfg, factory, epochs, seed_values[0], out,
-        seeds=seed_values,
+        seeds=seed_values, backbone_name=backbone_name,
     )
 
+    skipped = sum(
+        len(groups) for fold in history.get("skipped", {}).values() for groups in fold.values()
+    )
     typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled, seeds: {list(seed_values)}")
     typer.echo(f"oof rows: {len(oof)} ({(oof['split'] == 'test').sum()} test)")
+    if skipped:
+        typer.echo(f"skipped (no cached token, no oof row): {skipped} bag/fold scorings")
     typer.echo(f"refit epochs: {epochs} (median CV best epoch)")
     typer.echo(f"grader net: {out}")
 
