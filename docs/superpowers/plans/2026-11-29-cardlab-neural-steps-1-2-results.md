@@ -84,16 +84,69 @@ No model downloads or training runs were made in this session.
 
 Code: `cardlab/sets.py`, tests `tests/cardlab/test_sets_neural.py` (sv01 output matches
 the old `other_set_title` on every known and extra title).
-Live tcgdex total verification (plan Step 5) was **not** run in this session; the
-`printed_total` / `tcgdex_id` table is recorded in `cardlab/sets.py` and must be checked
-on the next live run.
+
+### Step 5 — live tcgdex verification (2026-12-01)
+
+`GET https://api.tcgdex.net/v2/en/sets/<tcgdex_id>`, compared `cardCount.official` with the
+registry's `printed_total`. **16/16 sets match; no fix to `cardlab/sets.py` was needed.**
+
+| set_id | code | printed_total | tcgdex official | tcgdex total | tcgdex name | verdict |
+|---|---|---|---|---|---|---|
+| sv01 | SVI | 198 | 198 | 258 | Scarlet & Violet | OK |
+| sv02 | PAL | 193 | 193 | 279 | Paldea Evolved | OK |
+| sv03 | OBF | 197 | 197 | 230 | Obsidian Flames | OK |
+| sv03.5 | MEW | 165 | 165 | 207 | 151 | OK |
+| sv04 | PAR | 182 | 182 | 266 | Paradox Rift | OK |
+| sv04.5 | PAF | 91 | 91 | 245 | Paldean Fates | OK |
+| sv05 | TEF | 162 | 162 | 218 | Temporal Forces | OK |
+| sv06 | TWM | 167 | 167 | 226 | Twilight Masquerade | OK |
+| sv06.5 | SFA | 64 | 64 | 99 | Shrouded Fable | OK |
+| sv07 | SCR | 142 | 142 | 175 | Stellar Crown | OK |
+| sv08 | SSP | 191 | 191 | 252 | Surging Sparks | OK |
+| sv08.5 | PRE | 131 | 131 | 180 | Prismatic Evolutions | OK |
+| sv09 | JTG | 159 | 159 | 190 | Journey Together | OK |
+| sv10 | DRI | 182 | 182 | 244 | Destined Rivals | OK |
+| sv10.5b | BLK | 86 | 86 | 172 | Black Bolt | OK |
+| sv10.5w | WHT | 86 | 86 | 173 | White Flare | OK |
+
+(`cardCount.official` is the printed total; `cardCount.total` includes secret rares, which is
+why it is larger. The registry matches on the printed total, as the card-number denominator in
+a title does.)
 
 ## Task 8 — card lists and pristine URLs from tcgdex
 
 Code: `cardlab/tcgdex.py`, `sources.read_scope_cards` via `tcgdex`,
 `cardlab cards-sync --set`, `fetch.fetch_min_free_bytes`; tests
 `tests/cardlab/test_tcgdex_neural.py`.
-Live `cards-sync --set sv01` (93 in-scope cards) was not run here.
+
+### Step 5 — live `cards-sync --set sv01` (2026-12-01)
+
+**Reproduces B exactly.** 258 sv01 cards fetched from tcgdex; `read_scope_cards` (B for sv01,
+filter `set_id in collect_sets`, `rarity_rank >= 2`) returns **93 cards** — the same 93 as B's
+`silver/cards.jsonl` filtered at `rarity_rank >= 2`, **identical as a set** (0 only-in-B, 0
+only-in-sync), and **0 rarity-rank disagreements** on the shared ids.
+
+| Item | Value |
+|---|---|
+| tcgdex sv01 card count | 258 (matches `cardCount.total`) |
+| B, `rarity_rank >= 2` | 93 |
+| `cards-sync` → `read_scope_cards` | **93** |
+| sets returned | `['sv01']` |
+| wall time | 8.3 s |
+
+So `RARITY_RANK` is aligned with B for sv01 and B remains authoritative.
+
+**Blocker found and fixed on the way:** `tcgdex._get_json` raised on the first HTTP 503, and
+tcgdex throttles bursts — the live run died at `sv01-040`, then at `sv01-097` on the retry. Two
+consecutive live attempts failed, so the controller dispatched a fix rather than retrying again:
+`1b382f6` (`fix(cardlab): retry tcgdex 5xx/429 with exponential backoff`, 5 attempts,
+1/2/4/8 s delays, no retry on 4xx or `TypeError`-class errors) with
+`tests/cardlab/test_tcgdex_retry.py` (6 tests, respx, offline). Suite: **420 passed**. After the
+fix the same live command took 8.3 s and returned all 258 cards.
+
+Known limit (recorded, not fixed): a sustained upstream outage costs ~15 s per card before the
+sync gives up, so a six-set sync (~1,900 cards) would be slow rather than fast-failing. That is
+acceptable for a once-per-set run.
 
 ## Task 9 — multi-set collection with grade 8 first
 
