@@ -95,8 +95,10 @@ def test_ssl_end_to_end_tiny_hf(tmp_path):
 def test_ssl_metrics_report_teacher_std(tmp_path):
     out = run_ssl(tmp_path)
     m = json.loads((out / "ssl_metrics.json").read_text())
-    assert {"loss", "teacher_std", "teacher_entropy"} <= set(m[-1])
+    assert set(m[-1]) == {"step", "loss", "teacher_std", "teacher_entropy"}
     assert np.isfinite(m[-1]["loss"])
+    assert np.isfinite(m[-1]["teacher_std"])
+    assert np.isfinite(m[-1]["teacher_entropy"])
     assert json.loads((out / "ssl_config.json").read_text())["objective"] == "dino"
 
 
@@ -179,3 +181,54 @@ def test_gate_adopts_when_teacher_has_not_collapsed(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "COLLAPSED" not in out
     assert "ADOPT" in out
+
+
+def write_bundle(tmp_path, metrics_text: str) -> Path:
+    out = tmp_path / BUNDLE
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "ssl_metrics.json").write_text(metrics_text)
+    (out / "ssl_config.json").write_text(json.dumps({"objective": "dino"}))
+    return out
+
+
+def test_gate_flags_nan_teacher_std_as_collapsed(tmp_path, capsys):
+    write_bundle(
+        tmp_path,
+        json.dumps(
+            [
+                {"step": 0, "loss": 1.0, "teacher_std": 0.05, "teacher_entropy": 1.0},
+                {
+                    "step": 7,
+                    "loss": float("nan"),
+                    "teacher_std": float("nan"),
+                    "teacher_entropy": 1.0,
+                },
+            ]
+        ),
+    )
+    run_gate_with_fake_encoders(tmp_path, adapted_better=True)
+    out = capsys.readouterr().out
+    assert "teacher_std: nan" in out
+    assert "COLLAPSED" in out
+    assert "ADOPT" not in out
+
+
+def test_gate_flags_missing_teacher_std_as_collapsed(tmp_path, capsys):
+    write_bundle(
+        tmp_path,
+        json.dumps([{"step": 7, "loss": 0.9, "teacher_entropy": 1.0}]),
+    )
+    run_gate_with_fake_encoders(tmp_path, adapted_better=True)
+    out = capsys.readouterr().out
+    assert "teacher_std: None" in out
+    assert "COLLAPSED" in out
+    assert "ADOPT" not in out
+
+
+def test_gate_fails_closed_on_malformed_metrics(tmp_path, capsys):
+    write_bundle(tmp_path, '[{"step": 7, "loss": 0.9, "teacher_std": 0.05')
+    run_gate_with_fake_encoders(tmp_path, adapted_better=True)
+    captured = capsys.readouterr()
+    assert "COLLAPSED" in captured.out
+    assert "ADOPT" not in captured.out
+    assert "Traceback" not in captured.err

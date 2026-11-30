@@ -1,4 +1,5 @@
 import json
+import math
 import shutil
 from pathlib import Path
 
@@ -624,9 +625,23 @@ def ssl_gate(
 
     settings: Settings = get_settings()
     metrics_path = Path(model_path) / "ssl_metrics.json"
-    logged = json.loads(metrics_path.read_text()) if metrics_path.exists() else []
-    teacher_std = logged[-1].get("teacher_std") if logged else None
+    logged: object = []
+    if metrics_path.exists():
+        try:
+            logged = json.loads(metrics_path.read_text())
+        except (OSError, ValueError):  # a run killed mid-write leaves truncated JSON
+            typer.echo(f"ssl metrics unreadable: {metrics_path}")
+    entries = [e for e in logged if isinstance(e, dict)] if isinstance(logged, list) else []
+    teacher_std = entries[-1].get("teacher_std") if entries else None
     typer.echo(f"teacher_std: {teacher_std}")
+    # Fail closed: ADOPT needs a present, finite teacher_std strictly above the floor.
+    # A NaN teacher_std (a diverged run) compares False on <=, so test it positively.
+    healthy = (
+        isinstance(teacher_std, (int, float))
+        and not isinstance(teacher_std, bool)
+        and math.isfinite(teacher_std)
+        and teacher_std > 1e-4
+    )
     manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
     results = {}
     for label, encoder in (
@@ -644,10 +659,9 @@ def ssl_gate(
             f"log_loss={results[label]['log_loss']} n={results[label]['n']}"
         )
     frozen, adapted = results["frozen"], results["adapted"]
-    collapsed = teacher_std is not None and teacher_std <= 1e-4
+    collapsed = not healthy
     adopt = (
-        teacher_std is not None
-        and not collapsed
+        not collapsed
         and adapted["balanced"] is not None
         and frozen["balanced"] is not None
         and adapted["log_loss"] is not None
