@@ -193,9 +193,16 @@ def _batches(dataset: CornerDataset, batch_size: int, shuffle: bool, seed: int):
 
 
 def _set_backbone_trainable(net: CornerNet, trainable: bool) -> None:
-    """Freeze or unfreeze the backbone in place; the optimizer already holds its params."""
+    """Freeze or unfreeze the backbone in place; the optimizer already holds its params.
+
+    Freezing also puts the backbone in eval mode, so a frozen run cannot drift its
+    BatchNorm running statistics (a ``requires_grad=False`` parameter is only half a
+    freeze). Must be called *after* ``net.train()``, which resets the mode of every
+    submodule.
+    """
     for parameter in net.backbone.parameters():
         parameter.requires_grad_(bool(trainable))
+    net.backbone.train(bool(trainable))
 
 
 def _median_px(net: CornerNet, loader: DataLoader, device: str) -> float:
@@ -274,8 +281,8 @@ def train_corner(
 
     metrics: list[dict] = []
     for epoch in range(int(epochs)):
-        _set_backbone_trainable(net, not freeze_backbone and epoch >= warmup)
         net.train()
+        _set_backbone_trainable(net, not freeze_backbone and epoch >= warmup)
         losses: list[float] = []
         for batch in train_loader:
             batch = {key: value.to(device) if torch.is_tensor(value) else value for key, value in batch.items()}

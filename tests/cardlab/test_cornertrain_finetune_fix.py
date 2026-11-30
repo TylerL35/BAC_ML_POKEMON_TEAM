@@ -9,7 +9,7 @@ import pytest
 import torch
 
 from cardlab import cornerfind
-from cardlab.cornernet import HfBackbone
+from cardlab.cornernet import HfBackbone, TinyBackbone
 from cardlab.cornertrain import train_corner
 from tests.cardlab.tiny_hf import tiny_convnext
 
@@ -69,6 +69,28 @@ def backbone_state_equal(backbone, state: dict, prefix: str = "backbone.") -> bo
     return bool(own) and all(
         torch.equal(value, state[prefix + key].cpu()) for key, value in own.items()
     )
+
+
+def buffer_snapshot(backbone) -> dict:
+    """The backbone's non-parameter state (BatchNorm running stats), cloned."""
+    parameters = set(dict(backbone.named_parameters()))
+    return {
+        key: value.detach().clone()
+        for key, value in backbone.state_dict().items()
+        if key not in parameters
+    }
+
+
+def backbone_buffers_moved(out: Path, before: dict) -> set:
+    """Backbone buffers whose saved bytes differ from the snapshot (exact, not approximate)."""
+    state = torch.load(out / "model.pt", map_location="cpu", weights_only=True)
+    moved = set()
+    for key, value in before.items():
+        after = state[f"backbone.{key}"].cpu()
+        assert after.shape == value.shape
+        if after.contiguous().numpy().tobytes() != value.contiguous().numpy().tobytes():
+            moved.add(key)
+    return moved
 
 
 def capture_optimizer(monkeypatch):
@@ -141,6 +163,48 @@ def test_warmup_then_unfreeze(tmp_path, tiny_shards):
         warmup_epochs=1,
     )
     assert backbone_delta(out2, before) > 0
+
+
+def test_frozen_backbone_keeps_batchnorm_buffers(tmp_path, tiny_shards):
+    """A frozen backbone is also in eval mode, so BatchNorm running stats never move."""
+    before = buffer_snapshot(TinyBackbone())
+    assert before, "TinyBackbone carries no buffers, so this test would prove nothing"
+
+    frozen = train_corner(
+        tiny_shards,
+        empty_pseudo(),
+        tmp_path / "frozen",
+        input_px=64,
+        epochs=2,
+        batch_size=4,
+        backbone_factory=TinyBackbone,
+        freeze_backbone=True,
+    )
+    assert backbone_buffers_moved(frozen, before) == set()
+
+    warmed = train_corner(
+        tiny_shards,
+        empty_pseudo(),
+        tmp_path / "warmup",
+        input_px=64,
+        epochs=1,
+        batch_size=4,
+        backbone_factory=TinyBackbone,
+        warmup_epochs=1,
+    )
+    assert backbone_buffers_moved(warmed, before) == set()
+
+    live = train_corner(
+        tiny_shards,
+        empty_pseudo(),
+        tmp_path / "live",
+        input_px=64,
+        epochs=1,
+        batch_size=4,
+        backbone_factory=TinyBackbone,
+        warmup_epochs=0,
+    )
+    assert backbone_buffers_moved(live, before) != set()
 
 
 def test_param_group_lrs(tmp_path, tiny_shards, monkeypatch):
