@@ -685,8 +685,10 @@ def collect_galleries(
     `(item_id, position)` keys already in `raw_ebay/`, and `{"item_group", "status": "ok"}`
     is recorded; an HTTP 404 records `"missing"`. A 4xx other than 429/401/403 on one
     listing records `"skipped"` with its item id and status, counts it in `summary`, and
-    moves on, so one dead listing cannot abort the pass. Returns the number of calls made,
-    stopping before any call the daily cap would refuse and after `max_calls`.
+    moves on, so one dead listing cannot abort the pass. Returns the number of listings
+    attempted, stopping before any call the daily cap would refuse and after `max_calls`
+    listings; `summary["attempts"]` is the real requests the ledger paid for, retries
+    included, so it can exceed that return value.
     """
     raw_dir = settings.raw_ebay_dir
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -707,7 +709,12 @@ def collect_galleries(
 
     calls = 0
     skipped = 0
+    attempts = 0
     handles: dict[str, object] = {}
+
+    def attempts_spent(spent_before: int) -> int:
+        """Ledger units this listing's `get_item` really spent: one per attempt."""
+        return max(0, client.ledger.used_today() - spent_before)
 
     def handle_for(card: dict):
         set_id = str(card.get("set_id") or "sv01")
@@ -720,11 +727,14 @@ def collect_galleries(
         for group, row in wanted.items():
             if max_calls is not None and calls >= int(max_calls):
                 break
+            spent_before = client.ledger.used_today()
             try:
                 payload = client.get_item(group, sleep=sleep)
             except DailyCapReached:
+                attempts += attempts_spent(spent_before)
                 break
             except httpx.HTTPStatusError as error:
+                attempts += attempts_spent(spent_before)
                 if error.response.status_code == 404:
                     calls += 1
                     _append_jsonl(log, {"item_group": group, "status": "missing"})
@@ -742,6 +752,7 @@ def collect_galleries(
                     },
                 )
                 continue
+            attempts += attempts_spent(spent_before)
             calls += 1
             card = _gallery_card(row)
             set_id = str(card.get("set_id") or "sv01")
@@ -758,6 +769,7 @@ def collect_galleries(
             _append_jsonl(log, {"item_group": group, "status": "ok"})
     if summary is not None:
         summary["calls"] = calls
+        summary["attempts"] = attempts
         summary["skipped"] = skipped
     return calls
 

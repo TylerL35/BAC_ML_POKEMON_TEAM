@@ -205,7 +205,12 @@ def collect(
 @app.command()
 def galleries(
     max_calls: int | None = typer.Option(
-        None, "--max-calls", help="Stop after N item calls; the daily cap bounds the run either way."
+        None,
+        "--max-calls",
+        help=(
+            "Stop after N listings (a listing may retry, so item calls can exceed N); "
+            "the daily call cap bounds the total spend either way."
+        ),
     ),
 ) -> None:
     """Stage 0: fetch the full photo gallery of every graded Browse listing (backs included)."""
@@ -214,7 +219,8 @@ def galleries(
     client, ledger = _ebay_client(settings)
     summary: dict = {}
     calls = collect_galleries(client, settings, max_calls=max_calls, summary=summary)
-    typer.echo(f"gallery item calls made: {calls}")
+    typer.echo(f"gallery listings attempted: {calls}")
+    typer.echo(f"gallery request attempts (retries included): {summary.get('attempts', 0)}")
     typer.echo(f"listings skipped (4xx): {summary.get('skipped', 0)}")
     typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
 

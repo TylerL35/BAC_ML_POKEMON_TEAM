@@ -124,6 +124,33 @@ def test_retries_429_and_then_succeeds(tmp_path):
 
 
 @respx.mock
+def test_max_calls_bounds_listings_and_attempts_report_the_retries(tmp_path):
+    """`--max-calls` bounds listings; `attempts` reports the calls the ledger really paid."""
+    settings = _settings(tmp_path)
+    _token()
+    route = respx.get(url__startswith=ITEM).mock(
+        side_effect=[
+            httpx.Response(429),
+            httpx.Response(200, json=_payload(DEAD)),
+        ]
+    )
+    client = _client(tmp_path)
+    sleeps: list[float] = []
+    summary: dict = {}
+    spent_before = client.ledger.used_today()
+
+    calls = collect_galleries(
+        client, settings, max_calls=1, summary=summary, sleep=sleeps.append
+    )
+
+    assert calls == 1 and route.call_count == 2
+    assert sleeps == [1.0]
+    assert summary["calls"] == 1
+    assert summary["attempts"] == 2
+    assert client.ledger.used_today() - spent_before == summary["attempts"]
+
+
+@respx.mock
 def test_retries_a_transport_error_and_then_succeeds(tmp_path):
     settings = _settings(tmp_path, groups=(DEAD,))
     _token()
