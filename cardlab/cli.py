@@ -212,8 +212,10 @@ def galleries(
     settings: Settings = get_settings()
     _require_ebay(settings)
     client, ledger = _ebay_client(settings)
-    calls = collect_galleries(client, settings, max_calls=max_calls)
+    summary: dict = {}
+    calls = collect_galleries(client, settings, max_calls=max_calls, summary=summary)
     typer.echo(f"gallery item calls made: {calls}")
+    typer.echo(f"listings skipped (4xx): {summary.get('skipped', 0)}")
     typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
 
 
