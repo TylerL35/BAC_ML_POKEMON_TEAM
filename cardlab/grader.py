@@ -262,6 +262,10 @@ class GraderBundle:
     metrics: dict
     version: str
     centering: str = "edge"
+    #: the chosen variant's per-group held-out predictions (``group, pred``), filled
+    #: by :func:`train_grader` so ``gn_eval.compare_shipped`` can join to them. Not
+    #: persisted: ``load`` leaves it ``None`` and the saved bundle is unchanged.
+    heldout: pd.DataFrame | None = None
 
     def predict(self, features: dict) -> Prediction:
         ok, reason = coverage(features)
@@ -357,7 +361,7 @@ def train_grader(
     nn = nn or {}
 
     records: list[dict] = []
-    for _, rows in manifest.groupby("group", sort=False, dropna=True):
+    for group, rows in manifest.groupby("group", sort=False, dropna=True):
         label = _best_point_label(rows)
         if label is None:
             continue
@@ -370,6 +374,7 @@ def train_grader(
         if not ok:
             continue
         records.append({
+            "group": group,
             "positions": _best_view_positions(rows),
             "features": features,
             "grade": label,
@@ -455,6 +460,7 @@ def train_grader(
     variant_metrics: dict[str, dict] = {}
     final_models: dict[str, object] = {}
     active_columns: dict[str, list[str]] = {}
+    variant_oof: dict[str, np.ndarray] = {}
 
     for variant in variant_names:
         best_name: str | None = None
@@ -482,6 +488,7 @@ def train_grader(
         variant_metrics[variant] = metrics
         final_models[variant] = model
         active_columns[variant] = active
+        variant_oof[variant] = best_oof
 
     network_variants = [v for v in variant_names if v != "measure"]
     chosen = "measure"
@@ -513,6 +520,10 @@ def train_grader(
         "short_grades": short_grades,
     }
 
+    heldout = pd.DataFrame(
+        {"group": [record["group"] for record in records], "pred": variant_oof[chosen]}
+    )
+
     return GraderBundle(
         model=final_models[chosen],
         variant=chosen,
@@ -526,4 +537,5 @@ def train_grader(
         metrics=metrics,
         version=_utc_date(),
         centering=centering,
+        heldout=heldout,
     )

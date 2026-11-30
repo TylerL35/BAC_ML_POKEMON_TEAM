@@ -44,7 +44,7 @@ import torch.nn.functional as F
 
 from cardlab.cornertrain import select_device
 from cardlab.embed import _dino_input
-from cardlab.gn_data import MEASURE_KEEP, Bag, TokenRef
+from cardlab.gn_data import MEASURE_KEEP, Bag, TokenRef, raw_view
 from cardlab.gn_model import (
     GRADE_MIN,
     N_GRADES,
@@ -595,8 +595,11 @@ def run_cv(
     fold *f*. Each seed is trained separately, the seeds' test probs are averaged into
     the fold's ensemble, and β is tuned on the seed-averaged inner-fold probs. The fold's
     own labelled training bags are scored too (``split = "train_seen"``) for the
-    seen-vs-unseen gap. Writes ``oof.parquet``, ``folds/f{f}_s{seed}.pt`` and
-    ``history.json``.
+    seen-vs-unseen gap. Also scores each test bag's raw view (non-slab tokens only,
+    via ``raw_view``) with the same fold models and β, for the raw-card metric.
+    Writes ``oof.parquet``, ``oof_raw.parquet``, ``folds/f{f}_s{seed}.pt`` and
+    ``history.json``; bags with no non-slab token are recorded under
+    ``history.json["skipped"]["f{f}"]["raw"]`` and never scored as raw.
     """
     _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
@@ -606,6 +609,7 @@ def run_cv(
     device = train_kw.get("device")
 
     rows: list[dict] = []
+    raw_rows: list[dict] = []
     history: dict[str, dict] = {}
     betas: dict[str, list[float]] = {}
     skipped: dict[str, dict[str, list[int]]] = {}
@@ -617,13 +621,19 @@ def run_cv(
         # The seen-vs-unseen gap is an sv01 number: ``train_only`` bags join the fit but
         # are never scored, so they get no oof row.
         seen = [bag for bag in train if bag.grade is not None and not bag.train_only]
+        # Raw-card scoring re-predicts each test bag with only its non-slab tokens
+        # (spec §4.4). A bag with no non-slab token has no raw view and is excluded
+        # and counted below, never scored as raw.
+        raw_test = [view for view in (raw_view(bag) for bag in test) if view is not None]
 
         test_probs: list[np.ndarray] = []
         seen_probs: list[np.ndarray] = []
+        raw_probs: list[np.ndarray] = []
         val_probs: list[np.ndarray] = []
         val_groups: list[int] | None = None
         test_scored: list[int] | None = None
         seen_scored: list[int] | None = None
+        raw_scored: list[int] | None = None
         for seed in seed_values:
             result = train_one(
                 train, val, unlabelled, cache, cfg, backbone_factory, seed=seed, **train_kw
@@ -653,6 +663,15 @@ def run_cv(
                 seen_scored = seen_here
             elif list(seen_here) != list(seen_scored):
                 raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored seen bags")
+            if raw_test:
+                raw_pred, _, raw_here = predict_scored(
+                    result.state_dict, raw_test, cache, cfg, backbone_factory, device
+                )
+                raw_probs.append(raw_pred)
+                if raw_scored is None:
+                    raw_scored = raw_here
+                elif list(raw_here) != list(raw_scored):
+                    raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored raw bags")
             val_probs.append(np.asarray(result.val_probs))
 
         grade_of = {bag.group: float(bag.grade) for bag in val}
@@ -667,13 +686,19 @@ def run_cv(
         rows.extend(
             _oof_rows(seen, np.mean(seen_probs, axis=0), beta, fold, "train_seen", seen_scored)
         )
+        if raw_test and raw_scored:
+            raw_rows.extend(
+                _oof_rows(raw_test, np.mean(raw_probs, axis=0), beta, fold, "test", raw_scored)
+            )
         skipped[f"f{fold}"] = {
             "test": [b.group for b in test if b.group not in set(test_scored or [])],
             "train_seen": [b.group for b in seen if b.group not in set(seen_scored or [])],
+            "raw": [b.group for b in test if raw_view(b) is None],
         }
 
     oof = pd.DataFrame(rows)
     oof.to_parquet(out_dir / "oof.parquet", index=False)
+    pd.DataFrame(raw_rows).to_parquet(out_dir / "oof_raw.parquet", index=False)
     (out_dir / "history.json").write_text(
         json.dumps(
             {"seeds": list(seed_values), "folds": history, "betas": betas, "skipped": skipped},
