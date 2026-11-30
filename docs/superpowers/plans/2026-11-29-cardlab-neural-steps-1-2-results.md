@@ -24,7 +24,7 @@ owner's data root, eBay keys and the team's benchmark clicks.
 
 Code: `cardlab/cornerbench.py`, tests `tests/cardlab/test_cornerbench_neural.py`.
 
-Live: **done 2026-12-01.** `cardlab corner-label` now writes both files. Strata counts
+Live: **done 2026-11-30.** `cardlab corner-label` now writes both files. Strata counts
 (exactly `BENCH_STRATA`): slab 100, toploader 70, sleeve 70, none 60 — **300 photos**.
 
 | Item | Value |
@@ -85,7 +85,7 @@ No model downloads or training runs were made in this session.
 Code: `cardlab/sets.py`, tests `tests/cardlab/test_sets_neural.py` (sv01 output matches
 the old `other_set_title` on every known and extra title).
 
-### Step 5 — live tcgdex verification (2026-12-01)
+### Step 5 — live tcgdex verification (2026-11-30)
 
 `GET https://api.tcgdex.net/v2/en/sets/<tcgdex_id>`, compared `cardCount.official` with the
 registry's `printed_total`. **16/16 sets match; no fix to `cardlab/sets.py` was needed.**
@@ -119,7 +119,7 @@ Code: `cardlab/tcgdex.py`, `sources.read_scope_cards` via `tcgdex`,
 `cardlab cards-sync --set`, `fetch.fetch_min_free_bytes`; tests
 `tests/cardlab/test_tcgdex_neural.py`.
 
-### Step 5 — live `cards-sync --set sv01` (2026-12-01)
+### Step 5 — live `cards-sync --set sv01` (2026-11-30)
 
 **Reproduces B exactly.** 258 sv01 cards fetched from tcgdex; `read_scope_cards` (B for sv01,
 filter `set_id in collect_sets`, `rarity_rank >= 2`) returns **93 cards** — the same 93 as B's
@@ -157,7 +157,7 @@ Live collection was not run; see Task 10.
 
 ## Task 10 — live set choice and daily collection
 
-### Step 1 — PSA 8 volume per set (2026-12-01)
+### Step 1 — PSA 8 volume per set (2026-11-30)
 
 One Browse search per set, `"<set names[0]> PSA 8"`, `conditionIds:{2750}` (graded),
 `limit=1`, reading `total`. **15 calls** spent (ledger: 15 of 4,800 that day).
@@ -184,7 +184,7 @@ One Browse search per set, `"<set names[0]> PSA 8"`, `conditionIds:{2750}` (grad
 binding shortage, and the daily routine still fits the cap — see Step 3). `collect_sets` becomes
 the 9 ids `sv01` (the test set) plus those 8. The owner can override the list.
 
-### Step 2 — card lists and pristine art for the chosen sets (2026-12-01)
+### Step 2 — card lists and pristine art for the chosen sets (2026-11-30)
 
 `cardlab cards-sync --set sv03.5 --set sv08.5 --set sv10 --set sv03 --set sv09 --set sv08
 --set sv02 --set sv10.5w` → `cards_extra.jsonl` 2,013 rows in 53 s (tcgdex; 5xx retried).
@@ -218,7 +218,7 @@ Code: `sources.rematch_card`, `ingest` re-matching (`match_confidence="rematched
 `dataset` frozen `splits_frozen.json`, `train_only`/`<NA>` folds,
 `find_cross_set_leaks`, `always9_baseline`; tests `tests/cardlab/test_dataset_neural.py`.
 
-### Step 5 — frozen split (done before any re-processing, 2026-12-01)
+### Step 5 — frozen split (done before any re-processing, 2026-11-30)
 
 | Item | Value |
 |---|---|
