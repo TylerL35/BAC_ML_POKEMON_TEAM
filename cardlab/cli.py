@@ -9,6 +9,7 @@ import pandas as pd
 import typer
 
 from cardlab import centering_check as _centering_check
+from cardlab import centering_holders as _centering_holders
 from cardlab import pipeline
 from cardlab.centering import canon_warp
 from cardlab.centering_refs import (
@@ -1188,6 +1189,9 @@ def centering_check(
     calibrate: bool = typer.Option(
         False, "--calibrate", help="print wrong/right-card confidence percentiles and exit"
     ),
+    by_holder: bool = typer.Option(
+        False, "--by-holder", help="with --calibrate: sample and suggest per holder"
+    ),
 ) -> None:
     """Stage 3: the centering validation report and wrong-card calibration."""
     settings = get_settings()
@@ -1198,9 +1202,6 @@ def centering_check(
             typer.echo("no centering references: run `cardlab centering-refs` first", err=True)
             raise typer.Exit(1)
         card_refs = pipeline._load_pristine_refs(measured, settings)
-        wrong, right = _centering_check._sample_confidences(
-            measured, card_refs, refs, settings, n=300, seed=seed
-        )
 
         def _percentile(values: np.ndarray, q: float) -> float:
             return float(np.percentile(values, q)) if values.size else float("nan")
@@ -1212,9 +1213,24 @@ def centering_check(
                 f"max={_percentile(values, 100):.4f}"
             )
 
-        typer.echo(_line("wrong-card", wrong))
-        typer.echo(_line("right-card", right))
-        typer.echo(f"suggest_align_min: {_centering_check.suggest_align_min(wrong):.2f}")
+        scopes: list[str | None] = (
+            _centering_check.eligible_holders(measured, settings) if by_holder else [None]
+        )
+        per_holder: dict[str, np.ndarray] = {}
+        for scope in scopes:
+            wrong, right = _centering_check._sample_confidences(
+                measured, card_refs, refs, settings, n=300, seed=seed, holder=scope
+            )
+            prefix = "" if scope is None else f"[{scope}] "
+            typer.echo(prefix + _line("wrong-card", wrong))
+            typer.echo(prefix + _line("right-card", right))
+            if scope is None:
+                typer.echo(f"suggest_align_min: {_centering_check.suggest_align_min(wrong):.2f}")
+            else:
+                per_holder[scope] = wrong
+        if by_holder:
+            for holder, value in _centering_holders.suggest_align_min_by_holder(per_holder).items():
+                typer.echo(f"suggest_align_min[{holder}]: {value:.2f}")
         return
 
     try:
