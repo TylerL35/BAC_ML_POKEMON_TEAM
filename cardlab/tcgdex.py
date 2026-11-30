@@ -9,6 +9,7 @@ duplicate ``card_id``.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -20,6 +21,10 @@ from cardlab.sets import SetInfo
 from cardlab.sources import CARD_COLUMNS, read_cards, scope_cards
 
 API_ROOT = "https://api.tcgdex.net/v2/en"
+
+#: tcgdex throttles bursts of requests with 429/503; retry those with exponential backoff.
+MAX_ATTEMPTS = 5
+BACKOFF_START = 1.0
 
 #: tcgdex rarity -> rank. Align the values with B's sv01 ranks: Common 0, Uncommon 1,
 #: every rare-or-above string at least 2 (the scope filter is ``rank >= 2``).
@@ -80,10 +85,37 @@ def rarity_norm(rarity: object) -> str:
     return "_".join(str(rarity).strip().casefold().replace("&", " and ").split())
 
 
-def _get_json(client: httpx.Client, path: str) -> dict:
-    response = client.get(f"{API_ROOT}/{path}", headers=HEADERS)
-    response.raise_for_status()
-    return response.json()
+def _get_json(
+    client: httpx.Client,
+    path: str,
+    *,
+    attempts: int = MAX_ATTEMPTS,
+    backoff: float = BACKOFF_START,
+    sleep=time.sleep,
+) -> dict:
+    """``GET`` a tcgdex path, retrying throttling (429/5xx) and transport errors.
+
+    tcgdex answers bursts of card requests with 503 and recovers seconds later, so a
+    single failure must not abort a whole set: retry with exponential backoff, then
+    let the last status error through. A 4xx other than 429 means the card is not
+    there, so it is raised immediately.
+    """
+    url = f"{API_ROOT}/{path}"
+    for attempt in range(attempts):
+        last_attempt = attempt == attempts - 1
+        try:
+            response = client.get(url, headers=HEADERS)
+        except httpx.TransportError:
+            if last_attempt:
+                raise
+        else:
+            if response.status_code != 429 and response.status_code < 500:
+                response.raise_for_status()
+                return response.json()
+            if last_attempt:
+                response.raise_for_status()
+        sleep(backoff * 2**attempt)
+    raise AssertionError("unreachable: attempts must be >= 1")  # pragma: no cover
 
 
 def _image_url(image: object) -> str | None:
