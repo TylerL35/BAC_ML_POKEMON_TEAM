@@ -685,10 +685,13 @@ def collect_galleries(
     `(item_id, position)` keys already in `raw_ebay/`, and `{"item_group", "status": "ok"}`
     is recorded; an HTTP 404 records `"missing"`. A 4xx other than 429/401/403 on one
     listing records `"skipped"` with its item id and status, counts it in `summary`, and
-    moves on, so one dead listing cannot abort the pass. Returns the number of listings
-    attempted, stopping before any call the daily cap would refuse and after `max_calls`
-    listings; `summary["attempts"]` is the real requests the ledger paid for, retries
-    included, so it can exceed that return value.
+    moves on, so one dead listing cannot abort the pass. A 429 that outlives `get_item`'s
+    retries stops the pass cleanly, like `DailyCapReached`: rows already written stay,
+    the throttled listing is not recorded, and `summary["rate_limited"]` says the pass was
+    incomplete. Returns the number of listings attempted, stopping before any call the
+    daily cap would refuse and after `max_calls` listings; `summary["attempts"]` is the
+    real requests the ledger paid for, retries included, so it can exceed that return
+    value, and `summary["completed"]` counts listings whose gallery was written.
     """
     raw_dir = settings.raw_ebay_dir
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -710,6 +713,8 @@ def collect_galleries(
     calls = 0
     skipped = 0
     attempts = 0
+    completed = 0
+    rate_limited = False
     handles: dict[str, object] = {}
 
     def attempts_spent(spent_before: int) -> int:
@@ -735,6 +740,11 @@ def collect_galleries(
                 break
             except httpx.HTTPStatusError as error:
                 attempts += attempts_spent(spent_before)
+                if error.response.status_code == 429:
+                    # Retries are already exhausted; the day's quota is spent. Stop like
+                    # `DailyCapReached` and leave the listing unrecorded so a resume redoes it.
+                    rate_limited = True
+                    break
                 if error.response.status_code == 404:
                     calls += 1
                     _append_jsonl(log, {"item_group": group, "status": "missing"})
@@ -767,10 +777,13 @@ def collect_galleries(
                 handle.write(json.dumps(new) + "\n")
             handle.flush()
             _append_jsonl(log, {"item_group": group, "status": "ok"})
+            completed += 1
     if summary is not None:
         summary["calls"] = calls
         summary["attempts"] = attempts
         summary["skipped"] = skipped
+        summary["completed"] = completed
+        summary["rate_limited"] = rate_limited
     return calls
 
 

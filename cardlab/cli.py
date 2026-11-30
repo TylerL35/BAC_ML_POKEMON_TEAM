@@ -219,6 +219,11 @@ def galleries(
     client, ledger = _ebay_client(settings)
     summary: dict = {}
     calls = collect_galleries(client, settings, max_calls=max_calls, summary=summary)
+    if summary.get("rate_limited"):
+        typer.echo("stopped early: eBay rate limit reached, resume after 00:00 UTC")
+        typer.echo(
+            f"listings completed before stopping: {summary.get('completed', 0)}"
+        )
     typer.echo(f"gallery listings attempted: {calls}")
     typer.echo(f"gallery request attempts (retries included): {summary.get('attempts', 0)}")
     typer.echo(f"listings skipped (4xx): {summary.get('skipped', 0)}")
