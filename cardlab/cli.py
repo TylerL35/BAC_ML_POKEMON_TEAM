@@ -379,6 +379,62 @@ def corner_synth(
 
 
 @app.command()
+def corner_train(
+    epochs: int = typer.Option(30, "--epochs", help="training epochs"),
+    batch_size: int = typer.Option(32, "--batch-size", help="batch size"),
+    input_px: int | None = typer.Option(None, "--input-px", help="letterbox size (default from Settings)"),
+    lr: float = typer.Option(3e-4, "--lr", help="AdamW learning rate"),
+    pseudo_weight: float = typer.Option(0.5, "--pseudo-weight", help="loss weight for pseudo rows"),
+    tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
+    seed: int = typer.Option(0, "--seed", help="training seed"),
+) -> None:
+    """Step 1: train the corner network from the synthetic shards and pseudo rows."""
+    from datetime import datetime, timezone
+
+    from cardlab.cornerdata import pseudo_label_rows
+    from cardlab.cornernet import TinyBackbone, hf_backbone
+    from cardlab.cornertrain import train_corner
+
+    settings: Settings = get_settings()
+    shards = sorted((settings.corner_dir / "synth").glob("*.npz"))
+    if not shards:
+        typer.echo(f"no corner shards under {settings.corner_dir / 'synth'}; run `cardlab corner-synth` first")
+        raise typer.Exit(1)
+    pseudo = pd.DataFrame(columns=["photo_id", "local_path", "quad", "holder"])
+    if settings.measured_path.exists():
+        bench_ids: set[str] = set()
+        sample_path = settings.corner_dir / "bench_sample.parquet"
+        if sample_path.exists():
+            bench_ids = set(pd.read_parquet(sample_path)["photo_id"].astype(str))
+        pseudo = pseudo_label_rows(
+            pd.read_parquet(settings.measured_path), bench_ids, settings.corner_pseudo_quality_min
+        )
+    if tiny:
+        factory = TinyBackbone
+        backbone_name = "tiny"
+    else:
+        factory = lambda: hf_backbone(settings.embed_model)  # noqa: E731
+        backbone_name = settings.embed_model
+    name = "cornernet-" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    out = settings.guard_write(settings.models_dir / name)
+    train_corner(
+        shards,
+        pseudo,
+        out,
+        input_px=input_px or settings.corner_input_px,
+        epochs=epochs,
+        batch_size=batch_size,
+        lr=lr,
+        pseudo_weight=pseudo_weight,
+        backbone_factory=factory,
+        seed=seed,
+        backbone_name=backbone_name,
+    )
+    typer.echo(f"corner network: {out}")
+    typer.echo(f"shards: {len(shards)}, pseudo rows: {len(pseudo)}, epochs: {epochs}")
+
+
+@app.command()
 def dataset() -> None:
     """Stage 6: physical groups, by_card split, labels and the training manifest."""
     settings: Settings = get_settings()
