@@ -211,12 +211,44 @@ def _extra_candidates(settings: Settings) -> pd.DataFrame:
     return rows[CANDIDATE_COLUMNS]
 
 
+def _rematch(corpus: pd.DataFrame, settings: Settings) -> pd.DataFrame:
+    """Re-label ``mismatch`` rows whose title actually names a collected card.
+
+    Rows are never dropped: a row that cannot be re-matched keeps ``mismatch`` and no label.
+    """
+    if "match_confidence" not in corpus.columns or "title" not in corpus.columns:
+        return corpus
+    from cardlab.sources import rematch_card
+    from cardlab.tcgdex import read_scope_cards
+
+    mask = corpus["match_confidence"] == "mismatch"
+    if not bool(mask.any()):
+        return corpus
+    try:
+        scope = read_scope_cards(settings)
+    except Exception:  # noqa: BLE001 - no card list yet: nothing can be re-matched
+        return corpus
+    if scope is None or scope.empty:
+        return corpus
+    corpus = corpus.copy()
+    for index in corpus.index[mask]:
+        card_id = rematch_card(corpus.at[index, "title"], scope)
+        if card_id is None:
+            continue
+        row = scope.loc[scope["card_id"].astype(str) == card_id].iloc[0]
+        corpus.at[index, "card_id"] = card_id
+        corpus.at[index, "card_set_id"] = row.get("set_id")
+        corpus.at[index, "card_local_id"] = row.get("local_id")
+        corpus.at[index, "match_confidence"] = "rematched"
+    return corpus
+
+
 def run(settings: Settings) -> Path:
     """Join B's candidates (plus any Browse rows) to the fetch log; write `corpus.parquet`."""
     candidates = pd.concat(
         [read_b(settings.silver_dir), _extra_candidates(settings)], ignore_index=True
     )
-    corpus = build_corpus(candidates, _read_fetch_log(settings))
+    corpus = _rematch(build_corpus(candidates, _read_fetch_log(settings)), settings)
     path = settings.guard_write(settings.corpus_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     corpus.to_parquet(path, index=False)

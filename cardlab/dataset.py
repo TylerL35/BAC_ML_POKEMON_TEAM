@@ -308,12 +308,15 @@ def build_manifest(
     labels: pd.DataFrame,
     groups: pd.Series,
     folds: dict[str, int],
+    test_set_id: str = "sv01",
 ) -> pd.DataFrame:
     """One manifest row per (photo, tile): photo columns, tile columns, group, fold, labels.
 
     `groups` is the positional output of `physical_groups(measured)`; `folds` maps `card_id`
     to fold. A photo with no tiles contributes no row (there is nothing to train on), and a
-    photo without a label keeps its rows with null `label_lo`/`label_hi` and rank 0.
+    photo without a label keeps its rows with null `label_lo`/`label_hi` and rank 0. Rows
+    whose `card_set_id` is not `test_set_id` are `train_only`: their fold is `<NA>` and they
+    join the training side of every fold, never the test side.
     """
     measured = measured.reset_index(drop=True)
     scores = scores.reset_index(drop=True)
@@ -341,6 +344,13 @@ def build_manifest(
     manifest["fold"] = pd.array(
         [group_folds.get(group) for group in manifest["group"]], dtype="Int64"
     )
+    if "card_set_id" in manifest.columns:
+        manifest["train_only"] = (
+            manifest["card_set_id"].fillna(test_set_id).astype(str) != str(test_set_id)
+        )
+    else:
+        manifest["train_only"] = False
+    manifest.loc[manifest["train_only"], "fold"] = pd.NA
     manifest["phash_cluster"] = manifest["photo_id"].map(photo_clusters).astype("Int64")
     manifest = manifest.merge(
         _labels_for_manifest(labels), on="photo_id", how="left", validate="many_to_one"
@@ -352,6 +362,7 @@ def build_manifest(
         *tile_columns,
         "group",
         "fold",
+        "train_only",
         "phash_cluster",
         "label_lo",
         "label_hi",
@@ -376,6 +387,65 @@ def find_leaks(manifest: pd.DataFrame) -> pd.DataFrame:
             if len(folds) > 1:
                 rows.append({"kind": kind, "key": key, "folds": folds})
     return pd.DataFrame(rows, columns=["kind", "key", "folds"])
+
+
+def find_cross_set_leaks(manifest: pd.DataFrame, test_set_id: str) -> pd.DataFrame:
+    """Keys that join a test-set row to a `train_only` row, plus mis-folded train rows.
+
+    Returns `kind, key` rows for every `group`/`sha256`/`phash_cluster` spanning both sides,
+    and a `fold` row for any `train_only` row carrying a fold number.
+    """
+    rows: list[dict] = []
+    if "train_only" not in manifest.columns:
+        return pd.DataFrame(rows, columns=["kind", "key"])
+    train_only = manifest["train_only"].fillna(False).astype(bool)
+    for kind in LEAK_KEYS:
+        if kind not in manifest.columns:
+            continue
+        subset = manifest[[kind, "train_only"]].dropna(subset=[kind])
+        for key, group in subset.groupby(kind, sort=False):
+            flags = group["train_only"].fillna(False).astype(bool)
+            if bool(flags.any()) and bool((~flags).any()):
+                rows.append({"kind": kind, "key": key})
+    if "fold" in manifest.columns:
+        bad = manifest[train_only & manifest["fold"].notna()]
+        if "photo_id" in bad.columns:
+            for key in bad["photo_id"].tolist():
+                rows.append({"kind": "fold", "key": key})
+    return pd.DataFrame(rows, columns=["kind", "key"])
+
+
+def always9_baseline(manifest: pd.DataFrame) -> dict:
+    """The team bar: exact accuracy of always guessing 9 on the test-set physical groups.
+
+    One row per physical group, a point label in (8, 9, 10), and a test-set fold. The
+    coverage filter `train_grader` applies is deliberately left out, so this counts every
+    group the grader could ever see.
+    """
+    grades = {8.0: 0, 9.0: 0, 10.0: 0}
+    if manifest is None or len(manifest) == 0:
+        return {"n": 0, "exact": None, "per_grade": grades}
+    frame = manifest
+    if "train_only" in frame.columns:
+        frame = frame[~frame["train_only"].fillna(False).astype(bool)]
+    if "fold" in frame.columns:
+        frame = frame[frame["fold"].notna()]
+    lo = pd.to_numeric(frame.get("label_lo"), errors="coerce")
+    hi = pd.to_numeric(frame.get("label_hi"), errors="coerce")
+    point = frame[(lo == hi) & lo.isin(list(grades))].copy()
+    if point.empty:
+        return {"n": 0, "exact": None, "per_grade": grades}
+    point["grade"] = pd.to_numeric(point["label_lo"], errors="coerce")
+    if "group" in point.columns:
+        point = point.drop_duplicates("group")
+    values = point["grade"].tolist()
+    for grade in values:
+        grades[float(grade)] = grades.get(float(grade), 0) + 1
+    return {
+        "n": len(values),
+        "exact": float(sum(1 for g in values if g == 9.0)) / len(values),
+        "per_grade": grades,
+    }
 
 
 def _multi_card_groups(measured: pd.DataFrame, groups: pd.Series) -> list[tuple[int, list[str]]]:
@@ -403,16 +473,24 @@ def run(settings: Settings) -> dict[str, Path]:
     """
     measured = pd.read_parquet(settings.measured_path)
     scores = pd.read_parquet(settings.scores_path)
+    test_set_id = str(settings.test_set_id)
 
     groups = physical_groups(measured, settings.phash_max_hamming)
-    card_ids = [card for card in measured["card_id"].tolist() if _present(card)]
-    folds = split_by_card(card_ids, k=5, seed=0)
+    folds = _folds_for_test_cards(measured, settings, test_set_id)
     labels = build_labels(measured)
-    manifest = build_manifest(measured, scores, labels, groups, folds)
+    manifest = build_manifest(
+        measured, scores, labels, groups, folds, test_set_id=test_set_id
+    )
 
     leaks = find_leaks(manifest)
     if not leaks.empty:
         raise ValueError(f"dataset: split leaks across folds:\n{leaks.to_string(index=False)}")
+    cross = find_cross_set_leaks(manifest, test_set_id)
+    if not cross.empty:
+        raise ValueError(
+            "dataset: test and train-only rows share a key:\n"
+            + cross.to_string(index=False)
+        )
 
     for group, cards in _multi_card_groups(measured, groups):
         print(f"dataset: group {group} spans cards {', '.join(cards)}")
@@ -430,4 +508,49 @@ def run(settings: Settings) -> dict[str, Path]:
     labels.to_parquet(paths["labels"], index=False)
     by_card = {card: folds[card] for card in sorted(folds)}
     paths["splits"].write_text(json.dumps({"by_card": by_card}))
+    frozen = settings.guard_write(settings.frozen_splits_path)
+    frozen.parent.mkdir(parents=True, exist_ok=True)
+    if not frozen.exists():
+        frozen.write_text(json.dumps({"by_card": by_card}))
     return paths
+
+
+def _test_set_cards(measured: pd.DataFrame, test_set_id: str) -> list[str]:
+    """The test set's card ids, in first-seen order (all cards when no ``card_set_id``)."""
+    if "card_set_id" in measured.columns:
+        mine = measured["card_set_id"].fillna(test_set_id).astype(str) == str(test_set_id)
+        rows = measured[mine]
+    else:
+        rows = measured
+    return [
+        str(card) for card in rows["card_id"].tolist() if _present(card)
+    ]
+
+
+def _folds_for_test_cards(
+    measured: pd.DataFrame, settings: Settings, test_set_id: str
+) -> dict[str, int]:
+    """The frozen fold map, or a fresh ``split_by_card`` written to ``splits_frozen.json``.
+
+    The frozen map wins so re-processing (which reorders rows) cannot silently change the
+    sv01 folds. A test-set card the frozen map does not know raises, naming the card.
+    """
+    cards = list(dict.fromkeys(_test_set_cards(measured, test_set_id)))
+    path = settings.frozen_splits_path
+    if path.exists():
+        by_card = {
+            str(card): int(fold)
+            for card, fold in json.loads(path.read_text())["by_card"].items()
+        }
+        missing = [card for card in cards if card not in by_card]
+        if missing:
+            raise ValueError(
+                "dataset: test-set card missing from the frozen split: "
+                + ", ".join(missing[:10])
+                + (" ..." if len(missing) > 10 else "")
+            )
+        return by_card
+    folds = split_by_card(cards, k=5, seed=0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"by_card": {card: folds[card] for card in sorted(folds)}}))
+    return folds

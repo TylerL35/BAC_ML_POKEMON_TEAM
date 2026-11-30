@@ -74,15 +74,24 @@ Waiting on eBay keys and the owner's run. No live calls were made in this sessio
 
 ## Task 11 — re-matching, `train_only`, frozen sv01 folds, cross-set leak check
 
-Pending.
+Code: `sources.rematch_card`, `ingest` re-matching (`match_confidence="rematched"`),
+`dataset` frozen `splits_frozen.json`, `train_only`/`<NA>` folds,
+`find_cross_set_leaks`, `always9_baseline`; tests `tests/cardlab/test_dataset_neural.py`.
+Live freeze/copy/rebuild was not run in this session (no stage-2 data root here).
 
 ## Task 12 — `embed --model-path`
 
-Pending.
+Code: `cardlab embed --model-path DIR`, mutually exclusive with a non-default
+`--model`; tests `tests/cardlab/test_embed_neural.py`.
 
 ## Task 13 — self-supervised adaptation and its gate
 
-Pending; live training needs ≥ 30,000 non-sv01 crops.
+Code: `cardlab/ssl.py` (crop table excluding sv01 by set and sha256, defect-safe
+augmentation, EMA teacher, `ssl-train`/`ssl-gate`), tests
+`tests/cardlab/test_ssl_neural.py`. Objective note: the smoke-run loss uses BYOL
+(recorded in `ssl_config.json` with the reason); DINO cross-entropy rose in the first
+steps on a tiny batch, which spec 5.3 explicitly allows switching away from.
+Live training needs ≥ 30,000 non-sv01 crops and was not run.
 
 ## Task 14 — final verification and hand-off
 

@@ -68,6 +68,34 @@ def other_set_title(title: object) -> bool:
     return title is not None and OTHER_SET.search(str(title)) is not None
 
 
+def rematch_card(title: object, scope: pd.DataFrame) -> str | None:
+    """The one card a mismatched title actually names, or ``None``.
+
+    Exactly one registry set must be named, the title must carry ``NNN/<printed total>`` for
+    that set, and the resulting ``card_id`` must be in ``scope``. Anything ambiguous stays
+    unlabelled rather than guessing.
+    """
+    from cardlab.sets import SETS, title_set_ids
+
+    named = title_set_ids(title)
+    if len(set(named)) != 1:
+        return None
+    set_id = named[0]
+    info = SETS.get(set_id)
+    if info is None:
+        return None
+    match = re.search(r"\b(\d{1,3})\s*/\s*(\d{1,3})\b", "" if title is None else str(title))
+    if match is None:
+        return None
+    number, total = int(match.group(1)), int(match.group(2))
+    if total != info.printed_total:
+        return None
+    card_id = f"{set_id}-{number:03d}"
+    if "card_id" not in scope.columns:
+        return None
+    return card_id if card_id in set(scope["card_id"].astype(str)) else None
+
+
 def item_group(item_id: str) -> str:
     """Legacy numeric eBay item id: `"v1|366749903594|0"` -> `"366749903594"`."""
     parts = str(item_id).split("|")
