@@ -63,7 +63,10 @@ Live `cards-sync --set sv01` (93 in-scope cards) was not run here.
 
 ## Task 9 — multi-set collection with grade 8 first
 
-Pending.
+Code: `cardlab/collect.py` (`raw_name`, per-set files, `foreign_set_title` re-flag,
+`--grade`, `graded8` sweep key), `cardlab collect --grade 8 --sets ...`, tests
+`tests/cardlab/test_collect_neural.py`. Existing collect/sources tests stay green.
+Live collection was not run; see Task 10.
 
 ## Task 10 — live set choice and daily collection
 

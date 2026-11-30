@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +23,7 @@ import pandas as pd
 
 from cardlab.config import Settings
 from cardlab.labels import GRADE_MAX, GRADE_MIN, parse_title_grade
+from cardlab.sets import SETS, foreign_set_title
 from cardlab.sources import CANDIDATE_COLUMNS, item_group, other_set_title
 
 TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
@@ -44,10 +46,16 @@ SWEEP_GENERAL = "general"
 SWEEP_GRADED = "graded"
 GRADED_QUERY_SUFFIX = "PSA"
 
-# sv01 holds 198 cards. A title's `NNN/198` number is the strongest identity signal eBay gives.
+#: sv01 holds 198 cards. A title's `NNN/198` number is the strongest identity signal eBay gives.
 SET_TOTAL = 198
-TITLE_NUMBER = re.compile(rf"\b(\d{{1,3}})\s*/\s*{SET_TOTAL}\b")
+#: any `NNN/TTT` in a title; the total TTT is the set's printed total.
+TITLE_FRACTION = re.compile(r"\b(\d{1,3})\s*/\s*(\d{1,3})\b")
 TITLE_HASH = re.compile(r"#\s*(\d{1,3})\b")
+
+
+def raw_name(set_id: str) -> str:
+    """The raw Browse file for one set (sv01 keeps the original ``sv01.jsonl``)."""
+    return f"{set_id}.jsonl"
 
 # eBay serves one size per image; the largest is s-l1600.
 IMAGE_SIZE = re.compile(r"s-l\d+(?=\.(?:jpe?g|png|webp)\b)", re.IGNORECASE)
@@ -293,9 +301,16 @@ def parse_descriptors(item: dict) -> dict:
     }
 
 
-def _title_number(title: object) -> int | None:
-    match = TITLE_NUMBER.search("" if title is None else str(title))
-    return int(match.group(1)) if match else None
+def _title_fraction(title: object) -> tuple[int, int] | None:
+    match = TITLE_FRACTION.search("" if title is None else str(title))
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _title_number(title: object, printed_total: int = SET_TOTAL) -> int | None:
+    fraction = _title_fraction(title)
+    if fraction is None or fraction[1] != int(printed_total):
+        return None
+    return fraction[0]
 
 
 def _local_number(local_id: object) -> int | None:
@@ -305,13 +320,17 @@ def _local_number(local_id: object) -> int | None:
         return None
 
 
-def _match_confidence(title: object, local_id: object) -> str:
-    """`mismatch` when the title names another set; else `high` for the right `NNN/198` or
+def _match_confidence(title: object, local_id: object, set_id: str = "sv01") -> str:
+    """`mismatch` when the title names another set; else `high` for the right `NNN/<total>` or
     `#NNN`, `mismatch` for another card's number, `no_number` when the title has none."""
-    if other_set_title(title):
+    if foreign_set_title(title, set_id):
         return "mismatch"
+    printed_total = SETS[set_id].printed_total if set_id in SETS else SET_TOTAL
     expected = _local_number(local_id)
-    number = _title_number(title)
+    fraction = _title_fraction(title)
+    if fraction is not None and fraction[1] != printed_total:
+        return "mismatch"
+    number = _title_number(title, printed_total)
     if number is not None:
         return "high" if expected is not None and number == expected else "mismatch"
     hashed = TITLE_HASH.search("" if title is None else str(title))
@@ -364,7 +383,9 @@ def parse_summary(item: dict, card: dict) -> list[dict]:
         "card_id": card.get("card_id"),
         "card_set_id": card.get("set_id"),
         "card_local_id": card.get("local_id"),
-        "match_confidence": _match_confidence(title, card.get("local_id")),
+        "match_confidence": _match_confidence(
+            title, card.get("local_id"), str(card.get("set_id") or "sv01")
+        ),
         "title": None if title is None else str(title),
         "price": price,
         "ended_at": None,
@@ -425,9 +446,16 @@ def read_ebay_raw(raw_dir: Path) -> pd.DataFrame:
             frame[column] = None
     frame = frame[CANDIDATE_COLUMNS].drop_duplicates(subset=["item_id", "position"], keep="first")
     frame = frame.reset_index(drop=True)
-    # Rows collected before the other-set flag existed still carry the old confidence; the
-    # next `ingest` re-flags them here, so the corpus never keeps a foreign card's label.
-    foreign = frame["title"].map(other_set_title).fillna(False).astype(bool)
+    # Rows collected before the per-set flag existed still carry the old confidence; the
+    # next `ingest` re-flags them here against the set the row was collected for.
+    if "card_set_id" in frame.columns:
+        foreign = [
+            foreign_set_title(title, str(set_id) if isinstance(set_id, str) and set_id else "sv01")
+            for title, set_id in zip(frame["title"].tolist(), frame["card_set_id"].tolist())
+        ]
+    else:
+        foreign = frame["title"].map(other_set_title).fillna(False).tolist()
+    foreign = pd.Series(foreign, index=frame.index).fillna(False).astype(bool)
     frame.loc[foreign, "match_confidence"] = "mismatch"
     return frame
 
@@ -452,8 +480,17 @@ def _append_jsonl(handle, row: dict) -> None:
     handle.flush()
 
 
-def _sweep_query(card: dict, graded: bool) -> str:
-    query = _card_query(card)
+def _sweep_query(card: dict, graded: bool, grade: float | None = None) -> str:
+    """The Browse query for one card; sv01's wording is unchanged."""
+    set_id = str(card.get("set_id") or "sv01")
+    if set_id == "sv01" or set_id not in SETS:
+        query = _card_query(card)
+    else:
+        name = SETS[set_id].names[0]
+        parts = [str(card.get("name") or "").strip(), str(card.get("local_id") or "").strip(), name]
+        query = " ".join(part for part in parts if part)
+    if grade is not None:
+        return f"{query} {GRADED_QUERY_SUFFIX} {int(grade)}" if query else query
     return f"{query} {GRADED_QUERY_SUFFIX}" if graded and query else query
 
 
@@ -471,36 +508,47 @@ def collect_scope(
     pages: int | None = None,
     graded: bool = False,
     refresh: bool = False,
+    grade: float | None = None,
 ) -> int:
-    """Search each card, appending new Browse rows to `raw_ebay/sv01.jsonl`.
+    """Search each card, appending new Browse rows to `raw_ebay/<set>.jsonl`.
 
     `pages` defaults to `settings.collect_max_pages`; paging also stops as soon as eBay runs
-    out of results. `graded` searches `"<name> <local_id> PSA"` with
-    `settings.graded_search_filter`. Every request is logged to `raw_ebay/sweeps.jsonl`, and
-    without `refresh` a `(card_id, sweep, offset)` already in that log is not requested again,
-    so a complete sweep makes no calls. Returns the number of rows written. A spent ledger
-    stops the run with `DailyCapReached`; rows found before that are already on disk.
+    out of results. `graded` searches `"<name> <local_id> [<set name>] PSA"` with
+    `settings.graded_search_filter`; `grade` narrows the query to `PSA 8` and gets its own
+    sweep name (`graded8`), so it never shares a sweep-log key with the plain graded sweep.
+    Every request is logged to `raw_ebay/sweeps.jsonl`, and without `refresh` a
+    `(card_id, sweep, offset)` already in that log is not requested again, so a complete
+    sweep makes no calls. Returns the number of rows written. A spent ledger stops the run
+    with `DailyCapReached`; rows found before that are already on disk.
     """
     raw_dir = settings.raw_ebay_dir
-    path = settings.guard_write(raw_dir / RAW_NAME)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    raw_dir.mkdir(parents=True, exist_ok=True)
     sweeps_path = settings.guard_write(raw_dir / SWEEPS_NAME)
-    sweep = SWEEP_GRADED if graded else SWEEP_GENERAL
+    if grade is not None:
+        sweep = f"graded{int(grade)}"
+    else:
+        sweep = SWEEP_GRADED if graded else SWEEP_GENERAL
     budget = settings.collect_max_pages if pages is None else int(pages)
-    filter_value = (settings.graded_search_filter if graded else None) or None
+    filter_value = (settings.graded_search_filter if graded or grade is not None else None) or None
 
     done = {} if refresh else {_sweep_key(row): row for row in _read_jsonl(sweeps_path)}
     seen = {_row_key(row) for row in read_ebay_raw(raw_dir).to_dict("records")}
 
     written = 0
-    with path.open("a", encoding="utf-8") as handle, sweeps_path.open(
-        "a", encoding="utf-8"
-    ) as sweeps_handle:
+    handles: dict[str, object] = {}
+    with ExitStack() as stack:
+        sweeps_handle = stack.enter_context(sweeps_path.open("a", encoding="utf-8"))
         for _, card in cards.iterrows():
             card = card.to_dict()
-            query = _sweep_query(card, graded)
+            query = _sweep_query(card, graded, grade)
             if not query:
                 continue
+            set_id = str(card.get("set_id") or "sv01")
+            if set_id not in handles:
+                path = settings.guard_write(raw_dir / raw_name(set_id))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                handles[set_id] = stack.enter_context(path.open("a", encoding="utf-8"))
+            handle = handles[set_id]
             for page in range(budget):
                 offset = page * SEARCH_LIMIT
                 key = (card.get("card_id"), sweep, offset)
@@ -591,8 +639,7 @@ def collect_galleries(
     before any call the daily cap would refuse and after `max_calls`.
     """
     raw_dir = settings.raw_ebay_dir
-    path = settings.guard_write(raw_dir / RAW_NAME)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    raw_dir.mkdir(parents=True, exist_ok=True)
     log_path = settings.guard_write(raw_dir / GALLERIES_NAME)
 
     done = _galleries_done(raw_dir)
@@ -609,9 +656,16 @@ def collect_galleries(
             wanted.setdefault(str(group), row)
 
     calls = 0
-    with path.open("a", encoding="utf-8") as handle, log_path.open(
-        "a", encoding="utf-8"
-    ) as log:
+    handles: dict[str, object] = {}
+
+    def handle_for(card: dict):
+        set_id = str(card.get("set_id") or "sv01")
+        path = settings.guard_write(raw_dir / raw_name(set_id))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path.open("a", encoding="utf-8")
+
+    with ExitStack() as stack:
+        log = stack.enter_context(log_path.open("a", encoding="utf-8"))
         for group, row in wanted.items():
             if max_calls is not None and calls >= int(max_calls):
                 break
@@ -626,7 +680,12 @@ def collect_galleries(
                 _append_jsonl(log, {"item_group": group, "status": "missing"})
                 continue
             calls += 1
-            for new in parse_summary(payload, _gallery_card(row)):
+            card = _gallery_card(row)
+            set_id = str(card.get("set_id") or "sv01")
+            if set_id not in handles:
+                handles[set_id] = stack.enter_context(handle_for(card))
+            handle = handles[set_id]
+            for new in parse_summary(payload, card):
                 new_key = _row_key(new)
                 if new_key in seen:
                     continue

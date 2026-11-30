@@ -161,22 +161,34 @@ def collect(
     refresh: bool = typer.Option(
         False, "--refresh", help="Request pages sweeps.jsonl already records, adding new listings."
     ),
+    grade: float | None = typer.Option(
+        None, "--grade", help="Narrow the graded sweep to one PSA grade (e.g. 8)."
+    ),
+    sets: str | None = typer.Option(
+        None, "--sets", help="Comma-separated set ids overriding collect_sets for this run."
+    ),
 ) -> None:
     """Stage 0: search eBay Browse for every in-scope card and append rows for ingest."""
     settings: Settings = get_settings()
+    if sets:
+        chosen = tuple(part.strip() for part in sets.split(",") if part.strip())
+        settings.collect_sets = chosen
     _require_ebay(settings)
     cards = _scope(settings)
     client, ledger = _ebay_client(settings)
     try:
         written = collect_scope(
-            client, cards, settings, pages=pages, graded=graded, refresh=refresh
+            client, cards, settings, pages=pages, graded=graded, refresh=refresh, grade=grade
         )
         typer.echo(f"browse rows written: {written}")
     except DailyCapReached as error:
         typer.echo(f"stopped early: {error}")
         typer.echo(f"browse rows in the raw log: {len(read_ebay_raw(settings.raw_ebay_dir))}")
     budget = settings.collect_max_pages if pages is None else pages
-    sweep = "graded" if graded else "general"
+    if grade is not None:
+        sweep = f"graded{int(grade)}"
+    else:
+        sweep = "graded" if graded else "general"
     typer.echo(f"cards searched: {len(cards)} x {budget} pages ({sweep} sweep{', refreshed' if refresh else ''})")
     typer.echo(f"eBay calls used today: {ledger.used_today()} of {settings.ebay_daily_call_cap}")
 
