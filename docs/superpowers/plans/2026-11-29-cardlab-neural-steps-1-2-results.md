@@ -242,10 +242,30 @@ Code: `cardlab embed --model-path DIR`, mutually exclusive with a non-default
 
 Code: `cardlab/ssl.py` (crop table excluding sv01 by set and sha256, defect-safe
 augmentation, EMA teacher, `ssl-train`/`ssl-gate`), tests
-`tests/cardlab/test_ssl_neural.py`. Objective note: the smoke-run loss uses BYOL
-(recorded in `ssl_config.json` with the reason); DINO cross-entropy rose in the first
-steps on a tiny batch, which spec 5.3 explicitly allows switching away from.
-Live training needs ≥ 30,000 non-sv01 crops and was not run.
+`tests/cardlab/test_ssl_neural.py` and `tests/cardlab/test_ssl_dino_fix.py`.
+Objective: DINO self-distillation, recorded as `"objective": "dino"` in
+`ssl_config.json`; each `ssl_metrics.json` entry also carries `teacher_std` and
+`teacher_entropy`, and `ssl-gate` prints `teacher_std`, printing `COLLAPSED` (never
+`ADOPT`) when the last logged value is `<= 1e-4`.
+
+What was wrong with the first version (fix plan `2026-11-30-cardlab-neural-fixes.md`,
+Task 3). (1) `HfBackbone` froze every weight and forced eval mode, so `ssl-train` only
+adapted the projection head and the saved "adapted" backbone was still DINOv3.
+(2) `HfBackbone` had no `save_pretrained`, so the bundle held `teacher.pt` but no
+`config.json`, which `embed.DinoV3Encoder` / `ssl-gate` cannot load. (3) The BYOL
+fallback had no predictor head, so student and EMA teacher could collapse to a constant
+output while the loss fell; DINO cross-entropy rising in the first steps of a short
+smoke run is normal, so the old "loss must drop in 40 steps" test was wrong.
+
+What changed: `ssl_train` optimises `DinoSSL.ssl_loss`, builds the backbone with
+`hf_backbone(..., trainable=True)`, keeps the EMA teacher in eval mode, always calls
+`teacher.backbone.save_pretrained(out_dir)` (and raises `TypeError` instead of writing a
+`teacher.pt`-only directory when the backbone cannot save), logs the collapse check, and
+keeps `teacher.pt` alongside the loadable bundle. The BYOL loss and its `objective_reason`
+config key are gone; the `--tiny` smoke flag now refuses to run because `TinyBackbone`
+cannot produce a loadable bundle. The offline end-to-end test trains the real code path
+on a randomly initialised tiny Hugging Face ConvNeXt. The live SSL run is still pending:
+it needs ≥ 30,000 non-sv01 crops and was not run.
 
 ## Task 14 — final verification and hand-off
 

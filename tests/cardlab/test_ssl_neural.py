@@ -66,21 +66,6 @@ def _tiny_crops(tmp_path):
     return pd.DataFrame(rows)
 
 
-def test_dino_loss_drops_on_tiny_run(tmp_path):
-    out = ssl_train(
-        _tiny_crops(tmp_path),
-        tmp_path / "m",
-        steps=40,
-        batch_size=4,
-        lr=1e-3,
-        backbone_factory=TinyBackbone,
-        settings=Settings(_env_file=None, data_root=tmp_path),
-    )
-    losses = json.loads((out / "ssl_metrics.json").read_text())
-    assert losses[-1]["loss"] < losses[0]["loss"]
-    assert (out / "ssl_config.json").exists()
-
-
 def _distance(module: DinoSSL) -> float:
     return float(
         sum(
