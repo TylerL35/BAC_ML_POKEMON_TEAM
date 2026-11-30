@@ -10,6 +10,10 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-29-cardlab-neural-steps-1-2-design.md`. Read it before any task. Background on the existing pipeline: `docs/superpowers/specs/2026-11-17-cardlab-stage-2-design.md` and `README.md`.
 
+**Two refinements of the spec, found while reading the code:**
+- Spec §5.2 says other-set rows get `fold = "train_only"`. `fold` is an `Int64` column that the grader iterates over, so a string or a sentinel value would become a fake test fold. Other-set rows instead keep `fold = <NA>` and get a new boolean column `train_only`. The intent is unchanged.
+- Spec §5.1 says the 5 GiB disk guard's default is "raised". The guard is a *minimum free space* floor, so raising it would stop fetching sooner. It becomes the setting `free_space_min_gib`, and the default stays 5.0.
+
 ## Global Constraints
 
 - Work on branch `cardlab-neural`, created from `cardlab-stage-2` at `7949ad3`.
@@ -315,10 +319,11 @@ def test_net_reports_multi_card(scene):
     r = register_photo(scene.image, None, "unknown", settings_mode("first"), corner_finder=FakeFinder(gt(scene), n_cards=2))
     assert r.register_reason == "multi_card" and r.quad is None
 
-def test_net_reports_cut_off(scene):
+def test_net_reports_cut_off(monkeypatch, scene):
+    monkeypatch.setattr(register, "_register_rules_v2", lambda *a, **k: register._failed("aspect", "unknown"))
     r = register_photo(scene.image, None, "unknown", settings_mode("first"),
                        corner_finder=FakeFinder(gt(scene), in_frame=[True, False, True, True]))
-    assert r.register_reason in ("cut_off",) or r.register_method != "net"
+    assert r.register_reason == "cut_off" and r.quad is None
 
 def test_net_quad_failing_gate_keeps_rules_result(monkeypatch, scene):
     bad = gt(scene) * [1.0, 0.6]  # squashed: fails aspect
@@ -335,7 +340,7 @@ def test_pipeline_corner_cache_hits(tmp_path, tiny_corpus):
     assert f.calls == n_rules_failures_once
 ```
 
-In `test_net_reports_cut_off`, assert exactly `"cut_off"` when the rules also fail on that scene. Build the scene so the rules fail (monkeypatch as above) and assert `r.register_reason == "cut_off"`.
+In `"first"` mode, a net that reports `multi_card` or `cut_off` ends registration with that reason. The rules are not tried, because both are photo-level facts the rules would also refuse.
 
 - [ ] **Step 2: Run the tests and confirm they fail.** Run: `pytest tests/cardlab/test_cornerfind_neural.py -v`.
 - [ ] **Step 3: Implement `cardlab/cornerfind.py` and the hooks.** In `"first"` mode the network runs in the worker pool's place only when the pool is skipped. The simplest correct route is to run the whole registration single-process when `corner_finder` is set. Note the throughput in the results file.
@@ -360,7 +365,7 @@ In `test_net_reports_cut_off`, assert exactly `"cut_off"` when the rules also fa
   - per-holder identity parity is within 0.05.
 
   If no mode passes, **stop and report to the owner.** Don't build the optional local-refinement stage without the owner's go-ahead.
-- [ ] **Step 7 (if adopted):** Set `corner_net` and `corner_checkpoint` in the results file's recommended `.env`-free invocation (CLI flags only). Run `cardlab process --corner-net <mode> --corner-checkpoint <dir>`, then `cardlab recenter` and `cardlab centering-check`. Report registration share (overall, focus, slab) and front/back centering coverage against 42.9 % / 88.0 %, plus 3 rules-vs-net picture pairs saved under `dataset/corner_pairs/`.
+- [ ] **Step 7 (if adopted):** Record the adopted mode and checkpoint path in the results file. They are passed as CLI flags from now on; never write them to `.env`. Run `cardlab process --corner-net <mode> --corner-checkpoint <dir>`, then `cardlab recenter` and `cardlab centering-check`. Report registration share (overall, focus, slab) and front/back centering coverage against 42.9 % / 88.0 %, plus 3 rules-vs-net picture pairs saved under `dataset/corner_pairs/`.
 - [ ] **Step 8:** Commit the results file.
 
 ---
@@ -614,10 +619,9 @@ def test_always9_baseline():
 - [ ] **Step 1: Write the failing tests**
 
 ```python
-def test_ssl_crops_exclude_test_set_and_sha256():
+def test_ssl_crops_exclude_test_set_sha256():
     m = manifest_rows([("sv01", "sha_a"), (PAL_ID, "sha_a"), (PAL_ID, "sha_b")])
-    assert set(ssl_crop_table(m, "sv01")["sha256"] if "sha256" in ... else ...) == {"sha_b"}
-    # name in the review focus: test_ssl_crops_exclude_test_set_sha256
+    assert set(ssl_crop_table(m, "sv01")["sha256"]) == {"sha_b"}
 
 def test_augment_keeps_thin_white_edge():
     tile = np.full((128, 128, 3), 120, np.uint8); tile[:, 60:62] = 250   # a 2-px whitening line
@@ -640,7 +644,7 @@ def test_heldout_probe_metrics_never_sees_own_fold():
     assert heldout_probe_metrics(t, v, Settings())["balanced"] < 0.2
 ```
 
-Write the first test with the column the implementation actually returns. Since `sha256` must be carried, make `ssl_crop_table` return `photo_id, sha256, local_path, tile_name`.
+`ssl_crop_table` returns `photo_id, sha256, local_path, tile_name` (the `sha256` column is needed by this test).
 
 - [ ] **Step 2: Run the tests and confirm they fail.**
 - [ ] **Step 3: Implement `cardlab/ssl.py`.** If continuing self-distillation on the Hugging Face DINOv3 ConvNeXt port is impractical (e.g. no usable pooled output for the heads), switch the objective to BYOL. Keep the same interfaces and record the reason in `ssl_config.json` and the results file (spec §5.3).
