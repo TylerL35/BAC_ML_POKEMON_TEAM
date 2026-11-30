@@ -97,6 +97,13 @@ def _scope(settings: Settings) -> pd.DataFrame:
     return cards
 
 
+def _fetch_scope(settings: Settings) -> pd.DataFrame:
+    """Scope cards for `fetch`, tolerating an empty frame: pristine is not required."""
+    from cardlab.tcgdex import read_scope_cards
+
+    return read_scope_cards(settings)
+
+
 def _file_count(directory: Path, suffix: str = "") -> int:
     """Files under `directory`, recursively, optionally narrowed to one suffix."""
     if not directory.exists():
@@ -130,7 +137,7 @@ def fetch(
     log = fetch_urls(urls, settings)
     _print_statuses("photos", log["status"], _file_count(settings.photos_dir) - photos_before)
 
-    cards = _scope(settings)
+    cards = _fetch_scope(settings)
     pristine = fetch_pristine(cards, settings)
     _print_statuses("pristine", pristine["status"], _file_count(settings.pristine_dir, ".webp") - pristine_before)
 

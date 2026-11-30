@@ -77,3 +77,25 @@ def test_fetch_default_scope_stays_sv01(tmp_path, monkeypatch):
 
     assert set(cards["set_id"]) == {"sv01"}
     assert set(cards["card_id"]) == {"sv01-253"}
+
+
+def test_fetch_with_empty_scope_exits_zero(tmp_path, monkeypatch):
+    """An all-out-of-scope root stays the no-op it was: exit 0, zero-row pristine status."""
+    settings = Settings(_env_file=None, data_root=tmp_path)
+    _write_jsonl(settings.silver_dir / "cards.jsonl", [SV01_CARDS[0]])
+    pristine_calls = []
+
+    def fake_pristine(cards, _settings):
+        pristine_calls.append(cards.copy())
+        return pd.DataFrame({"status": []})
+
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "candidate_urls", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(cli, "fetch_urls", lambda *_args, **_kwargs: pd.DataFrame({"status": ["ok"]}))
+    monkeypatch.setattr(cli, "fetch_pristine", fake_pristine)
+
+    result = CliRunner().invoke(cli.app, ["fetch"])
+
+    assert result.exit_code == 0, result.output
+    assert sum(len(frame) for frame in pristine_calls) == 0, pristine_calls
+    assert "pristine: 0 rows" in result.output
