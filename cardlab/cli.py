@@ -474,6 +474,15 @@ def corner_train(
     pseudo_weight: float = typer.Option(0.5, "--pseudo-weight", help="loss weight for pseudo rows"),
     tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
     seed: int = typer.Option(0, "--seed", help="training seed"),
+    backbone_lr_mult: float = typer.Option(
+        0.1, "--backbone-lr-mult", help="backbone learning rate, as a multiple of --lr"
+    ),
+    warmup_epochs: int = typer.Option(
+        1, "--warmup-epochs", help="epochs the backbone stays frozen before fine-tuning"
+    ),
+    freeze_backbone: bool = typer.Option(
+        False, "--freeze-backbone", help="keep the backbone frozen for the whole run (ablation)"
+    ),
 ) -> None:
     """Step 1: train the corner network from the synthetic shards and pseudo rows."""
     from datetime import datetime, timezone
@@ -491,9 +500,11 @@ def corner_train(
         factory = TinyBackbone
         backbone_name = "tiny"
     else:
-        factory = lambda: hf_backbone(settings.embed_model)  # noqa: E731
+        factory = lambda: hf_backbone(settings.embed_model, trainable=not freeze_backbone)  # noqa: E731
         backbone_name = settings.embed_model
     name = "cornernet-" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if freeze_backbone:
+        name += "-frozen"
     out = settings.guard_write(settings.models_dir / name)
     train_corner(
         shards,
@@ -507,9 +518,16 @@ def corner_train(
         backbone_factory=factory,
         seed=seed,
         backbone_name=backbone_name,
+        backbone_lr_mult=backbone_lr_mult,
+        warmup_epochs=warmup_epochs,
+        freeze_backbone=freeze_backbone,
     )
     typer.echo(f"corner network: {out}")
     typer.echo(f"shards: {len(shards)}, pseudo rows: {len(pseudo)}, epochs: {epochs}")
+    if freeze_backbone:
+        typer.echo("backbone: frozen for the whole run (ablation)")
+    else:
+        typer.echo(f"backbone: fine-tuned at lr x {backbone_lr_mult}, warmup {warmup_epochs} epoch(s)")
 
 
 @app.command()
