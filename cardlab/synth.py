@@ -330,6 +330,7 @@ def place(
     holder: str = "none",
     seed: int = 0,
     borders_mm: tuple[float, float, float, float] | None = None,
+    bg_image: np.ndarray | None = None,
 ) -> Scene:
     """Warp ``card`` onto a canvas and report the exact ground-truth quad."""
     canvas_h, canvas_w = int(canvas[0]), int(canvas[1])
@@ -345,7 +346,10 @@ def place(
     dst = _card_quad(w, h, canvas_w, canvas_h, angle_deg, tilt, offset)
     m = _transform(w, h, dst)
 
-    image = np.full((canvas_h, canvas_w, 3), bg_bgr, dtype=np.uint8)
+    if bg_image is not None:
+        image = cv2.resize(np.asarray(bg_image, dtype=np.uint8), (canvas_w, canvas_h))
+    else:
+        image = np.full((canvas_h, canvas_w, 3), bg_bgr, dtype=np.uint8)
 
     if holder in _HOLDER_MM:
         _draw_holder(image, _holder_quad(w, h, ppm, holder, m))
@@ -474,6 +478,7 @@ def place_in_slab(
     fill_frame: bool = False,
     bg_texture: bool = False,
     seed: int = 0,
+    bg_image: np.ndarray | None = None,
 ) -> Scene:
     """Render an opaque 81 x 135 mm slab with ``card`` seated in a dark well.
 
@@ -501,6 +506,8 @@ def place_in_slab(
     hmap = cv2.getPerspectiveTransform(slab_mm, slab_corners.astype(np.float32))
 
     image = np.full((canvas_h, canvas_w, 3), bg_bgr, dtype=np.uint8)
+    if bg_image is not None:
+        image = cv2.resize(np.asarray(bg_image, dtype=np.uint8), (canvas_w, canvas_h))
 
     # Textured background: 120 random lines (seeded by ``seed``) over the
     # background only; the opaque slab body is drawn over them afterwards.

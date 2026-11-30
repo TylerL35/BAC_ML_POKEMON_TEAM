@@ -344,6 +344,41 @@ def corner_import(
 
 
 @app.command()
+def corner_synth(
+    n: int = typer.Option(50000, "--n", help="number of synthetic scenes"),
+    seed: int = typer.Option(0, "--seed", help="shard seed"),
+    shard_size: int = typer.Option(500, "--shard-size", help="scenes per shard"),
+) -> None:
+    """Step 1: render synthetic corner scenes from real art and write shards."""
+    from cardlab.cornerdata import (
+        backgrounds_from_pseudo,
+        make_pool,
+        pseudo_label_rows,
+        write_shards,
+    )
+
+    settings: Settings = get_settings()
+    pool = make_pool(settings)
+    pseudo = pd.DataFrame(columns=["photo_id", "local_path", "quad", "holder"])
+    if settings.measured_path.exists():
+        bench_ids: set[str] = set()
+        sample_path = settings.corner_dir / "bench_sample.parquet"
+        if sample_path.exists():
+            bench_ids = set(pd.read_parquet(sample_path)["photo_id"].astype(str))
+        pseudo = pseudo_label_rows(
+            pd.read_parquet(settings.measured_path), bench_ids, settings.corner_pseudo_quality_min
+        )
+    rng = np.random.default_rng(seed)
+    backgrounds = backgrounds_from_pseudo(pseudo, settings, rng)
+    paths = write_shards(
+        settings.guard_write(settings.corner_dir / "synth"),
+        n, seed, pool, backgrounds, shard_size=shard_size,
+    )
+    typer.echo(f"synthetic scenes: {n} in {len(paths)} shards -> {settings.corner_dir / 'synth'}")
+    typer.echo(f"pseudo-labelled photos: {len(pseudo)}, background crops: {len(backgrounds)}")
+
+
+@app.command()
 def dataset() -> None:
     """Stage 6: physical groups, by_card split, labels and the training manifest."""
     settings: Settings = get_settings()
