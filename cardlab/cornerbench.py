@@ -320,3 +320,121 @@ def format_report(report: dict) -> str:
             f"{_mm_text(row['median_mm']):>12}{_mm_text(row['p90_mm']):>10}"
         )
     return "\n".join(lines)
+
+
+def _read_photo(path: object) -> np.ndarray | None:
+    import cv2
+
+    if not isinstance(path, str) or not Path(path).exists():
+        return None
+    data = np.fromfile(path, dtype=np.uint8)
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+def _measured_paths(settings) -> dict[str, dict]:
+    """``photo_id -> {local_path, card_id}`` from ``measured.parquet`` when it exists."""
+    path = settings.measured_path
+    if not path.exists():
+        return {}
+    measured = pd.read_parquet(path)
+    out: dict[str, dict] = {}
+    for row in measured.to_dict("records"):
+        out[str(row.get("photo_id"))] = {
+            "local_path": row.get("local_path"),
+            "card_id": row.get("card_id"),
+        }
+    return out
+
+
+def _identity_parity(
+    bench: pd.DataFrame, rules: dict[str, object], net: dict[str, object]
+) -> dict:
+    holders = sorted({str(h) for h in bench["holder"].tolist()})
+    out: dict[str, dict] = {}
+    for holder in holders:
+        ids = [
+            str(row["photo_id"])
+            for row in bench.to_dict("records")
+            if str(row.get("holder")) == holder
+        ]
+        def mean(scores: dict[str, object]) -> float | None:
+            values = [
+                float(scores[p]) for p in ids
+                if scores.get(p) is not None and np.isfinite(float(scores[p]))
+            ]
+            return float(np.mean(values)) if values else None
+        rules_mean, net_mean = mean(rules), mean(net)
+        out[holder] = {
+            "rules": rules_mean,
+            "net": net_mean,
+            "delta": (
+                None if rules_mean is None or net_mean is None else net_mean - rules_mean
+            ),
+        }
+    return out
+
+
+def run_bench(settings, finder, mode: str) -> dict:
+    """Register every benchmark photo in ``rules``, ``fallback`` or ``first`` mode.
+
+    Returns the corner-error report plus per-holder identity parity (the network run
+    against a rules-only run on the same photos) and how many rules failures it rescued.
+    """
+    from cardlab.config import Settings
+    from cardlab.pristine import load_pristine
+    from cardlab.register import register_photo
+
+    if mode not in ("rules", "fallback", "first"):
+        raise ValueError(f"mode must be rules, fallback or first, got {mode!r}")
+    bench = pd.read_parquet(settings.corner_bench_path)
+    paths = _measured_paths(settings)
+    rules_settings = (
+        settings if mode == "rules" else settings.model_copy(update={"corner_net": "off"})
+    )
+    net_settings = settings.model_copy(update={"corner_net": mode})
+    pristines: dict[str, object] = {}
+
+    predictions: dict[str, np.ndarray | None] = {}
+    rules_identity: dict[str, object] = {}
+    net_identity: dict[str, object] = {}
+    rules_registered = 0
+    rescued = 0
+    for row in bench.to_dict("records"):
+        photo_id = str(row["photo_id"])
+        info = paths.get(photo_id, {})
+        local_path = info.get("local_path", row.get("local_path"))
+        image = _read_photo(local_path)
+        if image is None:
+            predictions[photo_id] = None
+            rules_identity[photo_id] = None
+            net_identity[photo_id] = None
+            continue
+        card_id = info.get("card_id")
+        pristine = None
+        if card_id is not None:
+            if str(card_id) not in pristines:
+                set_id = str(card_id).split("-")[0]
+                local_id = str(card_id).split("-")[-1]
+                path = settings.pristine_dir / set_id / f"{local_id}.webp"
+                pristines[str(card_id)] = load_pristine(path) if path.exists() else None
+            pristine = pristines[str(card_id)]
+        rules = register_photo(image, pristine, "unknown", rules_settings)
+        rules_identity[photo_id] = rules.identity_score
+        rules_registered += int(rules.quad is not None)
+        if mode == "rules":
+            predictions[photo_id] = rules.quad
+            net_identity[photo_id] = rules.identity_score
+            continue
+        net = register_photo(
+            image, pristine, "unknown", net_settings, corner_finder=finder
+        )
+        net_identity[photo_id] = net.identity_score
+        predictions[photo_id] = net.quad
+        rescued += int(rules.quad is None and net.quad is not None)
+
+    report = bench_report(bench, predictions)
+    report["parity"] = _identity_parity(bench, rules_identity, net_identity)
+    report["rescued"] = int(rescued)
+    report["rules_registered"] = int(rules_registered)
+    report["mode"] = mode
+    return report

@@ -1319,13 +1319,18 @@ def register_photo(
     settings: Settings,
     grader_hint: str | None = None,
     segmenter=None,
+    corner_finder=None,
 ) -> Registration:
     """Register the card inside a photo, resolving holder, orientation, back and identity.
 
     Rules v2 search for the card directly when the scene is slab-like (a slab, a
     toploader outline, or a grader hint) and only fall back to the Task 4 outline
     path otherwise; rules v1 keep the slice 1 path untouched. ``segmenter`` runs
-    only when the rules reject the photo, as a last-resort fallback.
+    only when the rules reject the photo, as a last-resort fallback. When a
+    ``corner_finder`` is given, ``settings.corner_net`` decides where it sits:
+    ``off`` never calls it, ``fallback`` calls it only for rescuable rules
+    failures, and ``first`` calls it before the rules; every network quad goes
+    through the same gates and ``_finalize_registration`` as a rules quad.
     """
     # Normalise the pipeline's hints before any branch: ungraded photos arrive as
     # float NaN (not None) or an empty string, and a non-string holder hint is unknown.
@@ -1338,20 +1343,59 @@ def register_photo(
     if settings.registration_rules != "v2":
         return _register_rules_v1(img, pristine, holder_hint, settings)
 
-    result = _register_rules_v2(img, pristine, holder_hint, settings, grader_hint)
-    if (
-        segmenter is not None
-        and result.register_reason is not None
-        and result.register_reason not in ("multi_card", "cut_off", "no_foreground")
-    ):
-        from cardlab.segment import card_from_masks
+    mode = str(settings.corner_net or "off")
+    use_net = corner_finder is not None and mode in ("fallback", "first")
 
-        quad, holder, _ = card_from_masks(
-            segmenter.masks(img), img.shape[:2], settings
-        )
-        if quad is not None:
-            quad = _refine_segment_quad(img, quad)
-            return _finalize_registration(
-                img, pristine, holder, quad, register_method="sam"
+    def _segment(result: Registration) -> Registration:
+        if (
+            segmenter is not None
+            and result.register_reason is not None
+            and result.register_reason not in ("multi_card", "cut_off", "no_foreground")
+        ):
+            from cardlab.segment import card_from_masks
+
+            quad, holder, _ = card_from_masks(
+                segmenter.masks(img), img.shape[:2], settings
             )
-    return result
+            if quad is not None:
+                quad = _refine_segment_quad(img, quad)
+                return _finalize_registration(
+                    img, pristine, holder, quad, register_method="sam"
+                )
+        return result
+
+    if use_net and mode == "first":
+        from cardlab.cornerfind import net_registration
+
+        net_result, net_reason = net_registration(
+            img, pristine, holder_hint, settings, corner_finder
+        )
+        if net_result is not None:
+            return net_result
+        # A network that sees two cards or a cut-off card is a hard stop: the rules
+        # must not overrule it with a quad from one of the two cards.
+        if net_reason in ("multi_card", "cut_off"):
+            return _failed(net_reason, holder_hint)
+        result = _register_rules_v2(img, pristine, holder_hint, settings, grader_hint)
+        if result.register_reason is None:
+            return result
+        return _segment(result)
+
+    result = _register_rules_v2(img, pristine, holder_hint, settings, grader_hint)
+    if result.register_reason is None:
+        return result
+
+    if use_net and mode == "fallback":
+        if result.register_reason in ("multi_card", "cut_off", "no_foreground"):
+            return result
+        from cardlab.cornerfind import net_registration
+
+        net_result, _ = net_registration(
+            img, pristine, holder_hint, settings, corner_finder
+        )
+        if net_result is not None:
+            return net_result
+        # The network's quad did not pass; keep the rules' own reason.
+        return _segment(result)
+
+    return _segment(result)

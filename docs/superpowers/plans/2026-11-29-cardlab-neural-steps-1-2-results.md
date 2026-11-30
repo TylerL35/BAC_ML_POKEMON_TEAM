@@ -18,23 +18,33 @@ page path will be recorded here.
 
 ## Task 2 — synthetic scenes, shards, pseudo-labels, backgrounds
 
-Pending.
+Code: `cardlab/cornerdata.py` (+ `synth.place`/`place_in_slab` gained an optional
+`bg_image` kwarg with an unchanged default), tests `tests/cardlab/test_cornerdata_neural.py`.
+Live `corner-synth` is waiting on pristine assets in the data root.
 
 ## Task 3 — `CornerNet`
 
-Pending.
+Code: `cardlab/cornernet.py`, tests `tests/cardlab/test_cornernet_neural.py`.
+The one-batch overfit test passes. `hf_backbone` was not downloaded here.
 
 ## Task 4 — training loop and `corner-train`
 
-Pending.
+Code: `cardlab/cornertrain.py`, `cardlab corner-train`, tests
+`tests/cardlab/test_cornertrain_neural.py`.
 
 ## Task 5 — inference, gates and the registration hook
 
-Pending.
+Code: `cardlab/cornerfind.py`, `register_photo(corner_finder=...)`, `pipeline.run(...)`
+with `corner_cache.jsonl`, `cardlab process --corner-net/--corner-checkpoint`, tests
+`tests/cardlab/test_cornerfind_neural.py`. All 8 new tests and the existing
+registration/pipeline tests pass. `corner_net="off"` leaves the rules path unchanged.
 
 ## Task 6 — live train / benchmark / adopt
 
-Waiting for benchmark labels (Task 1 live step) and a data root with real photos.
+Code: `cornerbench.run_bench` and `cardlab corner-bench --mode rules|fallback|first`,
+tests `tests/cardlab/test_cornerbench_run_neural.py`.
+Live: waiting for benchmark labels (Task 1 live step) and a data root with real photos.
+No model downloads or training runs were made in this session.
 
 ## Task 7 — set registry and per-set title matching
 

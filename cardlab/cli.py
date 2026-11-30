@@ -215,6 +215,12 @@ def process(
     segment: bool | None = typer.Option(
         None, "--segment/--no-segment", help="run the segmentation fallback (default from Settings)"
     ),
+    corner_net: str | None = typer.Option(
+        None, "--corner-net", help="corner network mode: off, fallback or first"
+    ),
+    corner_checkpoint: Path | None = typer.Option(
+        None, "--corner-checkpoint", help="corner-train bundle directory"
+    ),
 ) -> None:
     """Stages 2-5: register, measure, tile, grade and score every fetched photo."""
     settings: Settings = get_settings()
@@ -225,12 +231,24 @@ def process(
         settings.registration_rules = rules
     if segment is not None:
         settings.segment_fallback = segment
+    if corner_net is not None:
+        if corner_net not in ("off", "fallback", "first"):
+            typer.echo(f"--corner-net must be off, fallback or first, got {corner_net!r}")
+            raise typer.Exit(2)
+        settings.corner_net = corner_net
+    if corner_checkpoint is not None:
+        settings.corner_checkpoint = str(corner_checkpoint)
     segmenter = None
     if settings.segment_fallback:
         from cardlab.segment import Sam2Segmenter
 
         segmenter = Sam2Segmenter(settings.sam_checkpoint)
-    out = pipeline.run(settings, segmenter=segmenter)
+    corner_finder = None
+    if settings.corner_net != "off" and settings.corner_checkpoint:
+        from cardlab.cornerfind import NetCornerFinder
+
+        corner_finder = NetCornerFinder(Path(settings.corner_checkpoint))
+    out = pipeline.run(settings, segmenter=segmenter, corner_finder=corner_finder)
     measured = pd.read_parquet(out["measured"])
 
     fetched = measured["ingest_ok"].fillna(False).astype(bool)
@@ -432,6 +450,41 @@ def corner_train(
     )
     typer.echo(f"corner network: {out}")
     typer.echo(f"shards: {len(shards)}, pseudo rows: {len(pseudo)}, epochs: {epochs}")
+
+
+@app.command()
+def corner_bench(
+    mode: str = typer.Option("rules", "--mode", help="rules, fallback or first"),
+    checkpoint: Path | None = typer.Option(None, "--checkpoint", help="corner-train bundle directory"),
+) -> None:
+    """Step 1: score the corner benchmark in rules, fallback or first mode."""
+    from cardlab.cornerbench import format_report, run_bench
+
+    settings: Settings = get_settings()
+    if not settings.corner_bench_path.exists():
+        typer.echo(f"no benchmark at {settings.corner_bench_path}; run `cardlab corner-import` first")
+        raise typer.Exit(1)
+    if mode not in ("rules", "fallback", "first"):
+        typer.echo(f"--mode must be rules, fallback or first, got {mode!r}")
+        raise typer.Exit(2)
+    finder = None
+    if mode != "rules":
+        if checkpoint is None and settings.corner_checkpoint:
+            checkpoint = Path(settings.corner_checkpoint)
+        if checkpoint is None:
+            typer.echo("--checkpoint is required for fallback/first")
+            raise typer.Exit(2)
+        from cardlab.cornerfind import NetCornerFinder
+
+        finder = NetCornerFinder(Path(checkpoint))
+    result = run_bench(settings, finder, mode)
+    typer.echo(format_report(result))
+    typer.echo(f"rescued rules failures: {result['rescued']}")
+    for holder, parity in sorted(result["parity"].items()):
+        typer.echo(
+            f"identity parity {holder}: rules={parity['rules']} net={parity['net']} "
+            f"delta={parity['delta']}"
+        )
 
 
 @app.command()

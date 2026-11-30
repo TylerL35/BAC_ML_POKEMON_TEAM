@@ -97,10 +97,12 @@ def process_photo(
     grader_hint: str | None = None,
     segmenter=None,
     centering_refs: CenteringRefs | None = None,
+    corner_finder=None,
 ) -> PhotoResult:
     """Register, measure, cut and centre the one photo (nine regions)."""
     reg = register_photo(
-        img, pristine, holder_hint, settings, grader_hint=grader_hint, segmenter=segmenter
+        img, pristine, holder_hint, settings, grader_hint=grader_hint,
+        segmenter=segmenter, corner_finder=corner_finder,
     )
     return _photo_from_registration(
         img, reg, pristine, settings, centering_refs=centering_refs
@@ -494,12 +496,159 @@ def _second_pass(
         _append_sam_cache(cache_path, entry)
 
 
-def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[str, Path]:
+def _corner_checkpoint(finder) -> str:
+    """The corner cache key's checkpoint: ``finder.checkpoint`` or ``finder.name``."""
+    checkpoint = getattr(finder, "checkpoint", None)
+    if checkpoint is not None:
+        return str(checkpoint)
+    return str(getattr(finder, "name", "cornernet"))
+
+
+def _load_corner_cache(path: Path) -> dict[tuple[str, str], dict]:
+    """``(sha256, checkpoint) -> entry`` from ``corner_cache.jsonl`` (later wins)."""
+    cache: dict[tuple[str, str], dict] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if "sha256" in entry and "checkpoint" in entry:
+                cache[(str(entry["sha256"]), str(entry["checkpoint"]))] = entry
+    return cache
+
+
+def _append_corner_entry(path: Path, entry: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+class _CachedCornerFinder:
+    """A finder that answers from ``corner_cache.jsonl`` before touching the model."""
+
+    def __init__(self, finder, cache: dict, path: Path, sha: str):
+        from cardlab.cornerfind import CornerPrediction
+
+        self._prediction = CornerPrediction
+        self.finder = finder
+        self.name = getattr(finder, "name", "cornernet")
+        self.checkpoint = _corner_checkpoint(finder)
+        self.cache = cache
+        self.path = path
+        self.sha = sha
+
+    def _from_entry(self, entry: dict):
+        quad = entry.get("quad")
+        return self._prediction(
+            quad=None if quad is None else np.asarray(quad, dtype=np.float32).reshape(4, 2),
+            holder=str(entry.get("holder", "none")),
+            n_cards=int(entry.get("n_cards", 1)),
+            in_frame=np.asarray(entry.get("in_frame", [True] * 4), dtype=bool),
+            confidence=float(entry.get("confidence", 0.0)),
+        )
+
+    def predict(self, img: np.ndarray):
+        entry = self.cache.get((self.sha, self.checkpoint)) if self.sha else None
+        if entry is not None:
+            return self._from_entry(entry)
+        prediction = self.finder.predict(img)
+        if self.sha:
+            entry = {
+                "sha256": self.sha,
+                "checkpoint": self.checkpoint,
+                "quad": None if prediction.quad is None else _floats(prediction.quad),
+                "holder": prediction.holder,
+                "n_cards": int(prediction.n_cards),
+                "in_frame": [bool(v) for v in np.asarray(prediction.in_frame).reshape(-1)],
+                "confidence": float(prediction.confidence),
+            }
+            self.cache[(self.sha, self.checkpoint)] = entry
+            _append_corner_entry(self.path, entry)
+        return prediction
+
+
+def _corner_pass(
+    corpus: pd.DataFrame,
+    results: list,
+    holder_hints: list,
+    graders: list,
+    pristine_refs: dict,
+    settings: Settings,
+    corner_finder,
+    centering_refs: CenteringRefs | None = None,
+) -> None:
+    """Run the corner network in this (main) process, cached by ``(sha256, checkpoint)``.
+
+    ``fallback`` only re-registers photos the rules rejected with a rescuable reason;
+    ``first`` re-registers every processed photo so the network gets the first chance.
+    """
+    mode = str(settings.corner_net or "off")
+    if corner_finder is None or mode == "off":
+        return
+    cache_path = settings.guard_write(settings.cardlab_dir / "corner_cache.jsonl")
+    cache = _load_corner_cache(cache_path)
+    has_sha = "sha256" in corpus.columns
+
+    for i, result in enumerate(results):
+        if result is None:
+            continue
+        columns, _ = result
+        reason = columns["register_reason"]
+        if mode == "fallback" and (
+            reason is None or reason in _SEGMENTER_SKIP_REASONS
+        ):
+            continue
+        sha = (
+            str(corpus["sha256"].iloc[i])
+            if has_sha and pd.notna(corpus["sha256"].iloc[i])
+            else ""
+        )
+        try:
+            img = _read_image(corpus["local_path"].iloc[i])
+        except Exception as exc:  # noqa: BLE001 - flag, never drop
+            print(
+                f"cardlab process: photo failed ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
+            failed = _failed_registration(holder_hints[i], "error")
+            results[i] = (photo_columns(PhotoResult(failed, None, [])), [])
+            continue
+        if img is None:
+            continue
+        finder = _CachedCornerFinder(corner_finder, cache, cache_path, sha)
+        try:
+            photo = process_photo(
+                img,
+                pristine_refs.get(_id_str(corpus["card_id"].iloc[i])) if "card_id" in corpus.columns else None,
+                holder_hints[i],
+                settings,
+                grader_hint=graders[i],
+                centering_refs=centering_refs,
+                corner_finder=finder,
+            )
+            results[i] = (photo_columns(photo), photo.tiles)
+        except Exception as exc:  # noqa: BLE001 - flag, never drop
+            print(
+                f"cardlab process: photo failed ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
+            failed = _failed_registration(holder_hints[i], "error")
+            results[i] = (photo_columns(PhotoResult(failed, None, [])), [])
+
+
+def run(settings: Settings, segmenter=None, workers: int | None = None, corner_finder=None) -> dict[str, Path]:
     """Run stages 2-5 over ``corpus.parquet`` and write the stage Parquet files.
 
     ``workers=0`` runs the first pass in this process (tests, debugging); ``None``
     keeps slice 1's worker pool. When ``segmenter`` is given, a second single-process
     pass retries the rescuable failures through it, cached in ``sam_cache.jsonl``.
+    When ``corner_finder`` is given, a single-process pass runs it according to
+    ``settings.corner_net``, cached in ``corner_cache.jsonl``.
 
     Returns the five output paths keyed ``registered``, ``measured``, ``tiles``,
     ``scores`` and ``sharpness_refs``.
@@ -553,6 +702,12 @@ def run(settings: Settings, segmenter=None, workers: int | None = None) -> dict[
             ) as executor:
                 for index, columns, tiles in executor.map(_process_task, tasks):
                     results[index] = (columns, tiles)
+
+    if corner_finder is not None:
+        _corner_pass(
+            corpus, results, holder_hints, graders, pristine_refs, settings,
+            corner_finder, centering_refs=centering_refs,
+        )
 
     if segmenter is not None:
         _second_pass(
