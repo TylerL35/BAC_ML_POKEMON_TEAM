@@ -24,11 +24,31 @@ owner's data root, eBay keys and the team's benchmark clicks.
 
 Code: `cardlab/cornerbench.py`, tests `tests/cardlab/test_cornerbench_neural.py`.
 
-Live: **waiting on `measured.parquet`** (the current data root has no processed corpus in
-this checkout). Once `cardlab process` has run, `cardlab corner-label` writes
-`corner/bench_sample.parquet` and `corner/label.html`; the team labels the page and
-`cardlab corner-import labels.json` writes `corner/bench.parquet`. Strata counts and the
-page path will be recorded here.
+Live: **done 2026-12-01.** `cardlab corner-label` now writes both files. Strata counts
+(exactly `BENCH_STRATA`): slab 100, toploader 70, sleeve 70, none 60 — **300 photos**.
+
+| Item | Value |
+|---|---|
+| sample | `<data root>/cardlab/corner/bench_sample.parquet` (300 rows, 44 KB) |
+| page | `<data root>/cardlab/corner/label.html` (60 KB, static, `file://` photos) |
+| page ready for the team | yes — 4 clicks per photo, exports `labels.json` |
+| failed (`register_reason` not null) per stratum | slab 30, none 18, toploader 7, sleeve **1** (total 56 = 18.7 %) |
+| `multi_card` rows in the sample | 0 (excluded by design) |
+
+Deviation from the planned ~30 % failed share: the corpus simply does not hold more failed
+photos for those strata — only **1** failed sleeve row and **7** failed toploader rows exist in
+the whole 171,367-row `measured.parquet` (slab has 1,365, none has none — its 18 failed rows
+come from the `holder_hint` path). So the failed-photo coverage is slab-heavy by data, not by
+sampling. The benchmark therefore measures the network's rescue ability mostly on slabs, which
+is where the spec (§4.4) wants it anyway.
+
+**Blocker found and fixed on the way:** `corner_label` in `cardlab/cli.py` computed the parquet
+path with `settings.guard_write(...)` and never wrote the file, so `corner-import` could never
+run. Fixed in `226a90a` (`fix(cardlab): corner-label writes the benchmark sample parquet`),
+with `tests/cardlab/test_cornerlabel_cli.py` (2 tests, RED before the fix). Suite: 414 passed.
+
+Once the team labels the page, `cardlab corner-import labels.json` writes `corner/bench.parquet`
+and Task 6 can benchmark.
 
 ## Task 2 — synthetic scenes, shards, pseudo-labels, backgrounds
 
