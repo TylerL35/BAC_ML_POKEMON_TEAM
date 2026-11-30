@@ -11,7 +11,10 @@ def test_trainable_flag_controls_grads():
 
 def test_train_mode_follows_trainable():
     b = HfBackbone(tiny_convnext(), trainable=True); b.train(); assert b.model.training
+    assert b.train() is b  # train() must return the module so net.train() chaining works
+    b.eval(); assert not b.model.training
     f = HfBackbone(tiny_convnext()); f.train(); assert not f.model.training
+    f.eval(); assert not f.model.training
 
 def test_save_pretrained_roundtrip(tmp_path):
     from transformers import AutoModel
