@@ -6,13 +6,23 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from cardlab.gn_data import MEASURE_KEEP, build_bags, unlabelled_raw_bags
+from cardlab.gn_data import (
+    MEASURE_KEEP,
+    build_bags,
+    measure_vector,
+    unlabelled_raw_bags,
+)
 from cardlab.regions import REGION_NAMES, SharpnessRefs
 
 #: the test set whose photos must never reach the holder adversary's unlabelled pool.
 TEST_SET = "sv01"
 #: the sha256 an unlabelled other-set listing shares with one sv01 photo.
 SHARED_SHA = "sha_shared_with_sv01"
+#: measurements the *dropped* rows of group 8 carry. Deliberately unlike the kept rows'
+#: (sharpness 0.01, px_per_mm 14.0) and sharper than them, so a measurement vector built
+#: from every row of the group must differ from one built from the kept rows only.
+DROPPED_SHARPNESS = 0.9
+DROPPED_PX_PER_MM = 3.5
 
 
 def _row(
@@ -116,8 +126,29 @@ def manifest_fixture() -> pd.DataFrame:
     # group 8: unlabelled other-set card with raw, slab and sv01 tokens.
     add(8, "p8-0", "sv03-008", "sv03", train_only=True, holder="none")
     add(8, "p8-1", "sv03-009", "sv03", tiles=("corner_tl",), train_only=True, holder="none")
-    add(8, "p8-slab", "sv03-008", "sv03", tiles=("corner_tl",), train_only=True, holder="slab")
-    rows.append(_row(8, "p8-sv01", "sv01-003", TEST_SET, "corner_tl", fold=3))
+    add(
+        8,
+        "p8-slab",
+        "sv03-008",
+        "sv03",
+        tiles=("corner_tl",),
+        train_only=True,
+        holder="slab",
+        sharpness=DROPPED_SHARPNESS,
+        px_per_mm=DROPPED_PX_PER_MM,
+    )
+    rows.append(
+        _row(
+            8,
+            "p8-sv01",
+            "sv01-003",
+            TEST_SET,
+            "corner_tl",
+            fold=3,
+            sharpness=DROPPED_SHARPNESS,
+            px_per_mm=DROPPED_PX_PER_MM,
+        )
+    )
     # group 9: unlabelled and ungradable -- the label is the counted reason.
     add(9, "p9-0", "sv01-009", TEST_SET, fold=0, gradable=False)
 
@@ -183,6 +214,31 @@ def test_unlabelled_pool_keeps_only_raw_other_set_tokens():
     bag = pool[0]
     assert bag.grade is None and bag.fold is None and bag.train_only is True
     assert sorted(t.photo_id for t in bag.tokens) == ["p8-0", "p8-0", "p8-1"]
+
+
+def test_unlabelled_pool_measure_uses_kept_rows_only():
+    """The pool bag's measure must not aggregate the rows the pool filtered out.
+
+    Builds the vector from the group's full row set and the pool leaks sv01/slab
+    measurements into the holder adversary; the token filter alone would not stop it.
+    """
+    manifest = manifest_fixture()
+    pool = {bag.group: bag for bag in unlabelled_raw_bags(manifest, refs_fixture(), TEST_SET)}
+    bag = pool[8]
+    rows = manifest[manifest["group"] == 8]
+    kept = rows[(rows["holder"] != "slab") & (rows["card_set_id"] != TEST_SET)]
+    assert len(kept) == 3 and len(rows) == 5   # the fixture has both dropped kinds
+
+    kept_measure = measure_vector(kept)
+    # the fixture must be able to tell the two apart, or the assertion below is vacuous
+    assert not np.array_equal(measure_vector(rows), kept_measure, equal_nan=True)
+
+    np.testing.assert_array_equal(bag.measure, kept_measure)
+    # spot-check the columns the dropped rows would otherwise win (sharpest front view,
+    # sharpest front photo with measurable centering).
+    sharpness = MEASURE_KEEP.index("front__corner_tl__sharpness")
+    assert bag.measure[sharpness] == pytest.approx(0.01)
+    assert bag.measure[MEASURE_KEEP.index("px_per_mm")] == pytest.approx(14.0)
 
 
 def test_null_gradable_is_not_a_token():
