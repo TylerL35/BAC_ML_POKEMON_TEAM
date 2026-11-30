@@ -60,21 +60,31 @@ class TinyBackbone(nn.Module):
 class HfBackbone(nn.Module):
     """A Hugging Face ConvNeXt (DINOv3) as four stage feature maps, strides 4/8/16/32."""
 
-    def __init__(self, model):
+    def __init__(self, model, trainable: bool = False):
         super().__init__()
         self.model = model
+        self.trainable = bool(trainable)
         hidden = getattr(model.config, "hidden_sizes", None)
         if hidden is None:
             hidden = [getattr(model.config, "hidden_size", 768)] * 4
         self.stage_channels = tuple(int(c) for c in hidden)
-        self.model.eval()
-        for parameter in self.model.parameters():
-            parameter.requires_grad_(False)
+        if not self.trainable:
+            self.model.eval()
+            for parameter in self.model.parameters():
+                parameter.requires_grad_(False)
 
-    def train(self, mode: bool = True):  # noqa: D401 - the encoder stays frozen
-        super().train(False)
-        self.model.eval()
+    def train(self, mode: bool = True):  # noqa: D401 - frozen stays frozen, trainable follows
+        if self.trainable:
+            super().train(mode)
+            self.model.train(mode)
+        else:
+            super().train(False)
+            self.model.eval()
         return self
+
+    def save_pretrained(self, path) -> None:
+        """Save the wrapped model so ``AutoModel.from_pretrained(path)`` can reload it."""
+        self.model.save_pretrained(path)
 
     def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
         out = self.model(pixel_values=x, output_hidden_states=True)
@@ -85,11 +95,11 @@ class HfBackbone(nn.Module):
         return list(states[-4:])
 
 
-def hf_backbone(model_name: str) -> HfBackbone:
-    """Load a Hugging Face ConvNeXt as a frozen corner-network backbone."""
+def hf_backbone(model_name: str, trainable: bool = False) -> HfBackbone:
+    """Load a Hugging Face ConvNeXt as a corner-network backbone (frozen by default)."""
     from transformers import AutoModel
 
-    return HfBackbone(AutoModel.from_pretrained(model_name))
+    return HfBackbone(AutoModel.from_pretrained(model_name), trainable=trainable)
 
 
 class CornerNet(nn.Module):
