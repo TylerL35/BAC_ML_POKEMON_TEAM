@@ -363,6 +363,34 @@ def embed(
     typer.echo(f"region vectors: {len(index)} -> {path}")
 
 
+def _pseudo_rows(settings: Settings) -> pd.DataFrame:
+    """Pseudo-labelled real rows with the registration geometry joined in.
+
+    ``measured.parquet`` carries the quality columns but not the quad; the geometry lives
+    in ``registered.parquet`` and is joined here on ``photo_id``.
+    """
+    from cardlab.cornerdata import pseudo_label_rows
+
+    columns = ["photo_id", "local_path", "quad", "holder"]
+    if not settings.measured_path.exists():
+        return pd.DataFrame(columns=columns)
+    measured = pd.read_parquet(settings.measured_path)
+    if settings.registered_path.exists() and "quad_xy" not in measured.columns:
+        registered = pd.read_parquet(settings.registered_path)
+        if "quad_xy" in registered.columns and "photo_id" in registered.columns:
+            measured = measured.merge(
+                registered[["photo_id", "quad_xy"]].drop_duplicates("photo_id"),
+                on="photo_id",
+                how="left",
+            )
+            measured["quad"] = measured["quad_xy"]
+    bench_ids: set[str] = set()
+    sample_path = settings.corner_dir / "bench_sample.parquet"
+    if sample_path.exists():
+        bench_ids = set(pd.read_parquet(sample_path)["photo_id"].astype(str))
+    return pseudo_label_rows(measured, bench_ids, settings.corner_pseudo_quality_min)
+
+
 @app.command()
 def corner_label(seed: int = typer.Option(0, "--seed", help="sampling seed")) -> None:
     """Step 1: sample the real-photo corner benchmark and write the click page."""
@@ -413,24 +441,11 @@ def corner_synth(
     shard_size: int = typer.Option(500, "--shard-size", help="scenes per shard"),
 ) -> None:
     """Step 1: render synthetic corner scenes from real art and write shards."""
-    from cardlab.cornerdata import (
-        backgrounds_from_pseudo,
-        make_pool,
-        pseudo_label_rows,
-        write_shards,
-    )
+    from cardlab.cornerdata import backgrounds_from_pseudo, make_pool, write_shards
 
     settings: Settings = get_settings()
     pool = make_pool(settings)
-    pseudo = pd.DataFrame(columns=["photo_id", "local_path", "quad", "holder"])
-    if settings.measured_path.exists():
-        bench_ids: set[str] = set()
-        sample_path = settings.corner_dir / "bench_sample.parquet"
-        if sample_path.exists():
-            bench_ids = set(pd.read_parquet(sample_path)["photo_id"].astype(str))
-        pseudo = pseudo_label_rows(
-            pd.read_parquet(settings.measured_path), bench_ids, settings.corner_pseudo_quality_min
-        )
+    pseudo = _pseudo_rows(settings)
     rng = np.random.default_rng(seed)
     backgrounds = backgrounds_from_pseudo(pseudo, settings, rng)
     paths = write_shards(
@@ -454,7 +469,6 @@ def corner_train(
     """Step 1: train the corner network from the synthetic shards and pseudo rows."""
     from datetime import datetime, timezone
 
-    from cardlab.cornerdata import pseudo_label_rows
     from cardlab.cornernet import TinyBackbone, hf_backbone
     from cardlab.cornertrain import train_corner
 
@@ -463,15 +477,7 @@ def corner_train(
     if not shards:
         typer.echo(f"no corner shards under {settings.corner_dir / 'synth'}; run `cardlab corner-synth` first")
         raise typer.Exit(1)
-    pseudo = pd.DataFrame(columns=["photo_id", "local_path", "quad", "holder"])
-    if settings.measured_path.exists():
-        bench_ids: set[str] = set()
-        sample_path = settings.corner_dir / "bench_sample.parquet"
-        if sample_path.exists():
-            bench_ids = set(pd.read_parquet(sample_path)["photo_id"].astype(str))
-        pseudo = pseudo_label_rows(
-            pd.read_parquet(settings.measured_path), bench_ids, settings.corner_pseudo_quality_min
-        )
+    pseudo = _pseudo_rows(settings)
     if tiny:
         factory = TinyBackbone
         backbone_name = "tiny"

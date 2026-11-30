@@ -47,15 +47,22 @@ def ssl_crop_table(manifest: pd.DataFrame, test_set_id: str) -> pd.DataFrame:
     if manifest is None or len(manifest) == 0:
         return pd.DataFrame(columns=CROP_COLUMNS)
     frame = manifest
-    if "gradable" in frame.columns:
-        frame = frame[frame["gradable"].fillna(False).astype(bool)]
+    test_shas: set[str] = set()
     if "card_set_id" in frame.columns:
         test = frame["card_set_id"].fillna(test_set_id).astype(str) == str(test_set_id)
-        test_shas = set(frame.loc[test, "sha256"].dropna().astype(str))
-        keep = ~test
-        if test_shas and "sha256" in frame.columns:
-            keep &= ~frame["sha256"].astype(str).isin(test_shas)
-        frame = frame[keep]
+        if "sha256" in frame.columns:
+            # Every test-set sha256 counts, even a non-gradable one: the same photo listed
+            # under another set must not reach training through a gradable duplicate.
+            test_shas = set(frame.loc[test, "sha256"].dropna().astype(str))
+    else:
+        test = pd.Series(False, index=frame.index)
+    if "gradable" in frame.columns:
+        frame = frame[frame["gradable"].fillna(False).astype(bool)]
+    test = test.reindex(frame.index).fillna(False).astype(bool)
+    keep = ~test
+    if test_shas and "sha256" in frame.columns:
+        keep &= ~frame["sha256"].astype(str).isin(test_shas)
+    frame = frame[keep]
     out = frame.copy()
     if "sha256" not in out.columns:
         out["sha256"] = None
@@ -252,6 +259,21 @@ def _to_tensors(views: list[np.ndarray]) -> list[torch.Tensor]:
     return tensors
 
 
+def _region_crop(image: np.ndarray, row: dict, tile_name: str, settings: Settings):
+    """The named region tile from the stored registration, oriented as embeddings see it."""
+    from cardlab.embed import prepare_tile
+    from cardlab.register import from_row
+    from cardlab.regions import cut_regions
+
+    registration = from_row(row)
+    if registration.quad is None:
+        return None
+    for tile in cut_regions(image, registration, settings):
+        if tile.name == tile_name:
+            return prepare_tile(tile)
+    return None
+
+
 def ssl_train(
     crops: pd.DataFrame,
     out_dir: Path,
@@ -271,9 +293,23 @@ def ssl_train(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    registered = {}
+    if settings.registered_path.exists():
+        frame = pd.read_parquet(settings.registered_path)
+        if "photo_id" in frame.columns:
+            registered = {
+                str(row["photo_id"]): row for row in frame.to_dict("records")
+            }
     images: list[np.ndarray] = []
-    for path in crops.get("local_path", pd.Series(dtype=object)).tolist():
-        image = _load_image(path)
+    rows = crops.to_dict("records")
+    for row in rows:
+        image = _load_image(row.get("local_path"))
+        if image is None:
+            continue
+        geometry = registered.get(str(row.get("photo_id")))
+        tile_name = row.get("tile_name")
+        if geometry is not None and isinstance(tile_name, str):
+            image = _region_crop(image, geometry, tile_name, settings)
         if image is not None:
             images.append(image)
     if not images:

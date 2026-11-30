@@ -133,3 +133,9 @@ def test_crop_table_keeps_only_gradable_tiles():
     manifest = manifest_rows([("sv01", "a"), (PAL_ID, "b")])
     manifest.loc[1, "gradable"] = False
     assert ssl_crop_table(manifest, "sv01").empty
+
+
+def test_non_gradable_test_sha_still_excluded():
+    manifest = manifest_rows([("sv01", "sha_a"), (PAL_ID, "sha_a")])
+    manifest.loc[0, "gradable"] = False
+    assert ssl_crop_table(manifest, "sv01").empty

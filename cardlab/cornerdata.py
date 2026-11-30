@@ -338,7 +338,11 @@ def pseudo_label_rows(
     if measured is None or len(measured) == 0:
         return pd.DataFrame({column: pd.Series(dtype=object) for column in columns})
     frame = measured.copy()
-    if "register_quality" not in frame.columns or "identity_score" not in frame.columns:
+    if (
+        "register_quality" not in frame.columns
+        or "identity_score" not in frame.columns
+        or "quad" not in frame.columns
+    ):
         return pd.DataFrame({column: pd.Series(dtype=object) for column in columns})
     quality = pd.to_numeric(frame["register_quality"], errors="coerce").fillna(-1.0)
     method = frame.get("register_method", pd.Series([None] * len(frame))).astype(object)

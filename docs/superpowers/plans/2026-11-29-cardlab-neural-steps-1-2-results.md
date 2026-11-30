@@ -109,7 +109,7 @@ Live training needs ≥ 30,000 non-sv01 crops and was not run.
 
 ## Task 14 — final verification and hand-off
 
-- `pytest -q`: **411 passed** (347 existing + 64 new), 6 m 35 s.
+- `pytest -q`: **412 passed** (347 existing + 65 new), 6 m 38 s.
 - `cardlab --help` lists `corner-label`, `corner-import`, `corner-synth`, `corner-train`,
   `corner-bench`, `cards-sync`, `ssl-train`, `ssl-gate` (plus the existing commands).
 - README "Current results" / "Roadmap" and the design-document table point at this spec
