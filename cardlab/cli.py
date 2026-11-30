@@ -678,6 +678,37 @@ def dataset() -> None:
 
 
 @app.command()
+def gn_cache(
+    workers: int = typer.Option(4, "--workers", help="threads that read photos"),
+) -> None:
+    """GraderNet: cache every bag's photo/reference token images under dataset/gn_cache."""
+    from cardlab.gn_data import build_bags, unlabelled_raw_bags
+    from cardlab.gn_tiles import build_cache
+    from cardlab.regions import SharpnessRefs, build_sharpness_refs
+
+    settings: Settings = get_settings()
+    manifest_path = settings.dataset_dir / "manifest.parquet"
+    if not manifest_path.exists():
+        typer.echo(f"no manifest at {manifest_path}; run `cardlab dataset` first")
+        raise typer.Exit(1)
+    manifest = pd.read_parquet(manifest_path)
+    refs = (
+        SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
+        if settings.sharpness_refs_path.exists()
+        else build_sharpness_refs(manifest, "manifest")
+    )
+    bags, bag_counts = build_bags(manifest, refs)
+    pool = unlabelled_raw_bags(manifest, refs, settings.test_set_id)
+    root = settings.guard_write(settings.dataset_dir / "gn_cache")
+    counts = build_cache([*bags, *pool], settings, root, workers=workers)
+
+    typer.echo(f"bags: {bag_counts['bags']} labelled, {len(pool)} unlabelled")
+    for name in ("photos", "tokens", "missing_photo", "uncuttable", "no_reference"):
+        typer.echo(f"{name}: {counts[name]}")
+    typer.echo(f"cache: {root}")
+
+
+@app.command()
 def train() -> None:
     """Stage 7: train the condition scorer and save the bundle under models/."""
     settings: Settings = get_settings()
