@@ -865,25 +865,10 @@ def _align_nested(nested: dict, table: pd.DataFrame, manifest: pd.DataFrame) -> 
     return aligned
 
 
-@app.command()
-def train_grader(
-    centering: str = typer.Option(
-        "align", "--centering", help="centering features: 'align' (artwork alignment) or 'edge' (borders)"
-    ),
-    tag: str = typer.Option(
-        "", "--tag", help="suffix for the output directory: grader-{version}-{tag}"
-    ),
-) -> None:
-    """Stage 11: train the 8/9/10 grader with network variants and save the bundle."""
-    if centering not in ("edge", "align"):
-        typer.echo(f"unsupported --centering {centering!r}: use 'edge' or 'align'", err=True)
-        raise typer.Exit(2)
-    settings: Settings = get_settings()
+def _grader_nn(settings: Settings, manifest: pd.DataFrame) -> tuple[dict, dict]:
+    """The per-encoder nested outputs and probe sets ``train_grader`` consumes."""
     from cardlab.embed import _load_index, _load_vectors, _model_dir
-    from cardlab.grader import train_grader as _train_grader
     from cardlab.probe import fit_all, nested_outputs, training_table
-
-    manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
 
     nn: dict[str, dict] = {}
     probes: dict = {}
@@ -900,6 +885,27 @@ def train_grader(
         table = training_table(index, manifest)
         nn[name] = _align_nested(nested_outputs(table, vectors, settings), table, manifest)
         probes[name] = fit_all(table, vectors, settings)
+    return nn, probes
+
+
+@app.command()
+def train_grader(
+    centering: str = typer.Option(
+        "align", "--centering", help="centering features: 'align' (artwork alignment) or 'edge' (borders)"
+    ),
+    tag: str = typer.Option(
+        "", "--tag", help="suffix for the output directory: grader-{version}-{tag}"
+    ),
+) -> None:
+    """Stage 11: train the 8/9/10 grader with network variants and save the bundle."""
+    if centering not in ("edge", "align"):
+        typer.echo(f"unsupported --centering {centering!r}: use 'edge' or 'align'", err=True)
+        raise typer.Exit(2)
+    settings: Settings = get_settings()
+    from cardlab.grader import train_grader as _train_grader
+
+    manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
+    nn, probes = _grader_nn(settings, manifest)
 
     if not nn:
         typer.echo("no cached embeddings; training the measure-only grader")
@@ -910,6 +916,137 @@ def train_grader(
     bundle.save(out_dir)
     typer.echo(f"grader: {out_dir}")
     typer.echo(json.dumps(bundle.metrics, indent=2, default=str))
+
+
+def _run_variant(directory: Path) -> str:
+    """The ablation letter of a grader-net run: ``config.json``'s ``variant`` first."""
+    config = directory / "config.json"
+    if config.exists():
+        try:
+            variant = json.loads(config.read_text()).get("variant")
+            if variant:
+                return str(variant)
+        except (OSError, ValueError):
+            pass
+    for part in directory.name.split("-"):
+        if len(part) == 1 and part.upper() in "ABCDEF":
+            return part.upper()
+    return directory.name
+
+
+def _raw_view_metrics(raw: pd.DataFrame) -> dict:
+    """The raw-card number of an ``oof_raw.parquet`` frame, with its n and 95 % CI."""
+    from cardlab.gn_eval import wilson
+
+    if raw.empty:
+        return {"n": 0, "exact": None, "exact_ci": None}
+    grades = raw["grade"].to_numpy(dtype=np.float64)
+    preds = raw["pred"].to_numpy(dtype=np.float64)
+    exact = float(np.mean(preds == grades))
+    lo, hi = wilson(int(round(exact * len(raw))), len(raw))
+    return {"n": int(len(raw)), "exact": exact, "exact_ci": [lo, hi]}
+
+
+def _grader_net_html(report: dict, table: pd.DataFrame) -> str:
+    """A single-file report: ablation table, adoption verdict and confusion tables."""
+    verdict = report.get("adoption") or {}
+    verdict_line = (
+        "ADOPT" if verdict.get("adopt") else (", ".join(verdict.get("failed") or []) or "no verdict")
+    )
+    parts = [
+        "<!doctype html><html><head><meta charset='utf-8'><title>grader-net report</title>",
+        "<style>body{font-family:sans-serif;margin:2em}table{border-collapse:collapse;margin:1em 0}",
+        "th,td{border:1px solid #ccc;padding:.4em .6em;text-align:right}th{background:#f4f4f4}",
+        "</style></head><body>",
+        f"<h1>grader-net report</h1><p>adoption: <strong>{verdict_line}</strong></p>",
+        "<h2>ablation</h2>",
+        table.to_html(),
+    ]
+    headline = report.get("headline")
+    run = report.get("runs", {}).get(headline, {})
+    if run.get("confusion"):
+        confusion = pd.DataFrame(
+            sorted(run["confusion"].items()), columns=["transition", "count"]
+        )
+        parts.extend(["<h2>confusion</h2>", confusion.to_html(index=False)])
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+@app.command()
+def grader_net_report(
+    runs: list[Path] = typer.Option(
+        ..., "--runs", help="grader-net run directory (each holds cv/oof.parquet); repeatable"
+    ),
+) -> None:
+    """GraderNet: score every run, build the ablation table and the adoption verdict."""
+    from cardlab.gn_eval import ablation_table, adopt, compare_shipped, score
+    from cardlab.grader import train_grader as _train_grader
+
+    settings: Settings = get_settings()
+    manifest_path = settings.dataset_dir / "manifest.parquet"
+    if not manifest_path.exists():
+        typer.echo(f"no manifest at {manifest_path}; run `cardlab dataset` first")
+        raise typer.Exit(1)
+
+    run_scores: dict[str, dict] = {}
+    run_oofs: dict[str, pd.DataFrame] = {}
+    raw_cards: dict[str, dict] = {}
+    for directory in runs:
+        directory = Path(directory)
+        oof_path = directory / "cv" / "oof.parquet"
+        if not oof_path.exists():
+            typer.echo(f"no oof.parquet under {directory}/cv", err=True)
+            raise typer.Exit(2)
+        oof = pd.read_parquet(oof_path)
+        variant = _run_variant(directory)
+        run_scores[variant] = score(oof)
+        run_oofs[variant] = oof
+        raw_path = directory / "cv" / "oof_raw.parquet"
+        if raw_path.exists():
+            raw_cards[variant] = _raw_view_metrics(pd.read_parquet(raw_path))
+
+    headline = "A" if "A" in run_scores else next(iter(run_scores))
+
+    comparison = None
+    verdict = None
+    note = None
+    try:
+        manifest = pd.read_parquet(manifest_path)
+        nn, probes = _grader_nn(settings, manifest)
+        bundle = _train_grader(manifest, settings, nn=nn, probes=probes)
+        if bundle.heldout is not None and len(bundle.heldout):
+            heldout = bundle.heldout.copy()
+            oof_dtype = run_oofs[headline]["group"].dtype
+            if str(heldout["group"].dtype) != str(oof_dtype):
+                heldout["group"] = heldout["group"].astype(oof_dtype)
+            comparison = compare_shipped(run_oofs[headline], heldout)
+            ok, failed = adopt(run_scores[headline], comparison)
+            verdict = {"adopt": ok, "failed": failed, "headline": headline}
+            typer.echo("ADOPT" if ok else (", ".join(failed) or "DO NOT ADOPT"))
+    except Exception as error:  # noqa: BLE001 - the report must survive a missing encoder cache
+        note = f"compare_shipped skipped: {error}"
+        typer.echo(note, err=True)
+
+    table = ablation_table(run_scores)
+    report = {
+        "headline": headline,
+        "runs": run_scores,
+        "ablation": table.reset_index().rename(columns={"index": "run"}).to_dict("records"),
+        "compare_shipped": comparison,
+        "adoption": verdict,
+        "raw_cards": raw_cards,
+    }
+    if note:
+        report["note"] = note
+
+    out_json = settings.guard_write(settings.dataset_dir / "grader_net_report.json")
+    out_html = settings.guard_write(settings.dataset_dir / "grader_net_report.html")
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(report, indent=2, default=str))
+    out_html.write_text(_grader_net_html(report, table))
+    typer.echo(f"report: {out_json}")
+    typer.echo(f"report: {out_html}")
 
 
 def _read_photo(path: str) -> np.ndarray | None:

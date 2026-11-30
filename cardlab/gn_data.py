@@ -38,6 +38,7 @@ __all__ = [
     "MEASURE_KEEP",
     "build_bags",
     "measure_vector",
+    "raw_view",
     "unlabelled_raw_bags",
 ]
 
@@ -302,6 +303,29 @@ def build_bags(
         bags.append(_bag(group, rows, tokens, grade, centering))
         counts["bags"] += 1
     return bags, counts
+
+
+def raw_view(bag: Bag) -> Bag | None:
+    """The bag's non-slab tokens only, or ``None`` when it has none.
+
+    Raw-card scoring re-predicts a bag with only its non-slab photos (spec §4.4): a
+    bag whose photos are all slab has no raw view and is counted -- never scored as
+    raw -- by the caller. The group bookkeeping and the measurement vector (a
+    group-level aggregate) are carried over unchanged.
+    """
+    tokens = [token for token in bag.tokens if str(token.holder) != _SLAB]
+    if not tokens:
+        return None
+    return Bag(
+        group=bag.group,
+        card_id=bag.card_id,
+        card_set_id=bag.card_set_id,
+        grade=bag.grade,
+        fold=bag.fold,
+        train_only=bag.train_only,
+        tokens=tokens,
+        measure=bag.measure,
+    )
 
 
 def unlabelled_raw_bags(
