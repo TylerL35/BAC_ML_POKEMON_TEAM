@@ -91,7 +91,21 @@ Waiting on eBay keys and the owner's run. No live calls were made in this sessio
 Code: `sources.rematch_card`, `ingest` re-matching (`match_confidence="rematched"`),
 `dataset` frozen `splits_frozen.json`, `train_only`/`<NA>` folds,
 `find_cross_set_leaks`, `always9_baseline`; tests `tests/cardlab/test_dataset_neural.py`.
-Live freeze/copy/rebuild was not run in this session (no stage-2 data root here).
+
+### Step 5 — frozen split (done before any re-processing, 2026-12-01)
+
+| Item | Value |
+|---|---|
+| source | `<data root>/cardlab/dataset/splits.json` (stage-2 run, 2026-11-18 08:07) |
+| frozen copy | `<data root>/cardlab/dataset/splits_frozen.json` |
+| sha256 (identical for both) | `aa93a1385fb923ff892cff6d7befbff3b6ce4a0a8c5a4d510e6b0ccf707dd3ac` |
+| cards in scope | 93 |
+| fold sizes (folds 0–4) | **19 / 19 / 19 / 18 / 18** — matches the expected 19/19/19/18/18 |
+
+The frozen file is a byte-for-byte copy, taken **before** any `ingest` / `process` /
+`dataset` re-run, so `dataset.run` will read it instead of rebuilding from first-seen
+row order. Rebuild (Step 6) still pending; `process` / `dataset` must not run before
+this file exists, and it does.
 
 ## Task 12 — `embed --model-path`
 
