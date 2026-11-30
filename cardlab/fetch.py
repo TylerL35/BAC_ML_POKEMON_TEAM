@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,9 +87,15 @@ def _read_log(settings: Settings) -> pd.DataFrame:
 
 
 def _write_log(log: pd.DataFrame, settings: Settings) -> None:
+    """Write the log atomically: a kill mid-write keeps the previous log readable."""
     path = settings.guard_write(settings.fetch_log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    log.to_parquet(path, index=False)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        log.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _already_ok(log: pd.DataFrame) -> set[str]:
