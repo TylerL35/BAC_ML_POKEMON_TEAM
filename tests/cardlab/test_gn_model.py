@@ -188,6 +188,31 @@ def test_missing_reference_is_flagged_not_learned_from():
     assert torch.allclose(a, net(batch)["logits"])
 
 
+def test_missing_reference_zeroes_the_difference_channel():
+    # The token MLP input is ``[f_p, f_p - f_r]``. A missing reference means "no difference
+    # signal", so the channel must be exactly 0 — not ``f_p``, which would read as the
+    # largest possible difference between photo and reference.
+    net = GraderNet(TinyBackbone(), VARIANTS["A"], 5).eval()
+    batch = tiny_batch(bags=1, tokens=[2], measure=5)
+    batch["ref_available"] = torch.tensor([0.0, 1.0])
+    captured = {}
+
+    def grab(_module, args, _output):
+        captured["token_in"] = args[0].detach()
+
+    handle = net.token_mlp[0].register_forward_hook(grab)
+    try:
+        net(batch)
+    finally:
+        handle.remove()
+
+    token_in = captured["token_in"]
+    d = net.encoder_dim
+    assert token_in.shape == (2, 2 * d)
+    assert torch.count_nonzero(token_in[0, d:]) == 0  # ref_available = 0 → zero diff channel
+    assert torch.count_nonzero(token_in[1, d:]) > 0  # ref_available = 1 → a real difference
+
+
 # ---------------------------------------------------------------- CORN head and loss
 
 

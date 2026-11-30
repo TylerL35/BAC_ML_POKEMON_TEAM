@@ -185,10 +185,12 @@ class GraderNet(nn.Module):
 
         if self.cfg.use_reference:
             f_r = self._mean_by_token(self._image_features(batch["ref"]), img_token, n_tokens)
-            # A missing reference arrives as a grey placeholder: zeroing its feature leaves
-            # ``f_p - f_r == f_p``, and ``ref_available``/``ref_aligned`` carry the signal.
-            f_r = f_r * batch["ref_available"].to(f_r.dtype).reshape(-1, 1)
-            token_in = torch.cat([f_p, f_p - f_r], dim=1)
+            # A token without a reference has no difference signal, so its difference channel
+            # is zeroed: ``f_p - f_r -> 0``, never ``f_p`` (which would read as the photo
+            # differing wholly from the reference). ``ref_available``/``ref_aligned`` still
+            # tell the head that the comparison is missing, without leaking the placeholder.
+            available = batch["ref_available"].to(f_p.dtype).to(f_p.device).reshape(-1, 1)
+            token_in = torch.cat([f_p, (f_p - f_r) * available], dim=1)
         else:
             token_in = f_p
 
