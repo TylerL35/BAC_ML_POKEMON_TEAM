@@ -49,6 +49,9 @@ HEADERS = {"User-Agent": "cardlab/0.1 (condition corpus factory; python-httpx)"}
 # Kept as the default floor; the live value comes from ``free_space_min_gib``.
 FREE_SPACE_MIN_BYTES = 5 * 1024**3
 
+# Checkpoint the log every this many URLs, so a killed run keeps what it downloaded.
+FETCH_CHUNK_SIZE = 500
+
 
 def fetch_min_free_bytes(settings: Settings) -> int:
     """The disk floor in bytes, from ``settings.free_space_min_gib``."""
@@ -185,9 +188,12 @@ async def _fetch_photo(
     return row
 
 
-async def _fetch_all(urls: list[str], settings: Settings) -> list[dict]:
+async def _fetch_all(
+    urls: list[str], settings: Settings, disk_guard: "_DiskGuard | None" = None
+) -> list[dict]:
     sem = asyncio.Semaphore(settings.download_concurrency)
-    disk_guard = _DiskGuard(settings.photos_dir, fetch_min_free_bytes(settings))
+    if disk_guard is None:
+        disk_guard = _DiskGuard(settings.photos_dir, fetch_min_free_bytes(settings))
     async with httpx.AsyncClient(timeout=30, follow_redirects=True, headers=HEADERS) as client:
         return await asyncio.gather(
             *(_fetch_photo(client, sem, url, settings, disk_guard) for url in urls)
@@ -198,6 +204,9 @@ def fetch_urls(urls: Iterable[str], settings: Settings) -> pd.DataFrame:
     """Download each URL not already `ok`, then return the whole fetch log.
 
     `status` is `"ok"`, `"http_<code>"`, `"not_image"`, `"zero_bytes"` or `"error"`.
+
+    URLs are fetched in chunks of `FETCH_CHUNK_SIZE` and the log is written after each
+    chunk, so a run killed part-way keeps the rows (and photos) of every finished chunk.
     """
     wanted = list(dict.fromkeys(url for url in urls if isinstance(url, str) and url))
     log = _read_log(settings)
@@ -205,10 +214,16 @@ def fetch_urls(urls: Iterable[str], settings: Settings) -> pd.DataFrame:
     todo = [url for url in wanted if url not in done]
     if todo:
         settings.guard_write(settings.photos_dir).mkdir(parents=True, exist_ok=True)
-        rows = pd.DataFrame(asyncio.run(_fetch_all(todo, settings)), columns=FETCH_LOG_COLUMNS)
-        log = pd.concat([log, rows], ignore_index=True)
-        log = log.drop_duplicates(subset="url", keep="last").reset_index(drop=True)
-        _write_log(log, settings)
+        disk_guard = _DiskGuard(settings.photos_dir, fetch_min_free_bytes(settings))
+        for start in range(0, len(todo), FETCH_CHUNK_SIZE):
+            chunk = todo[start : start + FETCH_CHUNK_SIZE]
+            rows = pd.DataFrame(
+                asyncio.run(_fetch_all(chunk, settings, disk_guard)),
+                columns=FETCH_LOG_COLUMNS,
+            )
+            log = pd.concat([log, rows], ignore_index=True)
+            log = log.drop_duplicates(subset="url", keep="last").reset_index(drop=True)
+            _write_log(log, settings)
     return log
 
 
