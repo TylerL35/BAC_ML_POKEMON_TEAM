@@ -319,16 +319,33 @@ def _plausible_borders(
     return 0.0 <= lr <= 1.0 and 0.0 <= tb <= 1.0
 
 
+def _back_alignments(
+    photo_canon: np.ndarray,
+    ref_canon: np.ndarray,
+    frame_mm: tuple[float, float, float, float],
+) -> tuple[Alignment, Alignment]:
+    """Align ``photo_canon`` to a back reference as-is and rotated 180 degrees.
+
+    A back photo can arrive upside down, so both orientations are tried. The pair
+    is ``(as_is, flipped)``; the caller picks the better one.
+    """
+    as_is = align_to_reference(photo_canon, ref_canon, frame_mm)
+    flipped_img = cv2.rotate(photo_canon, cv2.ROTATE_180)
+    return as_is, align_to_reference(flipped_img, ref_canon, frame_mm)
+
+
 def _photo_is_a_back(photo_canon: np.ndarray, refs, align_min: float) -> bool:
     """True when the back reference explains ``photo_canon`` at ``align_min`` or better.
 
     The edge fallback's last guard: a card back registered as a front still has
-    plausible printed borders, but the back reference matches it confidently.
+    plausible printed borders, but the back reference matches it confidently in
+    either orientation -- as-is or rotated 180 degrees, exactly as the back path of
+    :func:`measure_centering` does.
     """
     if refs.back_canon is None or refs.back_frame_mm is None:
         return False
-    back = align_to_reference(photo_canon, refs.back_canon, refs.back_frame_mm)
-    return back.confidence >= align_min
+    as_is, flipped = _back_alignments(photo_canon, refs.back_canon, refs.back_frame_mm)
+    return as_is.confidence >= align_min or flipped.confidence >= align_min
 
 
 def measure_centering(
@@ -399,9 +416,7 @@ def measure_centering(
     else:
         ref_canon = refs.back_canon
         frame_mm = refs.back_frame_mm
-        as_is = align_to_reference(photo_canon, ref_canon, frame_mm)
-        flipped_img = cv2.rotate(photo_canon, cv2.ROTATE_180)
-        flipped = align_to_reference(flipped_img, ref_canon, frame_mm)
+        as_is, flipped = _back_alignments(photo_canon, ref_canon, frame_mm)
         if flipped.confidence > as_is.confidence:
             alignment, rot180 = flipped, True
         else:

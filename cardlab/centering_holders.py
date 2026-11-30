@@ -12,8 +12,8 @@ card-known; the caller filters it) to one row per holder:
   on the holder's rows through :mod:`cardlab.centering_check`'s definition.
 
 ``suggest_align_min_by_holder`` turns each holder's wrong-card p99 into a suggested
-``centering_align_min_by_holder`` entry: ``ceil(100 * p99) / 100 + 0.03``, never above
-today's 0.50. It only suggests -- config is edited by hand, after the owner agrees.
+``centering_align_min_by_holder`` entry: ``ceil(100 * p99) / 100 + 0.03``, clamped to
+[0.40, 0.50]. It only suggests -- config is edited by hand, after the owner agrees.
 """
 from __future__ import annotations
 
@@ -39,6 +39,8 @@ HOLDER_COLUMNS = [
 
 #: today's threshold: a suggestion is never stricter than this.
 _MAX_ALIGN_MIN = 0.50
+#: the floor the plan sets: a suggestion never drops below this either.
+_MIN_ALIGN_MIN = 0.40
 #: headroom over the wrong-card p99, so the threshold is not a round-number cliff.
 _SUGGEST_MARGIN = 0.03
 
@@ -154,7 +156,7 @@ def centering_by_holder(
 def suggest_align_min_by_holder(
     wrong: Mapping[str, float | np.ndarray],
 ) -> dict[str, float]:
-    """Per holder ``ceil(100 * p99) / 100 + 0.03``, clamped to at most today's 0.50.
+    """Per holder ``ceil(100 * p99) / 100 + 0.03``, clamped to [0.40, 0.50].
 
     Each value is either a holder's array of wrong-card confidences (its p99 is
     taken here) or an already computed p99. A holder with no samples keeps 0.50.
@@ -163,7 +165,6 @@ def suggest_align_min_by_holder(
     for holder, values in wrong.items():
         array = np.asarray(values, dtype=float).reshape(-1)
         p99 = float(np.percentile(array, 99)) if array.size else _MAX_ALIGN_MIN
-        out[str(holder)] = float(
-            min(_MAX_ALIGN_MIN, max(0.0, np.ceil(100.0 * p99) / 100.0 + _SUGGEST_MARGIN))
-        )
+        raw = np.ceil(100.0 * p99) / 100.0 + _SUGGEST_MARGIN
+        out[str(holder)] = float(min(_MAX_ALIGN_MIN, max(_MIN_ALIGN_MIN, round(raw, 2))))
     return out

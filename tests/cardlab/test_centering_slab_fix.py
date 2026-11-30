@@ -7,7 +7,9 @@ the front one. ``centering_by_holder`` reports coverage and PSA 10 outliers per 
 and ``centering-check --calibrate --by-holder`` suggests one threshold per holder.
 """
 import json
+from dataclasses import replace
 
+import cv2
 import numpy as np
 import pandas as pd
 import pytest
@@ -126,6 +128,16 @@ def test_plausible_edge_still_measures(monkeypatch, front_photo_failing_align):
     assert r.method == "edge" and 0 < r.lr < 1
 
 
+def test_edge_rejected_when_back_is_upside_down(back_photo_labelled_front):
+    """The guard tries both back orientations, as the back path does."""
+    img, reg, card_ref, refs, s = back_photo_labelled_front
+    upside_down = replace(
+        refs, back_canon=cv2.rotate(refs.back_canon, cv2.ROTATE_180)
+    )
+    r = measure_centering(img, reg, card_ref, upside_down, s)
+    assert r.method != "edge" and r.reason == "implausible_edge"
+
+
 def test_plausible_edge_still_measures_without_a_back_reference(monkeypatch, front_photo_failing_align):
     """No back reference means no way to tell it is a back, so a plausible edge stands."""
     img, reg, card_ref, refs, s = front_photo_failing_align
@@ -175,13 +187,18 @@ def test_centering_by_holder_uses_label_type_schema():
 
 
 def test_suggest_threshold_by_holder():
-    assert suggest_align_min_by_holder({"slab": 0.355, "sleeve": 0.49}) == {"slab": 0.39, "sleeve": 0.50}
+    """0.355 would suggest 0.39, so the clamp lifts it to the 0.40 floor."""
+    assert suggest_align_min_by_holder({"slab": 0.355, "sleeve": 0.49}) == {"slab": 0.40, "sleeve": 0.50}
+
+
+def test_suggest_threshold_by_holder_clamp_does_not_bind():
+    assert suggest_align_min_by_holder({"slab": 0.40}) == {"slab": 0.43}
 
 
 def test_suggest_threshold_by_holder_takes_samples():
     """A holder's samples get the brief's arithmetic: ceil(100 * p99) / 100 + 0.03."""
     wrong = {"slab": np.full(100, 0.22), "sleeve": np.asarray([])}
-    assert suggest_align_min_by_holder(wrong) == {"slab": 0.25, "sleeve": 0.50}
+    assert suggest_align_min_by_holder(wrong) == {"slab": 0.40, "sleeve": 0.50}
 
 
 # ---------------------------------------------------------------------------
