@@ -296,6 +296,41 @@ class CenteringResult:
         }
 
 
+def _plausible_borders(
+    borders_mm: tuple[float, float, float, float],
+    frame_mm: tuple[float, float, float, float],
+    settings,
+) -> bool:
+    """The measurement plausibility checks the align and edge paths share.
+
+    Every border is a real distance (> 0.1 mm), every border sits within
+    ``settings.centering_max_shift_mm`` of the reference's frame, and both ratios
+    are fractions in [0, 1].
+    """
+    if len(borders_mm) != 4 or any(not np.isfinite(b) or b <= 0.1 for b in borders_mm):
+        return False
+    if any(
+        abs(b - n) > settings.centering_max_shift_mm
+        for b, n in zip(borders_mm, frame_mm)
+    ):
+        return False
+    lr = borders_mm[0] / (borders_mm[0] + borders_mm[1])
+    tb = borders_mm[2] / (borders_mm[2] + borders_mm[3])
+    return 0.0 <= lr <= 1.0 and 0.0 <= tb <= 1.0
+
+
+def _photo_is_a_back(photo_canon: np.ndarray, refs, align_min: float) -> bool:
+    """True when the back reference explains ``photo_canon`` at ``align_min`` or better.
+
+    The edge fallback's last guard: a card back registered as a front still has
+    plausible printed borders, but the back reference matches it confidently.
+    """
+    if refs.back_canon is None or refs.back_frame_mm is None:
+        return False
+    back = align_to_reference(photo_canon, refs.back_canon, refs.back_frame_mm)
+    return back.confidence >= align_min
+
+
 def measure_centering(
     img: np.ndarray,
     reg,
@@ -373,21 +408,20 @@ def measure_centering(
             alignment, rot180 = as_is, False
 
     confidence = alignment.confidence
+    align_min = settings.centering_align_min_by_holder.get(
+        reg.holder, settings.centering_align_min
+    )
 
     # 6-7. The alignment must be confident, plausible and inside the card.
     reason = None
     borders_mm = None
-    if confidence < settings.centering_align_min:
+    if confidence < align_min:
         reason = "low_alignment"
     else:
         borders_mm = borders_from_alignment(alignment, frame_mm)
         if (
             abs(alignment.scale - 1.0) > settings.centering_max_scale_dev
-            or any(
-                abs(b - n) > settings.centering_max_shift_mm
-                for b, n in zip(borders_mm, frame_mm)
-            )
-            or any(b <= 0.1 for b in borders_mm)
+            or not _plausible_borders(borders_mm, frame_mm, settings)
         ):
             reason = "implausible_shift"
 
@@ -406,7 +440,9 @@ def measure_centering(
             rot180=rot180,
         )
 
-    # 8. Fallback: the edge line search, only for a definite front photo.
+    # 8. Fallback: the edge line search, only for a definite front photo. Its result
+    # must clear the same plausibility checks as the align path, and the photo must
+    # not be one the back reference explains confidently (a back labelled a front).
     if (
         reason in ("low_alignment", "implausible_shift")
         and settings.centering_fallback
@@ -416,17 +452,25 @@ def measure_centering(
             img, reg, refs.front_frame_mm
         )
         if edge_borders is not None:
-            lr = edge_borders[0] / (edge_borders[0] + edge_borders[1])
-            tb = edge_borders[2] / (edge_borders[2] + edge_borders[3])
+            plausible = _plausible_borders(edge_borders, refs.front_frame_mm, settings)
+            if plausible and not _photo_is_a_back(photo_canon, refs, align_min):
+                lr = edge_borders[0] / (edge_borders[0] + edge_borders[1])
+                tb = edge_borders[2] / (edge_borders[2] + edge_borders[3])
+                return result(
+                    side=side,
+                    lr=lr,
+                    tb=tb,
+                    borders_mm=edge_borders,
+                    method="edge",
+                    confidence=min_inlier_frac,
+                    reason=None,
+                    affine=None,
+                    rot180=False,
+                )
             return result(
                 side=side,
-                lr=lr,
-                tb=tb,
-                borders_mm=edge_borders,
-                method="edge",
+                reason="implausible_edge",
                 confidence=min_inlier_frac,
-                reason=None,
-                affine=None,
                 rot180=False,
             )
 

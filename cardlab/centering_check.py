@@ -18,8 +18,9 @@ these definitions (verbatim from the brief):
 ``wrong_card_confidences`` aligns sampled eligible registered fronts against random
 *other* card references (the ``--calibrate`` signal), ``suggest_align_min`` turns
 the wrong-card p99 into the smallest sensible ``centering_align_min``, and ``run``
-writes ``dataset/centering_check.json`` plus ``dataset/centering_check.html``. The
-existing stage 2 ``centering_audit.html`` is never touched.
+writes ``dataset/centering_check.json``, ``dataset/centering_by_holder.json`` and
+``dataset/centering_check.html``. The existing stage 2 ``centering_audit.html`` is
+never touched.
 """
 from __future__ import annotations
 
@@ -47,7 +48,15 @@ from cardlab.config import Settings
 from cardlab.pristine import PristineRef
 from cardlab.register import from_row
 
-__all__ = ["run", "suggest_align_min", "summarize", "wrong_card_confidences"]
+__all__ = [
+    "eligible_holders",
+    "psa10_target",
+    "psa_listings",
+    "run",
+    "suggest_align_min",
+    "summarize",
+    "wrong_card_confidences",
+]
 
 #: the PSA grades the report separates and the wrong-card calibration covers.
 _PSA_GRADES = (8, 9, 10)
@@ -192,15 +201,20 @@ def _front_choice(group: pd.DataFrame) -> str | None:
 
 
 def _listing_rows(frame: pd.DataFrame, eligible: pd.Series) -> pd.DataFrame:
-    """One row per ``item_id``: its ``off``, PSA grade, chosen front photo and lr/tb."""
+    """One row per listing: its ``off``, PSA grade, chosen front photo and lr/tb.
+
+    The listing key is ``item_id`` when the frame has one, else ``photo_id`` (a photo
+    without a listing is its own listing); the output column is always ``item_id``.
+    """
     columns = ["item_id", "off", "grade", "grader_upper", "chosen_photo_id", "front_lr", "front_tb"]
-    item = _series(frame, "item_id")
+    key = "item_id" if "item_id" in frame.columns else "photo_id" if "photo_id" in frame.columns else None
+    item = _series(frame, key) if key is not None else None
     if item is None:
         return pd.DataFrame(columns=columns)
 
     rows: list[dict] = []
     subset = frame.loc[eligible & item.notna()]
-    for item_id, group in subset.groupby("item_id", sort=False):
+    for item_id, group in subset.groupby(key, sort=False):
         values = listing_centering(group)
         front_lr, front_tb = values["front_lr"], values["front_tb"]
         if np.isfinite(front_lr) and np.isfinite(front_tb):
@@ -231,6 +245,32 @@ def _listing_rows(frame: pd.DataFrame, eligible: pd.Series) -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows, columns=columns)
+
+
+def psa_listings(frame: pd.DataFrame, eligible: pd.Series) -> pd.DataFrame:
+    """The report's PSA listing table: one row per listing, PSA-graded 8, 9 or 10.
+
+    This is the one definition of the PSA targets: :func:`summarize` and
+    :func:`cardlab.centering_holders.centering_by_holder` both reduce it.
+    """
+    listings = _listing_rows(frame, eligible)
+    psa = listings.loc[listings["grader_upper"] == "PSA"]
+    return psa.loc[psa["grade"].isin(_PSA_GRADES)]
+
+
+def psa10_target(psa: pd.DataFrame) -> tuple[int, float]:
+    """``(n_psa10, psa10_worse_than_60)`` from :func:`psa_listings`.
+
+    Only PSA 10 listings with a measured front count; ``psa10_worse_than_60`` is the
+    share of those whose ``off`` exceeds 0.10 (worse than 60/40), and 0.0 without any.
+    """
+    off = pd.to_numeric(psa["off"], errors="coerce") if "off" in psa.columns else pd.Series(dtype=float)
+    grade = pd.to_numeric(psa["grade"], errors="coerce") if "grade" in psa.columns else pd.Series(dtype=float)
+    measured = np.isfinite(off)
+    tens = measured & (grade == 10)
+    n_psa10 = int(tens.sum())
+    worse = float((off[tens] > 0.10).mean()) if n_psa10 else 0.0
+    return n_psa10, worse
 
 
 # ---------------------------------------------------------------------------
@@ -273,18 +313,11 @@ def summarize(measured: pd.DataFrame, settings: Settings) -> dict:
             for key, value in method[measured_mask].dropna().astype(str).value_counts().items()
         }
 
-    listings = _listing_rows(frame, eligible)
-    psa = listings.loc[listings["grader_upper"] == "PSA"]
-    psa = psa.loc[psa["grade"].isin(_PSA_GRADES)]
+    psa = psa_listings(frame, eligible)
+    n_psa10, psa10_worse_than_60 = psa10_target(psa)
     psa_measured = psa.loc[np.isfinite(pd.to_numeric(psa["off"], errors="coerce"))]
     off_num = pd.to_numeric(psa_measured["off"], errors="coerce")
     grade_num = pd.to_numeric(psa_measured["grade"], errors="coerce")
-
-    n_psa10 = int((grade_num == 10).sum())
-    if n_psa10:
-        psa10_worse_than_60 = float((off_num[grade_num == 10] > 0.10).mean())
-    else:
-        psa10_worse_than_60 = 0.0
 
     median_off_by_grade: dict[int, float] = {}
     for grade in _PSA_GRADES:
@@ -374,15 +407,8 @@ def _read_image(local_path: object) -> np.ndarray | None:
     return cv2.imdecode(data, cv2.IMREAD_COLOR)
 
 
-def _sample_confidences(
-    measured: pd.DataFrame,
-    card_refs: dict[str, PristineRef],
-    refs: CenteringRefs,
-    settings: Settings,
-    n: int,
-    seed: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """``(wrong_card, right_card)`` confidences for the same sampled eligible fronts."""
+def _front_candidates(measured: pd.DataFrame, settings: Settings) -> pd.DataFrame:
+    """The eligible, registered fronts the calibration samples from."""
     frame = recenter._geometry_frame(measured, settings).reset_index(drop=True)
     eligible = _eligible_mask(frame, settings)
     is_back = _series(frame, "is_back")
@@ -391,8 +417,38 @@ def _sample_confidences(
 
     quad = _series(frame, "quad_xy")
     registered = quad.notna().reset_index(drop=True) if quad is not None else pd.Series([False] * len(frame))
+    return frame.loc[(front & registered).reset_index(drop=True)].reset_index(drop=True)
 
-    candidates = frame.loc[(front & registered).reset_index(drop=True)].reset_index(drop=True)
+
+def eligible_holders(measured: pd.DataFrame, settings: Settings) -> list[str]:
+    """The distinct holders among the calibration's eligible registered fronts, sorted."""
+    candidates = _front_candidates(measured, settings)
+    if "holder" not in candidates.columns or candidates.empty:
+        return []
+    return sorted(candidates["holder"].dropna().astype(str).unique())
+
+
+def _sample_confidences(
+    measured: pd.DataFrame,
+    card_refs: dict[str, PristineRef],
+    refs: CenteringRefs,
+    settings: Settings,
+    n: int,
+    seed: int,
+    holder: str | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(wrong_card, right_card)`` confidences for the same sampled eligible fronts.
+
+    ``holder`` restricts the sample to that holder, so calibration can be read per
+    holder; ``None`` samples every eligible front (today's behaviour).
+    """
+    candidates = _front_candidates(measured, settings)
+    if holder is not None:
+        if "holder" not in candidates.columns:
+            candidates = candidates.iloc[0:0]
+        else:
+            candidates = candidates.loc[candidates["holder"].astype(str) == str(holder)]
+        candidates = candidates.reset_index(drop=True)
     if candidates.empty:
         return np.asarray([], dtype=float), np.asarray([], dtype=float)
 
@@ -541,12 +597,36 @@ def _figures(entries: list[dict]) -> str:
     return f'<div class="grid">{"".join(figures)}</div>'
 
 
+def _holder_table(holders: pd.DataFrame) -> str:
+    """The per-holder coverage/outlier table, as plain HTML."""
+    if holders is None or holders.empty:
+        return '<p class="note">none</p>'
+    head = "".join(f"<th>{html.escape(str(column))}</th>" for column in holders.columns)
+    body: list[str] = []
+    for record in holders.to_dict("records"):
+        cells: list[str] = []
+        for column in holders.columns:
+            value = record[column]
+            if isinstance(value, (int, np.integer)):
+                cells.append(f"<td>{int(value)}</td>")
+            elif isinstance(value, (float, np.floating)):
+                cells.append(f"<td>{float(value):.3f}</td>")
+            else:
+                cells.append(f"<td>{html.escape(str(value))}</td>")
+        body.append(f"<tr>{''.join(cells)}</tr>")
+    return (
+        '<table class="holders"><thead><tr>'
+        f"{head}</tr></thead><tbody>{''.join(body)}</tbody></table>"
+    )
+
+
 def _render_html(
     measured: pd.DataFrame,
     settings: Settings,
     summary: dict,
     n: int,
     seed: int,
+    holders: pd.DataFrame | None = None,
 ) -> str:
     frame = recenter._geometry_frame(measured, settings).reset_index(drop=True)
     eligible = _eligible_mask(frame, settings)
@@ -577,12 +657,8 @@ def _render_html(
                 reason_sections.append((reason_name, entries))
 
     # Every PSA 10 listing worse than 60/40 (capped at 100), drawn on its chosen photo.
-    listings = _listing_rows(frame, eligible)
-    bad = listings.loc[
-        (listings["grader_upper"] == "PSA")
-        & (listings["grade"] == 10)
-        & (listings["off"] > 0.10)
-    ]
+    bad = psa_listings(frame, eligible)
+    bad = bad.loc[(bad["grade"] == 10) & (bad["off"] > 0.10)]
     by_photo = (
         frame.set_index(frame["photo_id"].astype(str))
         if "photo_id" in frame.columns
@@ -606,6 +682,7 @@ def _render_html(
 
     sections: list[str] = [
         "<h2>Targets</h2>" + _targets_table(summary["targets"]),
+        "<h2>By holder</h2>" + _holder_table(holders),
         f"<h2>Measured fronts ({len(front_entries)})</h2>" + _figures(front_entries),
         f"<h2>Measured backs ({len(back_entries)})</h2>" + _figures(back_entries),
     ]
@@ -658,10 +735,13 @@ def _json_safe(value):
 
 
 def run(settings: Settings, n: int = 50, seed: int = 0) -> tuple[Path, dict]:
-    """Write ``dataset/centering_check.json`` and ``.html``; return ``(html path, summary)``.
+    """Write ``dataset/centering_check.json``, ``centering_by_holder.json`` and ``.html``.
 
-    ``centering_audit.html`` (the stage 2 report) is never touched.
+    Returns ``(html path, summary)``. ``centering_audit.html`` (the stage 2 report) is
+    never touched.
     """
+    from cardlab.centering_holders import centering_by_holder
+
     measured = pd.read_parquet(settings.measured_path)
     refs = load_centering_refs(settings)
     if refs is None:
@@ -669,6 +749,10 @@ def run(settings: Settings, n: int = 50, seed: int = 0) -> tuple[Path, dict]:
     card_refs = pipeline._load_pristine_refs(measured, settings)
 
     summary = summarize(measured, settings)
+    eligible_frame = measured.reset_index(drop=True)
+    holders = centering_by_holder(
+        eligible_frame.loc[_eligible_mask(eligible_frame, settings)]
+    )
     payload = {
         **summary,
         "precision_check_align": precision_check_align(30),
@@ -681,6 +765,13 @@ def run(settings: Settings, n: int = 50, seed: int = 0) -> tuple[Path, dict]:
     json_path = settings.guard_write(settings.dataset_dir / "centering_check.json")
     json_path.write_text(json.dumps(_json_safe(payload), indent=2, sort_keys=True) + "\n")
 
+    holder_path = settings.guard_write(settings.dataset_dir / "centering_by_holder.json")
+    holder_path.write_text(
+        json.dumps(_json_safe(holders.to_dict("records")), indent=2, sort_keys=True) + "\n"
+    )
+
     html_path = settings.guard_write(settings.dataset_dir / "centering_check.html")
-    html_path.write_text(_render_html(measured, settings, summary, n, seed), encoding="utf-8")
+    html_path.write_text(
+        _render_html(measured, settings, summary, n, seed, holders), encoding="utf-8"
+    )
     return html_path, summary

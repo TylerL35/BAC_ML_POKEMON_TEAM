@@ -164,6 +164,7 @@ class Settings(BaseSettings):
 
     # stage 3: centering measurement
     centering_align_min: float = 0.5
+    centering_align_min_by_holder: dict[str, float] = {}
     centering_max_shift_mm: float = 3.0
     centering_max_scale_dev: float = 0.04
     centering_fallback: bool = True
