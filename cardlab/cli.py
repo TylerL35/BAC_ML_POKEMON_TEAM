@@ -36,7 +36,7 @@ from cardlab.centering_audit import run_centering_audit
 from cardlab.dataset import physical_groups
 from cardlab.dataset import run as dataset_run
 from cardlab.fetch import candidate_urls, fetch_pristine, fetch_urls
-from cardlab.grader import GraderBundle
+from cardlab.grader import GRADES, GraderBundle
 from cardlab.ingest import run as ingest_run
 from cardlab.pristine import load_pristine
 from cardlab.qc import write_qc
@@ -947,6 +947,62 @@ def _raw_view_metrics(raw: pd.DataFrame) -> dict:
     return {"n": int(len(raw)), "exact": exact, "exact_ci": [lo, hi]}
 
 
+def _pictures_per_kind(n: int) -> int:
+    """Correct (and wrong) sheets per grade for a total budget of ``n`` pictures.
+
+    ``--pictures`` is a total: it is split over the three grades, then over correct and
+    wrong predictions, so 12 pictures give two of each per grade and 24 give four.
+    """
+    return max(1, int(n) // (2 * len(GRADES)))
+
+
+def _grader_net_pictures(
+    settings: Settings, run_dir: Path, oof: pd.DataFrame, n: int
+) -> int:
+    """Write ``<group>.png`` attention sheets for a run's test predictions.
+
+    The ``oof`` frame supplies the true grades and the P(8/9/10); the run's fold
+    checkpoints supply the per-token attention (``gn_viz.fold_attention``), since those
+    weights are not stored in the oof. Returns the number of sheets written; a missing
+    token cache or ``config.json`` means zero, not a crash.
+    """
+    from cardlab.cornernet import TinyBackbone, hf_backbone
+    from cardlab.gn_data import build_bags
+    from cardlab.gn_model import GraderNetConfig
+    from cardlab.gn_tiles import TokenCache
+    from cardlab.gn_viz import fold_attention, select_pictures, write_pictures
+    from cardlab.regions import SharpnessRefs, build_sharpness_refs
+
+    cache_root = settings.cardlab_dir / "gn_cache"
+    config_path = Path(run_dir) / "config.json"
+    if not cache_root.exists() or not config_path.exists():
+        typer.echo(
+            f"pictures skipped: no token cache at {cache_root} or no {config_path}", err=True
+        )
+        return 0
+    config = json.loads(config_path.read_text())
+    cfg = GraderNetConfig(**config["cfg"])
+    backbone = str(config.get("backbone", "tiny"))
+    if backbone == "tiny":
+        factory = TinyBackbone
+    else:
+        factory = lambda: hf_backbone(backbone, trainable=False)  # noqa: E731
+
+    manifest = pd.read_parquet(settings.dataset_dir / "manifest.parquet")
+    refs = (
+        SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
+        if settings.sharpness_refs_path.exists()
+        else build_sharpness_refs(manifest, "manifest")
+    )
+    bags, _ = build_bags(manifest, refs)
+    cache = TokenCache(cache_root)
+    attention = fold_attention(run_dir, bags, cache, cfg, factory)
+    rows = select_pictures(oof, per_grade=_pictures_per_kind(n))
+    out_dir = settings.guard_write(settings.dataset_dir / "grader_net_pictures")
+    written = write_pictures(rows, {bag.group: bag for bag in bags}, attention, cache, out_dir)
+    return len(written)
+
+
 def _grader_net_html(report: dict, table: pd.DataFrame) -> str:
     """A single-file report: ablation table, adoption verdict and confusion tables."""
     verdict = report.get("adoption") or {}
@@ -978,6 +1034,15 @@ def grader_net_report(
     runs: list[Path] = typer.Option(
         ..., "--runs", help="grader-net run directory (each holds cv/oof.parquet); repeatable"
     ),
+    pictures: int = typer.Option(
+        0,
+        "--pictures",
+        help=(
+            "write N attention sheets in total (0 = none), split over grades and then "
+            "over correct/wrong test predictions of the headline run; N=12 gives two of "
+            "each per grade"
+        ),
+    ),
 ) -> None:
     """GraderNet: score every run, build the ablation table and the adoption verdict."""
     from cardlab.gn_eval import ablation_table, adopt, compare_shipped, score
@@ -991,6 +1056,7 @@ def grader_net_report(
 
     run_scores: dict[str, dict] = {}
     run_oofs: dict[str, pd.DataFrame] = {}
+    run_dirs: dict[str, Path] = {}
     raw_cards: dict[str, dict] = {}
     for directory in runs:
         directory = Path(directory)
@@ -1002,6 +1068,7 @@ def grader_net_report(
         variant = _run_variant(directory)
         run_scores[variant] = score(oof)
         run_oofs[variant] = oof
+        run_dirs[variant] = directory
         raw_path = directory / "cv" / "oof_raw.parquet"
         if raw_path.exists():
             raw_cards[variant] = _raw_view_metrics(pd.read_parquet(raw_path))
@@ -1047,6 +1114,15 @@ def grader_net_report(
     out_html.write_text(_grader_net_html(report, table))
     typer.echo(f"report: {out_json}")
     typer.echo(f"report: {out_html}")
+    if pictures > 0:
+        try:
+            written = _grader_net_pictures(
+                settings, run_dirs[headline], run_oofs[headline], pictures
+            )
+        except Exception as error:  # noqa: BLE001 - pictures must not sink the report
+            typer.echo(f"pictures skipped: {error}", err=True)
+        else:
+            typer.echo(f"pictures: {written} -> {settings.dataset_dir / 'grader_net_pictures'}")
 
 
 def _read_photo(path: str) -> np.ndarray | None:
