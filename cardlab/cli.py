@@ -690,10 +690,16 @@ def ssl_gate(
 
 
 @app.command()
-def dataset() -> None:
+def dataset(
+    drop_cross_set_duplicates: bool = typer.Option(
+        False,
+        "--drop-cross-set-duplicates",
+        help="drop the train-only photos of a physical group that also holds a test photo",
+    ),
+) -> None:
     """Stage 6: physical groups, by_card split, labels and the training manifest."""
     settings: Settings = get_settings()
-    out = dataset_run(settings)
+    out = dataset_run(settings, drop_cross_set_duplicates=drop_cross_set_duplicates)
     manifest = pd.read_parquet(out["manifest"])
     labels = pd.read_parquet(out["labels"])
     by_card = json.loads(out["splits"].read_text())["by_card"]
