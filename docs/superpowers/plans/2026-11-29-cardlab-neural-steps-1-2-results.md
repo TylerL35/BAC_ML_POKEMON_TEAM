@@ -383,3 +383,22 @@ and the disk guard never tripped.
   run 2's 5,547 `ok` rows, so there was nothing left to do. `_galleries_done` makes a completed pass free.
 - Run 2's totals stand as the gallery result: **5,547 `ok`, 1 `skipped`** (item `116890980802`, HTTP 400,
   permanently skipped by design), then a persistent 429 at 4,069 calls.
+
+## Corner benchmark labels (owner-labelled 2026-12-01 00:47 ET; on the pod 01:20 ET)
+
+The owner finished all 300 photos and ran `cardlab corner-import` on the Mac himself. The benchmark truth is
+`data/cardlab/corner/bench.parquet`; per STEERING 00:48 it was copied to the pod with one
+`rsync -a --no-owner --no-group` of that folder only (never the reverse, never `--delete`), exit 0. Nothing
+was re-sampled and `corner-label` / `corner-import` were not re-run on either host.
+
+Verified identical on both hosts — same file (36,277 B), same truth:
+
+| host | rows | slab | sleeve | toploader | none | unique photo_id |
+|---|---|---|---|---|---|---|
+| Mac (`../data/cardlab/corner/bench.parquet`) | 249 | 81 | 65 | 55 | 48 | 249 |
+| pod 1 (`/workspace/data/cardlab/corner/bench.parquet`) | 249 | 81 | 65 | 55 | 48 | 249 |
+
+249 of the 300 sampled photos carry labels; the rest were skipped on the page. `bench_sample.parquet`
+(50,159 B, the owner's repair) and his hand-patched `label.html` (68,148 B) are on both hosts unchanged.
+`cardlab corner-bench` runs only after `corner-train` (runbook §4 order); rules mode is a valid baseline at any
+time.
