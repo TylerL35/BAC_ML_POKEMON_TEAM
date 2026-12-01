@@ -466,12 +466,17 @@ def _multi_card_groups(measured: pd.DataFrame, groups: pd.Series) -> list[tuple[
     return out
 
 
-def run(settings: Settings) -> dict[str, Path]:
+def run(settings: Settings, drop_cross_set_duplicates: bool = False) -> dict[str, Path]:
     """Build the dataset from `measured.parquet` and `scores.parquet`.
 
     Physical groups, a five-fold `by_card` split, the label records and the (photo, tile)
     manifest are written under `dataset/`; a split that leaks raises instead of writing a
     dishonest manifest. Returns the three output paths keyed `manifest`, `labels`, `splits`.
+
+    `drop_cross_set_duplicates` opts in to excluding the `train_only` side of a physical
+    group that also holds a test photo -- the one cross-set leak exclusion can resolve
+    without touching the evaluation. Same-photo (`sha256`/`phash_cluster`) leaks and a
+    `train_only` row carrying a fold still raise: those are bugs, not duplicates.
     """
     measured = pd.read_parquet(settings.measured_path)
     scores = pd.read_parquet(settings.scores_path)
@@ -488,6 +493,16 @@ def run(settings: Settings) -> dict[str, Path]:
     if not leaks.empty:
         raise ValueError(f"dataset: split leaks across folds:\n{leaks.to_string(index=False)}")
     cross = find_cross_set_leaks(manifest, test_set_id)
+    if not cross.empty and drop_cross_set_duplicates:
+        # Only ``group`` leaks are resolvable by exclusion. A shared ``sha256``/``phash_cluster`` means the
+        # same photo and a ``train_only`` row carrying a fold is an assignment bug: both must still raise.
+        hard = cross[~cross["kind"].eq("group")]
+        if hard.empty:
+            shared = set(cross.loc[cross["kind"].eq("group"), "key"])
+            drop = manifest["train_only"].fillna(False).astype(bool) & manifest["group"].isin(shared)
+            print(f"dataset: dropped {int(drop.sum())} train-only photos sharing a group with a test photo")
+            manifest = manifest[~drop].reset_index(drop=True)
+            cross = find_cross_set_leaks(manifest, test_set_id)
     if not cross.empty:
         raise ValueError(
             "dataset: test and train-only rows share a key:\n"
