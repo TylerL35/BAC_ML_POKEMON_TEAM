@@ -696,10 +696,19 @@ def dataset(
         "--drop-cross-set-duplicates",
         help="drop the train-only photos of a physical group that also holds a test photo",
     ),
+    drop_fold_leak_rows: bool = typer.Option(
+        False,
+        "--drop-fold-leak-rows",
+        help="drop the rows of a group or phash cluster whose near-duplicates sit in another fold",
+    ),
 ) -> None:
     """Stage 6: physical groups, by_card split, labels and the training manifest."""
     settings: Settings = get_settings()
-    out = dataset_run(settings, drop_cross_set_duplicates=drop_cross_set_duplicates)
+    out = dataset_run(
+        settings,
+        drop_cross_set_duplicates=drop_cross_set_duplicates,
+        drop_fold_leak_rows=drop_fold_leak_rows,
+    )
     manifest = pd.read_parquet(out["manifest"])
     labels = pd.read_parquet(out["labels"])
     by_card = json.loads(out["splits"].read_text())["by_card"]

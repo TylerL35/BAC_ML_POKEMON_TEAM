@@ -466,7 +466,11 @@ def _multi_card_groups(measured: pd.DataFrame, groups: pd.Series) -> list[tuple[
     return out
 
 
-def run(settings: Settings, drop_cross_set_duplicates: bool = False) -> dict[str, Path]:
+def run(
+    settings: Settings,
+    drop_cross_set_duplicates: bool = False,
+    drop_fold_leak_rows: bool = False,
+) -> dict[str, Path]:
     """Build the dataset from `measured.parquet` and `scores.parquet`.
 
     Physical groups, a five-fold `by_card` split, the label records and the (photo, tile)
@@ -477,6 +481,11 @@ def run(settings: Settings, drop_cross_set_duplicates: bool = False) -> dict[str
     group that also holds a test photo -- the one cross-set leak exclusion can resolve
     without touching the evaluation. Same-photo (`sha256`/`phash_cluster`) leaks and a
     `train_only` row carrying a fold still raise: those are bugs, not duplicates.
+
+    `drop_fold_leak_rows` opts in to excluding the fold-carrying rows of a `group` or
+    `phash_cluster` that straddles two frozen folds, because a `by_card` split cannot be
+    re-cut. A `train_only` row has no fold and is never dropped by it, and a shared
+    `sha256` (the same photo twice) still raises.
     """
     measured = pd.read_parquet(settings.measured_path)
     scores = pd.read_parquet(settings.scores_path)
@@ -489,9 +498,6 @@ def run(settings: Settings, drop_cross_set_duplicates: bool = False) -> dict[str
         measured, scores, labels, groups, folds, test_set_id=test_set_id
     )
 
-    leaks = find_leaks(manifest)
-    if not leaks.empty:
-        raise ValueError(f"dataset: split leaks across folds:\n{leaks.to_string(index=False)}")
     cross = find_cross_set_leaks(manifest, test_set_id)
     if not cross.empty and drop_cross_set_duplicates:
         # Only ``group`` leaks are resolvable by exclusion. A shared ``sha256``/``phash_cluster`` means the
@@ -508,6 +514,23 @@ def run(settings: Settings, drop_cross_set_duplicates: bool = False) -> dict[str
             "dataset: test and train-only rows share a key:\n"
             + cross.to_string(index=False)
         )
+
+    leaks = find_leaks(manifest)
+    if not leaks.empty and drop_fold_leak_rows:
+        # A frozen by_card split cannot be re-cut, so a photo whose near-duplicate sits in another fold is
+        # excluded from the manifest instead of being scored across folds. A shared ``sha256`` is the same
+        # photo twice: that must still raise, it is a data bug rather than a clustering consequence.
+        if not (leaks["kind"] == "sha256").any():
+            drop = pd.Series(False, index=manifest.index)
+            for kind in ("group", "phash_cluster"):
+                keys = set(leaks.loc[leaks["kind"] == kind, "key"])
+                if keys:
+                    drop |= manifest[kind].isin(keys) & manifest["fold"].notna()
+            print(f"dataset: dropped {int(drop.sum())} rows whose near-duplicates sit in another fold")
+            manifest = manifest[~drop].reset_index(drop=True)
+            leaks = find_leaks(manifest)
+    if not leaks.empty:
+        raise ValueError(f"dataset: split leaks across folds:\n{leaks.to_string(index=False)}")
 
     for group, cards in _multi_card_groups(measured, groups):
         print(f"dataset: group {group} spans cards {', '.join(cards)}")
