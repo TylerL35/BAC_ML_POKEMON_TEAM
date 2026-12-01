@@ -333,3 +333,25 @@ GraderNet. The old 54.3 % registered share and the old always-9 numbers are **no
 `0.3745` balanced guardrail value itself stays the rule. CornerNet's report must label its baseline "rules without
 SAM" and must not claim it rescues failures SAM would have rescued. Follow-up after the deadline (not tonight):
 install `sam2` + `facebook/sam2.1-hiera-small` on the pod and re-run `process` for the next round.
+
+### Third exclusion (unruled, reported): foldless labelled bags in the manifest
+
+`train-grader-net` refused to start: `gn_train: labelled bags with no fold would escape every sv01 fold`
+(`_reject_foldless_bags`, plan Task 1's guard). Cause: **22 groups are not `train_only` yet have no fold at
+all** — the multi-card mega-groups at `CARDLAB_PHASH_MAX_HAMMING=2` (group `19017` alone is 128 photos over 13
+cards), whose `_group_folds` cannot pick a fold. Those photos **cannot be scored or trained** as they stand:
+they are in no split.
+
+Fix applied to the derived `manifest.parquet` on the pod (backup kept at
+`dataset/manifest.before_foldless_bag_drop.parquet`, original 562,311 rows): dropped exactly those 22 groups —
+**2,790 manifest rows / 310 photos / 85 labelled photos** — leaving **559,521 rows / 62,169 photos** and **0**
+stray groups. Verified by re-scanning for `not train_only` groups whose rows are all fold-null.
+
+This is a **data** fix, not a ruled exclusion like the two flags, and it needs the owner's eye tomorrow: the
+right long-term answer is a `--drop-foldless-labelled-bags` guard inside `dataset.run` (it should never emit a
+bag that cannot be split), which is a small follow-up task after the deadline. Nothing else changed, no
+trainable row was removed, and the exclusion is recorded here with counts.
+
+An earlier attempt at this fix matched on `fold.isna().all() and labelled` and would have dropped **376,848
+rows**; it was caught by an assertion, the manifest was restored from the backup taken moments earlier
+(`562,311` rows verified), and the precise version above was then applied.
