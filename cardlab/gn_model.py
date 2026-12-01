@@ -99,11 +99,17 @@ def grad_reverse(x: torch.Tensor, lam: float = 1.0) -> torch.Tensor:
 
 
 def _segment_softmax(logits: torch.Tensor, index: torch.Tensor, n: int) -> torch.Tensor:
-    """Softmax over the tokens of each bag (``index`` maps token → bag)."""
+    """Softmax over the tokens of each bag (``index`` maps token → bag).
+
+    ``weights`` is cast back to ``logits.dtype``: under CUDA autocast ``exp`` is on the fp32
+    list, so the exponential returns float32 while the accumulator inherits the bf16 logits,
+    and the in-place scatter would raise. The cast is a no-op off autocast, so fp32 results
+    are untouched.
+    """
     peak = logits.new_full((n,), -torch.inf).scatter_reduce_(
         0, index, logits, reduce="amax", include_self=True
     )
-    weights = (logits - peak[index]).exp()
+    weights = (logits - peak[index]).exp().to(logits.dtype)
     total = logits.new_zeros(n).index_add_(0, index, weights)
     return weights / total[index].clamp_min(1e-12)
 
@@ -230,8 +236,10 @@ class GraderNet(nn.Module):
             return self._mean_by_token(h, token_bag, n_bags), h.new_zeros(h.shape[0])
         gate = torch.tanh(self.attn_v(h)) * torch.sigmoid(self.attn_u(h))
         attention = _segment_softmax(self.attn_w(gate).squeeze(-1), token_bag, n_bags)
+        # Same rule as ``_segment_softmax``: the accumulator takes its dtype from ``h``, so
+        # the source is cast down to it rather than the other way round.
         bag = h.new_zeros(n_bags, h.shape[1]).index_add_(
-            0, token_bag, attention.unsqueeze(1) * h
+            0, token_bag, (attention.unsqueeze(1) * h).to(h.dtype)
         )
         return bag, attention
 
