@@ -141,3 +141,22 @@ Stage-1 pod (owner-deployed 20:47 ET, pod `awful_teal_thrush`, CA-MTL-1, $4.73/h
   Mac suite **606 passed**. Review found no blocking issue (all Low: `seeds=` not cross-checked in
   `merge_shards`, strict `isinstance(local_path, str)`). No `bench_sample.parquet` / `label.html`
   regeneration anywhere — the owner's copy is untouched.
+
+### Both pod-only failures fixed (owner-approved test edits) — pod suite now 0 failed
+
+The owner approved the two test-only edits after `OWNER-QUESTION.md` (`.superpowers/sdd/OWNER-QUESTION.md`):
+`33cc612` → merge `2a718b2`, reviewer **APPROVE** (verified the diff is byte-identical to the approved patch,
+no assertion weakened, `cardlab/` untouched, and that the overfit test no longer depends on the ambient RNG
+state: with the RNG pre-seeded to the known-bad seed the old file fails at ratio 4.264 and the patched one
+gives 3.2e-23).
+
+- `test_gn_model.py`: `torch.manual_seed(0)` before building the net (the init was unseeded; measured
+  ratios 0.0–4.26 depending on the init, and 11.95 on the pod).
+- `test_service_app.py`: `startup_budget_s = 180` feeding `job_timeout_s` and a `2 *` poll deadline (the
+  `spawn` child's import chain measured **20.2 s** on the pod against a 10 s budget). All four assertions
+  unchanged; a `worker_crashed` reason still requires two real child crashes (`attempts == 2`).
+- Mac suite after the merge: **606 passed**.
+- **Pod suite at `2a718b2`: 605 passed, 1 skipped, 0 failed in 751 s** (log `/workspace/logs/suite4.log`).
+  606 collected on both hosts; the one skip is `tests/cardlab/test_sources.py`'s "B's data is not on this
+  machine" guard, which is true on the pod by design. (The earlier expectation of "598 passed" predates the
+  7 corner-label tests merged in `44c138c`.)
