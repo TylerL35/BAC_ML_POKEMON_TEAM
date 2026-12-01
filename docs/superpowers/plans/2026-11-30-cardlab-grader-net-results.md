@@ -160,3 +160,43 @@ gives 3.2e-23).
   606 collected on both hosts; the one skip is `tests/cardlab/test_sources.py`'s "B's data is not on this
   machine" guard, which is true on the pod by design. (The earlier expectation of "598 passed" predates the
   7 corner-label tests merged in `44c138c`.)
+
+## Runbook §2–3 on the pod: data copy verified, then a rebuild blocker found
+
+**Data copy (verified 2026-12-01 00:41 ET).** The owner's rsync plus his own parallel top-up passes left
+1,436 files missing; one top-up pass from the Mac (`rsync -a --no-owner --no-group`, own pane, log
+`logs/rsync-topup-2026-12-01.log`, 0 errors) closed it. Per-directory file counts now match **exactly** on
+both hosts: bronze 322, cardlab 87,022, ops 3, silver 5, store 1, tables 8 = **87,362 files**.
+`cardlab/dataset/splits_frozen.json` sha256 `aa93a1385fb923ff892cff6d7befbff3b6ce4a0a8c5a4d510e6b0ccf707dd3ac`
+on **both** hosts — Phase 0 confirmed. The owner's repaired `bench_sample.parquet` (50,159 B) and his
+`label.html` reached the pod untouched.
+
+**Rebuild attempt 1 (runbook §3, `--corner-net off`, pod `tmux` session `rebuild`, log
+`/workspace/logs/rebuild.log`)** finished in 9.5 min at `REBUILD_EXIT=0`, `ingest` 39.6 s, `process`
+3 m 20 s, `recenter` 4 m 43 s — but its numbers are **invalid**:
+
+```
+fetched single photos: 85705
+registered (register_quality >= 0.6): 0.0%
+measurable centering: 0.0%
+gradable: 0.0%
+register_reason counts: unreadable: 85705
+recenter: front measured 0.0% (0/0), ctr_reason not_registered: 291239
+```
+
+**Root cause (measured, not guessed):** every `local_path` in `fetch_log.parquet` — and therefore in
+`corpus.parquet` — records the **Mac's absolute path**
+(`/Users/tyler_rlwajnb/Desktop/Projects/ML_DataScraper/data/cardlab/photos/<sha>.jpg`, 87,445 rows, one
+prefix). On the pod those paths do not exist, so `pipeline._read_image` (`Path.exists()` → False) returned
+`None` for every photo and `process` flagged all 85,705 of them `unreadable`. The photos themselves are
+fine: on the pod `cv2.imread` reads them (`(1600, 1600, 3)`) and PIL opens them; the files are mode 0644.
+`CARDLAB_DATA_ROOT` was correct — it is the *recorded* path that is stale, and neither the runbook nor the
+pipeline had a way to re-point it. The runbook assumed the copy would be usable as-is; it is not.
+
+**Fix (in flight):** `sdd/relocate-paths` — a pure `ingest.relocate_local_paths(fetch_log, photos_dir)`
+helper that re-points a missing recorded path at `photos_dir / <basename>` when that file exists, leaves
+existing/nonexistent/null paths verbatim, is idempotent and non-mutating, and is called once in
+`ingest.run` (prints `relocated local paths: N`). Then the pod rebuild is re-run: `ingest` → `process
+--corner-net off` → `recenter` → `dataset`. No GPU job can start before that, because `gn-cache` needs
+`tiles.parquet`, `corner-synth` needs `registered.parquet`, and `ssl-train` needs the rebuild — the pod's
+8 A40s are therefore idle (≈$4.7/h) while this lands.
