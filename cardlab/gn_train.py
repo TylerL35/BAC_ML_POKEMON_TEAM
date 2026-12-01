@@ -710,6 +710,20 @@ def _assemble(
     by_fold: dict[int, list[FoldSeedRecord]] = {}
     for record in records:
         by_fold.setdefault(int(record.fold), []).append(record)
+    # Fail closed: every fold must average the identical seed set. A shard that dies
+    # mid-run leaves one fold short of a seed; merging it would silently average that
+    # fold over fewer seeds and skew β and the oof.
+    folds_in_order = sorted(by_fold)
+    reference_fold = folds_in_order[0]
+    reference_seeds = sorted({int(record.seed) for record in by_fold[reference_fold]})
+    for fold in folds_in_order[1:]:
+        fold_seeds = sorted({int(record.seed) for record in by_fold[fold]})
+        if fold_seeds != reference_seeds:
+            raise ValueError(
+                "the folds were averaged over different seed sets: "
+                f"fold {fold} has seeds {fold_seeds}, "
+                f"fold {reference_fold} has seeds {reference_seeds}"
+            )
 
     rows: list[dict] = []
     raw_rows: list[dict] = []
