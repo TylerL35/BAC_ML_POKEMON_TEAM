@@ -331,3 +331,55 @@ The re-run will use `download_concurrency = 4` (half the current 8), and only af
 fetch-checkpoint fix lands (`fetch_urls` writes `fetch_log.parquet` once at the end, so a killed fetch
 downloads everything again). The next run retries all 66,564 `error` rows automatically, because only
 rows with `status == "ok"` are skipped.
+
+### Step 3 — the daily routine, run 2 (UTC 2026-11-30, the collection-fix re-run)
+
+After the three collection fixes merged (galleries 4xx skip + `get_item` retry, fetch log checkpoint,
+atomic fetch log write), the routine was re-run in its own pane in the main checkout with the same
+`CARDLAB_COLLECT_SETS`, and `CARDLAB_DOWNLOAD_CONCURRENCY=4` (half of 8, per STEERING 12:56 ET).
+
+**`cardlab galleries`** — the fixed version:
+
+- **5,547 `ok` gallery rows and exactly 1 `skipped`** (the known HTTP-400 item `116890980802`): a single
+  bad listing no longer aborts the pass.
+- It then hit a **persistent eBay 429** (`item 156631858056`) and died with a traceback and exit 1, after
+  **4,069 of 4,800** daily Browse calls. That is eBay's app-level rate limit surviving five backed-off
+  retries, not a transient error (STEERING 16:57 ET). Per that ruling: **galleries is not re-run today**;
+  eBay's Browse day resets at 00:00 UTC.
+- A tiny follow-up landed so the next 429 stops the pass *cleanly* instead of crashing — keeps the rows
+  already written, prints "eBay rate limit reached, resume after 00:00 UTC", and reports how many
+  listings completed (`sdd/gal429`, merged; no extra retries, no longer backoff).
+
+**`cardlab fetch --limit-per-card 25`** (concurrency 4, no Browse quota) — retries the 66,564 `error` rows
+from run 1, now checkpointing the log every 500 URLs and writing it atomically:
+
+| Item | Before run 2 | After run 2 |
+|---|---|---|
+| photos on disk | 43,026 | **in progress** (79,589 and climbing at the last check) |
+| ledger, `2026-11-30` | 4,069 | 4,069 (fetch spends no Browse calls) |
+
+The final photo total, the per-set breakdown and the after-status counts go here when the pane finishes.
+
+### Step 3 — run 2 results (fetch) and run 3 (galleries, new UTC day)
+
+**`cardlab fetch --limit-per-card 25` finished (22:25 UTC, 43 minutes, concurrency 4), exit 0:**
+
+| Item | Before run 2 | After run 2 |
+|---|---|---|
+| `fetch_log.parquet` `ok` rows | 36,888 | **87,445** |
+| `fetch_log.parquet` `error` rows | 66,564 | **16,006** |
+| `http_504` rows | 0 | 1 |
+| photos on disk | 43,026 | **85,709 unique files, 87,445 logged `ok`** (some shas repeat) |
+| pristine `ok` | 831 | 831 (0 new) |
+
+So halving the concurrency recovered **50,557 of the 66,564 error rows (76 %)**; the remaining 16,006 are
+still transient failures that a later run will retry (only `ok` rows are skipped). This confirms the
+diagnosis in run 1: eBay's image CDN was throttling at `download_concurrency = 8`, not serving dead URLs,
+and the disk guard never tripped.
+
+**`cardlab galleries` run 3 (after eBay's UTC day rolled over, 5 calls / 4,800):**
+
+- exit 0, **5 request attempts, 0 listings skipped** — every raw listing already has a gallery row from
+  run 2's 5,547 `ok` rows, so there was nothing left to do. `_galleries_done` makes a completed pass free.
+- Run 2's totals stand as the gallery result: **5,547 `ok`, 1 `skipped`** (item `116890980802`, HTTP 400,
+  permanently skipped by design), then a persistent 429 at 4,069 calls.
