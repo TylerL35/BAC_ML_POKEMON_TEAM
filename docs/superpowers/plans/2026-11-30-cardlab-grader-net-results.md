@@ -200,3 +200,84 @@ existing/nonexistent/null paths verbatim, is idempotent and non-mutating, and is
 --corner-net off` → `recenter` → `dataset`. No GPU job can start before that, because `gn-cache` needs
 `tiles.parquet`, `corner-synth` needs `registered.parquet`, and `ssl-train` needs the rebuild — the pod's
 8 A40s are therefore idle (≈$4.7/h) while this lands.
+
+## Runbook §3 rebuild, final numbers (pod 1, `tmux` `rebuild3`, log `/workspace/logs/rebuild3.log`)
+
+`process --corner-net off --no-segment`, 96 cores, **74 min**; `recenter` **59.6 min**; `dataset` 1 m 17 s.
+
+| stage | result |
+|---|---|
+| ingest | 291,239 corpus rows; `ingest_ok` 88,749 (`not_fetched` 186,455) |
+| relocated paths | **87,445** (`ingest.relocate_local_paths`, `26f8b4e`) — the Mac-absolute `local_path` blocker |
+| fetched single photos | 85,705 |
+| registered (`register_quality ≥ 0.6`) | **65.9 %** |
+| measurable centering | **21.1 %** |
+| gradable | **57.6 %** |
+| holders | slab 69,591 · unknown 6,269 · sleeve 3,749 · toploader 3,533 · none 2,563 |
+| non-adopted reasons | cut_off 9,040 · multi_card 2,595 · aspect 2,551 · holder_no_inner_quad 1,411 · not_convex 1,306 · angle 434 · area 164 · no_foreground 18 · error 8 |
+| recenter (front) | **29.1 %** measured (17,032 / 58,524) |
+| recenter (back) | **75.5 %** measured (1,246 / 1,651) |
+| ctr_reason | not_registered 223,061 · low_alignment 28,523 · low_resolution 8,003 · implausible_edge 6,817 · implausible_shift 6,557 |
+| dataset | manifest **562,311 rows / 62,479 photos**, labels **77,220 rows**, 27,714 groups |
+| **by_card folds** | **19 / 19 / 19 / 18 / 18** — the frozen split (`splits_frozen.json` `aa93a138…`) |
+
+Two environment facts the runbook did not anticipate, both recorded here rather than worked around silently:
+
+1. **`sam2` is not installed on the pod**, so `process`'s segmentation fallback failed one photo at a time
+   (`ModuleNotFoundError`) at ~130 photos/min — roughly 6 h of a pass that could never succeed. `process` was
+   stopped and re-run with `--no-segment`: photos the fallback would have rescued are failed rows instead
+   (their rules reason is kept). Re-running with segmentation needs `sam2` + its weights on the pod.
+2. **OpenCV 5.1.0** here (the Mac has 4.x): 8 photos hit `remap`'s `(dst.cols < SHRT_MAX …)` assertion and were
+   recorded as `register_reason == "error"` — counted, never dropped, no impact on the 57.6 % gradable share.
+
+### Dataset gates that fired, and the two owner-approved opt-in exclusions
+
+`cardlab dataset` aborted twice on its own integrity guards on the real corpus; neither had ever run on real
+data before (the previous full run was the all-`unreadable` rebuild, so nothing was grouped).
+
+- `find_cross_set_leaks`: 22 physical *groups* held both sv01 (test) and `train_only` photos. Owner approved
+  (`.superpowers/sdd/OWNER-QUESTION.md`, option **B**) a `--drop-cross-set-duplicates` flag plus
+  `CARDLAB_PHASH_MAX_HAMMING=2`. At hamming 2 the run reports
+  **`dropped 42,804 train-only manifest rows sharing a group with a test photo`** (per manfést row; the
+  manifest is multi-tile, ~2.1 rows per photo).
+- `find_leaks`: 80 phash clusters straddled two frozen folds (964 sv01 photos, 32 labelled). Loosening or
+  tightening the hamming constant makes it worse (0/1 → 80 keys, 6 → mega-groups), and the frozen by_card
+  split cannot change, so `--drop-fold-leak-rows` drops the fold-carrying rows of a straddling cluster:
+  **`dropped 8,487 rows whose near-duplicates sit in another fold`**. A shared `sha256` still raises.
+- Both flags default to **off** (`cardlab dataset` without them still raises exactly as the plan requires);
+  the wave run uses `CARDLAB_PHASH_MAX_HAMMING=2` **and** both flags, and the reviewer's F2 note is honoured:
+  the counts above are the printed proof the flags were actually in force (at hamming 6 they would print
+  nothing and drop nothing).
+- Merges: `merge: let dataset drop the train-only side of a shared physical group` (`269bcf4`) and
+  `merge: let dataset exclude rows whose near-duplicates straddle frozen folds` (`3f21ae9`), both reviewed
+  (APPROVE WITH FINDINGS / MERGE, no blockers); Mac suite **623 passed**.
+
+## §8.3 wave — static job table (job → pod/GPU), per STEERING 01:25
+
+No racy queue file: 16 lanes are written as fixed files on the shared volume (`/workspace/wave/p1l0-7.txt`,
+`/workspace/wave/p2l0-7.txt`, each line `<variant> <fold> <seed>`), each lane runs its list sequentially on one
+GPU via `run_lane.sh` (`CUDA_VISIBLE_DEVICES=<n>`, `--shard`, `--amp`, its own run dir and log). Every lane's
+**first** job is an A job, so all 15 A jobs start before any other variant.
+
+| lane | pod/GPU | job 1 | job 2 | job 3 |
+|---|---|---|---|---|
+| p1l0 | pod1 gpu0 | A f0 s0 | B f0 s0 | E f0 s0 |
+| p1l1 | pod1 gpu1 | A f1 s0 | B f1 s0 | E f1 s0 |
+| p1l2 | pod1 gpu2 | A f2 s0 | B f2 s0 | E f2 s0 |
+| p1l3 | pod1 gpu3 | A f3 s0 | B f3 s0 | E f3 s0 |
+| p1l4 | pod1 gpu4 | A f4 s0 | B f4 s0 | E f4 s0 |
+| p1l5 | pod1 gpu5 | A f0 s1 | C f0 s0 | F f0 s0 |
+| p1l6 | pod1 gpu6 | A f1 s1 | C f1 s0 | F f1 s0 |
+| p1l7 | pod1 gpu7 | A f2 s1 | C f2 s0 | F f2 s0 |
+| p2l0 | pod2 gpu0 | A f3 s1 | C f3 s0 | F f3 s0 |
+| p2l1 | pod2 gpu1 | A f4 s1 | C f4 s0 | F f4 s0 |
+| p2l2 | pod2 gpu2 | A f0 s2 | D f0 s0 | — |
+| p2l3 | pod2 gpu3 | A f1 s2 | D f1 s0 | — |
+| p2l4 | pod2 gpu4 | A f2 s2 | D f2 s0 | — |
+| p2l5 | pod2 gpu5 | A f3 s2 | D f3 s0 | — |
+| p2l6 | pod2 gpu6 | A f4 s2 | D f4 s0 | — |
+| p2l7 | pod2 gpu7 | — (left free for the refit / `--other-set-raw` extras) | | |
+
+40 jobs: A 15, B 5, C 5, D 5, E 5, F 5. After the wave: `grader-net-merge` per variant, then
+`grader-net-report`. Extras (refit, `--other-set-raw`, A with an SSL model, the frozen corner run) only if
+they can finish before 20:00 ET, otherwise recorded as "not run (deadline)".
