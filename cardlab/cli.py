@@ -782,6 +782,20 @@ def train_grader_net(
     shard: bool = typer.Option(
         False, "--shard", help="write a partial run dir for `grader-net-merge` (no oof/refit)"
     ),
+    refit_only: bool = typer.Option(
+        False,
+        "--refit-only",
+        help="train the shipped refit only: no CV, no folds, no inner validation or early stopping",
+    ),
+    epochs: int | None = typer.Option(
+        None, "--epochs", help="--refit-only: train on every graded bag for exactly this many epochs"
+    ),
+    seed: int = typer.Option(0, "--seed", help="--refit-only: the refit's training seed"),
+    beta_from: Path | None = typer.Option(
+        None,
+        "--beta-from",
+        help="--refit-only: a CV run dir (with cv/history.json) or a history.json to take β from",
+    ),
     amp: bool = typer.Option(
         False, "--amp", help="mixed precision training (CUDA only; CPU stays unchanged)"
     ),
@@ -815,17 +829,44 @@ def train_grader_net(
         None, "--ssl-model", help="self-supervised encoder directory (default: settings.embed_model)"
     ),
 ) -> None:
-    """GraderNet: run the sv01 folds with inner validation, then refit on everything."""
+    """GraderNet: run the sv01 folds with inner validation, then refit on everything.
+
+    ``--refit-only`` is the other path: it skips the CV entirely and calls ``refit_final``
+    directly -- every graded bag (``train_only`` included) for exactly ``--epochs``, with
+    no inner fold and no early stopping -- into a run dir of its own. β comes from a CV run
+    (``--beta-from``) or from next to the refit's dir; a refit has no held-out fold, so it
+    never tunes β on its own data.
+    """
     from datetime import datetime, timezone
 
     from cardlab.cornernet import TinyBackbone, hf_backbone
     from cardlab.gn_data import build_bags, unlabelled_raw_bags
     from cardlab.gn_model import VARIANTS
     from cardlab.gn_tiles import TokenCache
-    from cardlab.gn_train import refit_final, run_cv
+    from cardlab.gn_train import _betas_from_history, refit_final, run_cv
     from cardlab.regions import SharpnessRefs, build_sharpness_refs
 
     settings: Settings = get_settings()
+    seed_values = tuple(int(value) for value in seeds.split(",") if value.strip())
+    if not seed_values:
+        raise typer.BadParameter("--seeds needs at least one integer")
+    fold_values = tuple(int(value) for value in folds.split(",") if value.strip())
+    if not fold_values or any(fold not in range(5) for fold in fold_values):
+        raise typer.BadParameter("--folds needs integers in 0-4")
+    if int(load_workers) < 0:
+        raise typer.BadParameter("--load-workers must be >= 0")
+    if refit_only:
+        if shard:
+            raise typer.BadParameter("--refit-only and --shard cannot be combined")
+        if epochs is None:
+            raise typer.BadParameter("--refit-only needs --epochs N (an integer > 0)")
+        if int(epochs) < 1:
+            raise typer.BadParameter(f"--refit-only needs --epochs > 0, got {epochs}")
+        if fold_values != (0, 1, 2, 3, 4):
+            raise typer.BadParameter("--refit-only runs no CV folds; drop --folds")
+    if not shard and fold_values != (0, 1, 2, 3, 4):
+        raise typer.BadParameter("--folds other than 0,1,2,3,4 needs --shard")
+
     manifest_path = settings.dataset_dir / "manifest.parquet"
     if not manifest_path.exists():
         typer.echo(f"no manifest at {manifest_path}; run `cardlab dataset` first")
@@ -837,16 +878,6 @@ def train_grader_net(
         typer.echo(f"no token cache at {cache_root}; run `cardlab gn-cache` first")
         raise typer.Exit(1)
 
-    seed_values = tuple(int(value) for value in seeds.split(",") if value.strip())
-    if not seed_values:
-        raise typer.BadParameter("--seeds needs at least one integer")
-    fold_values = tuple(int(value) for value in folds.split(",") if value.strip())
-    if not fold_values or any(fold not in range(5) for fold in fold_values):
-        raise typer.BadParameter("--folds needs integers in 0-4")
-    if not shard and fold_values != (0, 1, 2, 3, 4):
-        raise typer.BadParameter("--folds other than 0,1,2,3,4 needs --shard")
-    if int(load_workers) < 0:
-        raise typer.BadParameter("--load-workers must be >= 0")
     if int(resume_epoch) < 0:
         raise typer.BadParameter("--resume-epoch must be >= 0")
     if resume_from is not None and not Path(resume_from).exists():
@@ -869,15 +900,43 @@ def train_grader_net(
 
     cfg = VARIANTS[variant]
     name = f"grader-net-{variant}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
-    if shard:
+    if refit_only:
+        name += f"-refit-only-e{int(epochs)}-s{int(seed)}"
+    elif shard:
         fold_tag = ",".join(str(fold) for fold in fold_values)
-        seed_tag = ",".join(str(seed) for seed in seed_values)
+        seed_tag = ",".join(str(seed_value) for seed_value in seed_values)
         name += f"-shard-f{fold_tag}-s{seed_tag}"
     out = settings.guard_write(settings.models_dir / name)
     if resume_from is not None and out.exists():
         # Normal naming already. When that name is the source run dir (same date and
         # fold/seed tags), a resumed run must not overwrite it: take a second dir.
         out = settings.guard_write(settings.models_dir / f"{name}-resume")
+    if refit_only:
+        beta = None
+        if beta_from is not None:
+            source = Path(beta_from)
+            candidates = (
+                (source / "cv" / "history.json", source / "history.json")
+                if source.is_dir()
+                else (source,)
+            )
+            for candidate in candidates:
+                beta = _betas_from_history(candidate)
+                if beta is not None:
+                    break
+            if beta is None:
+                raise typer.BadParameter(
+                    f"--beta-from {source} has no history.json with per-fold betas"
+                )
+        refit_final(
+            bags, pool, TokenCache(cache_root), cfg, factory, int(epochs), int(seed), out,
+            beta=beta, backbone_name=backbone_name, amp=amp,
+            load_workers=int(load_workers), refit_only=True,
+        )
+        typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled, seed: {int(seed)}")
+        typer.echo(f"refit epochs: {int(epochs)} (--refit-only: no CV, no early stopping)")
+        typer.echo(f"grader net: {out}")
+        return
     if shard:
         # A partial run dir is self-contained at its root: shard.json + folds/f{f}_s{s}.pt
         # and .npz, which `grader-net-merge` reads back verbatim.
