@@ -907,10 +907,17 @@ def train_grader_net(
         seed_tag = ",".join(str(seed_value) for seed_value in seed_values)
         name += f"-shard-f{fold_tag}-s{seed_tag}"
     out = settings.guard_write(settings.models_dir / name)
-    if resume_from is not None and out.exists():
-        # Normal naming already. When that name is the source run dir (same date and
-        # fold/seed tags), a resumed run must not overwrite it: take a second dir.
-        out = settings.guard_write(settings.models_dir / f"{name}-resume")
+    if resume_from is not None:
+        # A resumed run always gets a directory that does not exist yet and is never the
+        # source's, so restarting a resume cannot overwrite the run it resumed from:
+        # `-resume`, `-resume2`, `-resume3`, ... (guard_write checks every candidate).
+        source_run = Path(resume_from)
+        source_dir = (source_run if source_run.is_dir() else source_run.parent).resolve()
+        counter = 1
+        while out.exists() or out == source_dir:
+            suffix = "-resume" if counter == 1 else f"-resume{counter}"
+            out = settings.guard_write(settings.models_dir / f"{name}{suffix}")
+            counter += 1
     if refit_only:
         beta = None
         if beta_from is not None:

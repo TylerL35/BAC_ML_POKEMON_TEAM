@@ -437,6 +437,9 @@ class TrainResult:
     #: epoch it started at, so the caller can record "resumed_from"/"start_epoch".
     resumed_from: str | None = None
     start_epoch: int = 0
+    #: ``True`` when the returned weights are the resumed source's, not an epoch this run
+    #: trained: no resumed epoch beat the source on the inner-fold validation loss.
+    best_from_source: bool = False
 
 
 def _cpu_state(net: nn.Module) -> dict:
@@ -469,10 +472,26 @@ def amp_plan(device: str, amp: bool) -> tuple[bool, torch.dtype | None, bool]:
     return True, torch.float16, True
 
 
-def _resume_state(
-    source: Path | dict | None, resume_epoch: int
-) -> tuple[dict | None, int, str | None]:
-    """The weights to load, the absolute epoch to start at, and where they came from.
+@dataclass
+class ResumeSource:
+    """What a ``resume_from`` gave the trainer.
+
+    ``weights`` is what training continues from; ``best_state``/``best_loss``/
+    ``best_epoch`` are the best-so-far weights the checkpoint recorded (absolute epoch),
+    or ``None`` for a legacy bare ``state_dict`` that carries no metadata.
+    """
+
+    weights: dict
+    start_epoch: int
+    origin: str
+    best_state: dict | None = None
+    best_loss: float | None = None
+    best_epoch: int | None = None
+
+
+def _resume_state(source: Path | dict | None, resume_epoch: int) -> ResumeSource | None:
+    """The weights to load, the absolute epoch to start at, where they came from and, when
+    the checkpoint carries them, its best-so-far weights.
 
     ``source`` is a checkpoint as :func:`_write_epoch_checkpoint` writes it, a path to
     one, or a bare state dict (or a path to one). A checkpoint's ``epoch`` is the last
@@ -481,16 +500,24 @@ def _resume_state(
     -- is the start.
     """
     if source is None:
-        return None, 0, None
+        return None
     if isinstance(source, dict):
         payload, origin = source, str(source.get("resumed_from") or "checkpoint")
     else:
         payload, origin = torch.load(Path(source), map_location="cpu"), str(source)
     if isinstance(payload, dict) and "state_dict" in payload and "epoch" in payload:
-        weights = payload["state_dict"]
-        start = int(payload["epoch"]) + 1
-        return weights, start, str(payload.get("resumed_from") or origin)
-    return payload, int(resume_epoch), origin
+        best_state = payload.get("best_state")
+        best_loss = payload.get("best_loss")
+        best_epoch = payload.get("best_epoch")
+        return ResumeSource(
+            weights=payload["state_dict"],
+            start_epoch=int(payload["epoch"]) + 1,
+            origin=str(payload.get("resumed_from") or origin),
+            best_state=best_state if isinstance(best_state, dict) else None,
+            best_loss=None if best_loss is None else float(best_loss),
+            best_epoch=None if best_epoch is None else int(best_epoch),
+        )
+    return ResumeSource(weights=payload, start_epoch=int(resume_epoch), origin=origin)
 
 
 def _write_epoch_checkpoint(
@@ -576,7 +603,11 @@ def train_one(
     weights are loaded before the first step, the epoch counter starts at its
     ``epoch + 1`` (or at ``resume_epoch`` when it carries no metadata), the warm-up is
     skipped, λ is held at ``cfg.adv_lambda_max`` (the ramp counts as finished) and AdamW
-    starts fresh -- recorded as ``"resumed": true`` on every history entry.
+    starts fresh -- recorded as ``"resumed": true`` on every history entry. The source is
+    also a candidate for the returned weights: a checkpoint seeds the comparison from its
+    recorded ``best_state``/``best_loss``/``best_epoch``, a legacy bare state dict is
+    scored once on the inner-fold validation loss first, and ``best_from_source`` says
+    whether the returned weights are the source's.
     """
     torch.manual_seed(int(seed))
     np.random.seed(int(seed))
@@ -589,10 +620,12 @@ def train_one(
     )
 
     net = GraderNet(backbone_factory(), cfg, len(MEASURE_KEEP)).to(device)
-    resume_state, start_epoch, resumed_from = _resume_state(resume_from, resume_epoch)
-    resumed = resume_state is not None
+    resume = _resume_state(resume_from, resume_epoch)
+    resumed = resume is not None
+    start_epoch = 0 if resume is None else resume.start_epoch
+    resumed_from = None if resume is None else resume.origin
     if resumed:
-        net.load_state_dict(resume_state)
+        net.load_state_dict(resume.weights)
     backbone_ids = {id(parameter) for parameter in net.backbone.parameters()}
     optimizer = torch.optim.AdamW(
         [
@@ -617,7 +650,25 @@ def train_one(
     best_state: dict | None = None
     best_loss = float("inf")
     best_epoch = -1
+    best_from_source = False
     stale = 0
+    if resumed:
+        # The source is a candidate for the returned weights: a resumed run must never
+        # ship a model worse than the one it resumed from. A checkpoint seeds the
+        # comparison from its recorded best; a legacy bare state dict carries no loss,
+        # so score the loaded weights once on the same inner-fold loss the loop uses.
+        seed_state, seed_loss, seed_epoch = (
+            resume.best_state, resume.best_loss, resume.best_epoch
+        )
+        if seed_state is None or seed_loss is None or not np.isfinite(seed_loss):
+            val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
+            grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
+            val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
+            seed_loss = _log_loss(val_probs, val_y)
+            seed_state, seed_epoch = _cpu_state(net), int(start_epoch) - 1
+        if seed_state is not None and np.isfinite(seed_loss):
+            best_state, best_loss, best_epoch = seed_state, float(seed_loss), int(seed_epoch)
+            best_from_source = True
     for epoch in range(int(start_epoch), int(max_epochs)):
         # A resumed run is past its warm-up whatever its absolute epoch says.
         frozen = not (cfg.finetune and (resumed or epoch >= int(warmup_epochs)))
@@ -677,6 +728,7 @@ def train_one(
         improved = np.isfinite(val_loss) and val_loss < best_loss - 1e-9
         if improved:
             best_state, best_loss, best_epoch, stale = _cpu_state(net), val_loss, epoch, 0
+            best_from_source = False
         else:
             stale += 1
         if checkpoint is not None:
@@ -690,6 +742,8 @@ def train_one(
     if best_state is None:  # no inner fold to stop on (the refit): keep the last epoch
         best_state = _cpu_state(net)
         best_epoch = len(history) - 1
+        # With no epoch run, the last "epoch"'s weights are the loaded source's.
+        best_from_source = bool(resumed)
     net.load_state_dict(best_state)
     val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
     return TrainResult(
@@ -700,6 +754,7 @@ def train_one(
         val_groups=list(val_groups),
         resumed_from=resumed_from,
         start_epoch=int(start_epoch),
+        best_from_source=bool(best_from_source),
     )
 
 
@@ -898,6 +953,7 @@ def _train_fold_seed(
             "optimizer_state": f"reset at epoch {int(result.start_epoch)}",
             "resumed_from": str(result.resumed_from),
             "start_epoch": int(result.start_epoch),
+            "best_from_source": bool(result.best_from_source),
         },
     )
 
@@ -1066,7 +1122,10 @@ def _load_shard_records(shards: list[Path]) -> list[FoldSeedRecord]:
                         raw_groups=probs["raw_groups"].tolist(),
                         resume={
                             key: entry[key]
-                            for key in ("optimizer_state", "resumed_from", "start_epoch")
+                            for key in (
+                                "optimizer_state", "resumed_from", "start_epoch",
+                                "best_from_source",
+                            )
                             if key in entry
                         } or None,
                     )
@@ -1381,6 +1440,9 @@ def refit_final(
             optimizer_state=f"reset at epoch {int(result.start_epoch)}",
             resumed_from=str(result.resumed_from),
             start_epoch=int(result.start_epoch),
+            # With start_epoch and trained_epochs (the absolute best epoch + 1) this says
+            # whether the bundle is the source's or a resumed epoch's.
+            best_from_source=bool(result.best_from_source),
         )
     (out_dir / "config.json").write_text(json.dumps(config, indent=2))
     return out_dir
