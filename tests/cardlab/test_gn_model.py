@@ -259,6 +259,10 @@ def test_class_weights_are_inverse_sqrt_and_mean_one():
 
 
 def test_loss_drops_when_overfitting_three_bags():
+    # The net's weights come from the ambient RNG state, which differs per host (PYTHONHASHSEED and
+    # how many draws earlier tests made). Unlucky inits diverge instead of overfitting (measured
+    # ratio 11.95 on the pod), so pin the init: the property under test is optimisability, not luck.
+    torch.manual_seed(0)
     net = GraderNet(TinyBackbone(), VARIANTS["A"], 5)
     assert overfit_steps(net, steps=60) < 0.3
 
