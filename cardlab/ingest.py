@@ -194,6 +194,35 @@ def _read_fetch_log(settings: Settings) -> pd.DataFrame:
     return pd.read_parquet(path)[FETCH_LOG_COLUMNS]
 
 
+def relocate_local_paths(fetch_log: pd.DataFrame, photos_dir: Path) -> tuple[pd.DataFrame, int]:
+    """Point each recorded ``local_path`` at this machine's photos dir when the recorded path is absent.
+
+    The fetch log records the absolute path on the machine that downloaded the photo. A pod that
+    receives a copy of the data root has the same files under its own ``photos_dir``, so a row whose
+    recorded path does not exist here is re-pointed at ``photos_dir / <basename>`` **when that file
+    exists**. Nothing else changes: a path that already exists, a path whose basename is nowhere, and a
+    null path all stay exactly as recorded.
+    """
+    if "local_path" not in fetch_log.columns or fetch_log.empty:
+        return fetch_log.copy(), 0
+    photos_dir = Path(photos_dir)
+    out: list[object] = []
+    relocated = 0
+    for value in fetch_log["local_path"]:
+        if isinstance(value, str) and value and not Path(value).exists():
+            candidate = photos_dir / Path(value).name
+            if candidate.exists():
+                out.append(str(candidate))
+                relocated += 1
+                continue
+        out.append(value)
+    if relocated == 0:
+        return fetch_log.copy(), 0
+    fixed = fetch_log.copy()
+    fixed["local_path"] = pd.Series(out, index=fetch_log.index, dtype=object)
+    return fixed, relocated
+
+
 def _extra_candidates(settings: Settings) -> pd.DataFrame:
     """Browse rows from `collect`, once Task 14 exists; nothing otherwise.
 
@@ -248,7 +277,9 @@ def run(settings: Settings) -> Path:
     candidates = pd.concat(
         [read_b(settings.silver_dir), _extra_candidates(settings)], ignore_index=True
     )
-    corpus = _rematch(build_corpus(candidates, _read_fetch_log(settings)), settings)
+    fetch_log, relocated = relocate_local_paths(_read_fetch_log(settings), settings.photos_dir)
+    print(f"relocated local paths: {relocated} (recorded under another data root)")
+    corpus = _rematch(build_corpus(candidates, fetch_log), settings)
     path = settings.guard_write(settings.corpus_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     corpus.to_parquet(path, index=False)
