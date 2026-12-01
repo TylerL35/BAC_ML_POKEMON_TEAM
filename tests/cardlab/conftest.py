@@ -1,6 +1,33 @@
 import json
+import os
 
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _host_disk_floor_is_not_a_test_input():
+    """Take the host machine's free space out of every fetch test's verdict.
+
+    ``fetch._DiskGuard`` refuses to download once free space on the data volume drops
+    below ``settings.free_space_min_gib`` (5 GiB by default).  That floor describes the
+    machine, not ``tmp_path``, so while it is in force a test passes or fails depending
+    on how full this laptop's disk happens to be.  The tests below measure the fetch
+    code, not the host, so the floor is set to 0 for the whole session -- before any
+    ``Settings`` is constructed, and restored afterwards.
+
+    The guard itself stays covered: ``test_fetch_disk_guard.py`` pins its real behaviour
+    against a mocked free-space reading, including with a nonzero floor.
+    """
+    key = "CARDLAB_FREE_SPACE_MIN_GIB"
+    previous = os.environ.get(key)
+    os.environ[key] = "0"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 LISTINGS = [
     {"item_id": "366749903594", "card_id": "sv01-253", "image_url": "https://i.ebayimg.com/images/g/aaa/s-l1600.jpg",
