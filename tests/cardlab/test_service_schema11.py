@@ -15,6 +15,7 @@ from pathlib import Path
 import jsonschema
 
 import cardlab.service.result as result_module
+from cardlab.service.jobs import JobStore
 from cardlab.service.result import SCHEMA_VERSION, empty_result, grade_block
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -198,6 +199,20 @@ def test_attention_is_capped_at_the_twelve_heaviest_tiles():
     jsonschema.validate(_document(score), _schema())
 
 
+def test_attention_regions_outside_the_schema_enum_are_dropped():
+    """A region the schema does not know never reaches the frontend."""
+    score = _gradernet_score()
+    score["attention"] = [
+        {"photo_index": 0, "side": "front", "region": "corner_tl", "weight": 0.4},
+        {"photo_index": 0, "side": "front", "region": "not_a_region", "weight": 0.9},
+    ]
+
+    grade = grade_block(score, _Bundle())
+
+    assert [entry["region"] for entry in grade["attention"]] == ["corner_tl"]
+    jsonschema.validate(_document(score), _schema())
+
+
 def test_a_cannot_tell_grade_stays_null_and_bare():
     score = {
         "can_tell": False,
@@ -279,6 +294,82 @@ def test_examples_only_name_pictures_a_client_can_fetch():
                 assert name.endswith(".jpg"), name
 
 
+# --- pre-1.1 jobs already on disk ------------------------------------------
+
+
+def _price() -> dict:
+    """A complete pricing answer: the six keys the frontend reads."""
+    return {
+        "price_psa8": 21.5,
+        "price_psa9": 45.0,
+        "price_psa10": 132.0,
+        "expected_value": 61.25,
+        "currency": "USD",
+        "as_of": "2026-12-01",
+    }
+
+
+def _old_document() -> dict:
+    """A ``schema_version: "1"`` result: what a job graded before this deploy holds."""
+    document = _document(_gbm_score())
+    document["schema_version"] = "1"
+    del document["price"]
+    for key in ("grade", "model_kind", "attention", "attention_image"):
+        del document["grade"][key]
+    return document
+
+
+def _stored(tmp_path, document: dict) -> tuple[JobStore, str]:
+    """A ``JobStore`` holding one job folder whose ``result.json`` is ``document``."""
+    store = JobStore(tmp_path)
+    job_id = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+    folder = tmp_path / job_id
+    (folder / "input").mkdir(parents=True)
+    (folder / "files").mkdir()
+    (folder / "result.json").write_text(json.dumps(document), encoding="utf-8")
+    return store, job_id
+
+
+def test_a_pre_1_1_job_is_normalised_on_read(tmp_path):
+    """An old result is served as 1.1 with the missing keys filled, never guessed."""
+    store, job_id = _stored(tmp_path, _old_document())
+
+    result = store.read(job_id)
+
+    assert result["schema_version"] == "1.1"
+    assert result["price"] is None
+    grade = result["grade"]
+    assert grade["model_kind"] == "gbm"
+    assert grade["grade"] is None
+    assert grade["attention"] == []
+    assert grade["attention_image"] is None
+    assert grade["score"] == 9.25 and grade["can_tell"] is True
+    jsonschema.validate(result, _schema())
+
+
+def test_a_pre_1_1_job_that_never_graded_is_normalised_too(tmp_path):
+    document = _old_document()
+    document["grade"] = None
+    document["job"]["status"] = "failed"
+    document["job"]["reason"] = "interrupted"
+    store, job_id = _stored(tmp_path, document)
+
+    result = store.read(job_id)
+
+    assert result["schema_version"] == "1.1"
+    assert result["grade"] is None
+    assert result["price"] is None
+    jsonschema.validate(result, _schema())
+
+
+def test_a_1_1_job_is_served_verbatim(tmp_path):
+    """Normalisation only upgrades an old document; a 1.1 one is not rewritten."""
+    document = _document(_gradernet_score(), price=_price())
+    store, job_id = _stored(tmp_path, document)
+
+    assert store.read(job_id) == document
+
+
 # --- the one-page contract for the teammates -------------------------------
 
 
@@ -316,3 +407,14 @@ def test_contract_doc_names_the_endpoints_and_the_1_1_fields():
         "price",
     ):
         assert token in text, token
+
+
+def test_contract_doc_answers_the_price_and_version_questions():
+    """The four questions the reviewer said a frontend engineer will still ask."""
+    text = CONTRACT.read_text(encoding="utf-8")
+
+    assert "verbatim" in text
+    assert "major units" in text and "21.50" in text
+    assert "$id" in text and "schema_version" in text
+    assert "`example`" in text
+    assert "pricing bug" in text

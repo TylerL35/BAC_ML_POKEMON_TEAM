@@ -97,7 +97,10 @@ def price_block(
     if not isinstance(answer, dict):
         return {"error": "TypeError"}
     try:
-        json.dumps(answer)
+        # ``allow_nan=False``: NaN/Infinity are not JSON.  A job store would write
+        # them as ``NaN``, which a browser's ``JSON.parse`` rejects, so such an
+        # answer is an error entry (``ValueError``) instead of a stored document.
+        json.dumps(answer, allow_nan=False)
     except (TypeError, ValueError) as exc:
         # A block the job store cannot write would fail the whole job; the
         # contract says a bad answer is an error entry instead.

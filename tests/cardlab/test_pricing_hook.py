@@ -193,6 +193,14 @@ def test_an_unserialisable_answer_is_an_error(monkeypatch):
     assert pricing_hook.price_block(CARD_ID, _grade()) == {"error": "TypeError"}
 
 
+def test_a_nan_in_the_answer_is_an_error_not_a_written_nan(monkeypatch):
+    """``NaN`` is not JSON: it must be an error entry, never a stored document."""
+    answer = dict(PRICE, price_psa8=float("nan"))
+    monkeypatch.setitem(sys.modules, "pricing", _module(price=lambda *args: answer))
+
+    assert pricing_hook.price_block(CARD_ID, _grade()) == {"error": "ValueError"}
+
+
 # --- the runner writes the block into the graded result ---------------------
 
 
@@ -246,3 +254,19 @@ def test_a_broken_pricing_module_still_finishes_the_job(tmp_path, monkeypatch):
     assert result["job"]["status"] == "done"
     assert result["job"]["step"] == "graded"
     assert result["price"] == {"error": "RuntimeError"}
+
+
+def test_a_nan_price_never_reaches_the_stored_result(tmp_path, monkeypatch):
+    answer = dict(PRICE, expected_value=float("nan"))
+    monkeypatch.setitem(
+        sys.modules, "pricing", _module(price=_fake_price({}, answer))
+    )
+
+    result = _graded_job(tmp_path)
+
+    assert result["job"]["status"] == "done"
+    assert result["price"] == {"error": "ValueError"}
+    stored = (tmp_path / "jobs" / result["job"]["id"] / "result.json").read_text(
+        encoding="utf-8"
+    )
+    assert "NaN" not in stored

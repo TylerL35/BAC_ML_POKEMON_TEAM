@@ -33,6 +33,7 @@ __all__ = [
     "grade_block",
     "listing_centering_block",
     "attention_block",
+    "normalise_result",
     "photo_block",
 ]
 
@@ -353,6 +354,10 @@ def attention_block(value: object) -> list[dict]:
         region = _text(item.get("region"))
         if weight is None or index is None or region is None:
             continue
+        if region not in REGION_NAMES:
+            # The schema's region enum is REGION_NAMES: a name outside it would
+            # be served and then fail validation, so it is dropped here instead.
+            continue
         entries.append({
             "photo_index": index,
             "side": _text(item.get("side")) or "unknown",
@@ -361,6 +366,43 @@ def attention_block(value: object) -> list[dict]:
         })
     entries.sort(key=lambda entry: entry["weight"], reverse=True)
     return entries[:MAX_ATTENTION]
+
+
+def normalise_result(result: dict) -> dict:
+    """Upgrade a ``result.json`` written before schema 1.1, in place; return it.
+
+    ``JobStore`` keeps finished jobs for a week, so on deploy day a job folder
+    still holds a ``schema_version: "1"`` result: one with no top-level
+    ``price`` and a ``grade`` block without ``grade``/``model_kind``/``attention``
+    /``attention_image``.  Serving that verbatim would break the contract's "every
+    key is always present", so the store passes every read through here.
+
+    Only values a pre-1.1 document already implies are filled, never measured
+    ones: no pricing ran, so ``price`` is ``None`` (not an invented dict); the
+    old grader reported no attention, so ``attention`` is ``[]`` and
+    ``attention_image`` is ``None``; it never recorded a decision, so ``grade``
+    is ``None`` (read the v1 ``score`` instead); and pre-1.1 code wrote results
+    with the old grader only, so ``model_kind`` is ``"gbm"``.  Everything the
+    document does say — ``score``, ``p8``/``p9``/``p10``, ``can_tell`` — is left
+    exactly as stored.
+
+    A document that is already 1.1 is returned untouched: its writer is 1.1 code
+    and is responsible for its own keys.
+    """
+    if not isinstance(result, dict):
+        return result
+    if result.get("schema_version") == SCHEMA_VERSION:
+        return result
+    result["schema_version"] = SCHEMA_VERSION
+    result.setdefault("price", None)
+    grade = result.get("grade")
+    if not isinstance(grade, dict):
+        return result
+    grade.setdefault("grade", None)
+    grade.setdefault("model_kind", "gbm")
+    grade.setdefault("attention", [])
+    grade.setdefault("attention_image", None)
+    return result
 
 
 def _decision_index(value: object) -> int | None:

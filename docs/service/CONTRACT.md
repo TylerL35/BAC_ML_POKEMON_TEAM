@@ -51,12 +51,18 @@ unchanged. Unknown ids are refused at `POST /v1/jobs` with `400 unknown_card`.
 | `grade.attention` | array, at most 12 | `{photo_index, side, region, weight}`, heaviest first; `[]` for the old grader |
 | `grade.attention_image` | string or `null` | picture name for the attention overlay, fetched from `/v1/jobs/{job_id}/files/{name}` |
 | `price` | object or `null` | the pricing answer, `{"error": "<ExceptionType>"}` on failure, `null` when nothing was priced |
+| `example` | boolean | fixture files under `docs/api/examples/` only — **absent in real results** |
 
 Every v1 field is unchanged: top level `schema_version` (`"1.1"` now), `job`,
 `card`, `photos`, `centering`, `grade`, `warnings`, plus the v1 `grade` fields
 `score`, `interval`, `p8`, `p9`, `p10`, `can_tell`, `reason`, `experimental`,
 `model`, `model_accuracy`. `grade.experimental` stays `true`: treat the grade as
 experimental, not a verdict.
+
+The file is still named `docs/api/result-v1.schema.json` (so existing links keep
+working) while its `title` and `schema_version` say `1.1`; its `$id` is therefore
+**not** a version identity. Key off the document's `schema_version` and the
+schema's `title`, never the `$id`.
 
 When `grade.model_kind` is `"gradernet"` the decision is in `grade.grade` (8, 9
 or 10) and the v1 `grade.score` / `grade.interval` are `null` — GraderNet decides
@@ -88,7 +94,12 @@ The returned dict should carry (these keys are what the frontend reads):
 | `currency` | string | ISO 4217 code, e.g. `"USD"` |
 | `as_of` | string | ISO-8601 date the prices are from, e.g. `"2026-12-01"` |
 
-The dict is copied into the result verbatim (extra keys are allowed). `price` is
+The dict is copied into the result verbatim (extra keys are allowed). Amounts are
+decimal **major units** of `currency`: `21.5` is USD 21.50, not 2150 cents. A
+`null` inside the price object means the pricing package does not know that
+value. The service does not complete or repair the dict: a present `price`
+without the six keys is a **pricing bug** — treat a missing `price_psa*` as
+unknown, never as free. `price` is
 `null` only when there is nothing to price (no card id, a grade that cannot tell,
 a probability missing) or when no pricing package is installed under the
 configured name. A package that *is* installed but fails is an error entry, and
@@ -99,9 +110,30 @@ the grading job still finishes `done`:
 | the package itself is not installed | `null` |
 | it raises on import (its own missing dependency, a bad config) | `{"error": "<ExceptionType>"}` |
 | it has no `price` function, or `price` raises | `{"error": "<ExceptionType>"}` |
-| `price` returns a non-dict or a non-serialisable dict | `{"error": "TypeError"}` |
+| `price` returns a non-dict | `{"error": "TypeError"}` |
+| `price` returns a dict that is not JSON (an object, or a NaN/Infinity) | `{"error": "<ExcType>"}`, e.g. `{"error": "ValueError"}` for a NaN |
 
 The exception's message is never recorded — only its type.
+
+## Old jobs on disk
+
+A job `result.json` written before schema 1.1 is **normalised when it is read**
+(`JobStore.read` → `result.normalise_result`), so `GET /v1/jobs/{job_id}` always
+serves the key set above. The store fills only what the old document already
+implies and never invents a measurement:
+
+| Key | Filled with | Why that is not a lie |
+|---|---|---|
+| `schema_version` | `"1.1"` | the shape below is now 1.1's |
+| `price` | `null` | no pricing ran on that job |
+| `grade.model_kind` | `"gbm"` | pre-1.1 results were written by the old grader only |
+| `grade.attention` | `[]` | the old grader reported no attention |
+| `grade.attention_image` | `null` | there is no overlay picture |
+| `grade.grade` | `null` | no decision was recorded; read the v1 `grade.score` for an old job |
+
+Everything the old document does say (`score`, `p8`/`p9`/`p10`, `can_tell`, the
+photos, centering) is served unchanged. A document already at 1.1 is served
+verbatim.
 
 ## Examples
 

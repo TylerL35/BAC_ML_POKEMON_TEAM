@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from cardlab.service.result import SCHEMA_VERSION, empty_result
+from cardlab.service.result import SCHEMA_VERSION, empty_result, normalise_result
 
 __all__ = ["INPUT_DIR", "FILES_DIR", "RESULT_NAME", "SCHEMA_VERSION", "JobStore"]
 
@@ -309,13 +309,20 @@ class JobStore:
 
     # ------------------------------------------------------------------- reading
     def read(self, job_id: str) -> dict:
-        """The job's result; ``KeyError`` when there is no such job."""
+        """The job's result; ``KeyError`` when there is no such job.
+
+        The document passes through
+        :func:`~cardlab.service.result.normalise_result`, so a job graded before
+        schema 1.1 is upgraded on the way out and ``GET /v1/jobs/{id}`` always
+        serves the documented 1.1 key set.  A job already at 1.1 is untouched.
+        """
         try:
-            return json.loads(self._result_path(job_id).read_text(encoding="utf-8"))
+            result = json.loads(self._result_path(job_id).read_text(encoding="utf-8"))
         except FileNotFoundError:
             raise KeyError(job_id) from None
         except NotADirectoryError:
             raise KeyError(job_id) from None
+        return normalise_result(result)
 
     def _jobs(self) -> list[tuple[Path, dict | None]]:
         """``(folder, job block)`` per job folder; the block is ``None`` if unreadable.

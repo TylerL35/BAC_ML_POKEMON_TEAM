@@ -24,8 +24,12 @@
     },
     "grade": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/grade" }] },
     "price": {
-      "description": "null, the pricing function's dict, or {\"error\": \"<ExceptionType>\"}.",
-      "oneOf": [{ "type": "null" }, { "type": "object" }]
+      "description": "null, the pricing function's complete answer, or {\"error\": \"<ExceptionType>\"}.",
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/priceError" },
+        { "$ref": "#/$defs/priceAnswer" }
+      ]
     },
     "example": {
       "description": "true in the fixture files under docs/api/examples/ only.",
@@ -34,6 +38,33 @@
     "warnings": { "type": "array", "items": { "type": "string" } }
   },
   "$defs": {
+    "priceError": {
+      "description": "a pricing failure: the exception type only, never its message.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": { "error": { "type": "string" } }
+    },
+    "priceAnswer": {
+      "description": "the pricing function's dict, copied verbatim. A present price without these six keys is a pricing bug; a missing or null price_psa* means unknown, never free.",
+      "type": "object",
+      "required": [
+        "price_psa8",
+        "price_psa9",
+        "price_psa10",
+        "expected_value",
+        "currency",
+        "as_of"
+      ],
+      "properties": {
+        "price_psa8": { "type": ["number", "null"] },
+        "price_psa9": { "type": ["number", "null"] },
+        "price_psa10": { "type": ["number", "null"] },
+        "expected_value": { "type": ["number", "null"] },
+        "currency": { "type": ["string", "null"] },
+        "as_of": { "type": ["string", "null"] }
+      }
+    },
     "job": {
       "type": "object",
       "additionalProperties": false,
