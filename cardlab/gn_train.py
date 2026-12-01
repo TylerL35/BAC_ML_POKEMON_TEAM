@@ -31,6 +31,8 @@ target, ``holder == "slab"``) and ``groups`` (the bag ids, for reporting).
 from __future__ import annotations
 
 import json
+import shutil
+import contextlib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,8 +64,10 @@ from cardlab.regions import REGION_NAMES
 
 __all__ = [
     "TrainResult",
+    "amp_plan",
     "collate",
     "holder_mix",
+    "merge_shards",
     "predict",
     "refit_final",
     "run_cv",
@@ -342,6 +346,23 @@ def _sample_unlabelled(pool: list[Bag], count: int, rng: np.random.Generator) ->
     return [pool[int(i)] for i in index]
 
 
+def amp_plan(device: str, amp: bool) -> tuple[bool, torch.dtype | None, bool]:
+    """The mixed-precision plan for ``train_one``: ``(enabled, dtype, needs_scaler)``.
+
+    ``amp`` is CUDA-only. Off CUDA (or with ``amp=False``) it returns
+    ``(False, None, False)``, so ``train_one`` uses a plain ``nullcontext`` and the CPU
+    path is bit-identical to today. On CUDA it prefers **bfloat16** -- the A40 (Ampere)
+    and every later card keep a full fp32 dynamic range in bf16, so no gradient scaler is
+    needed -- and falls back to fp16 with a GradScaler on pre-Ampere hardware. The dtype
+    is chosen by the device's bf16 support, never by a CUDA version or a hard-coded path.
+    """
+    if not (bool(amp) and str(device).startswith("cuda")):
+        return False, None, False
+    if torch.cuda.is_bf16_supported():
+        return True, torch.bfloat16, False
+    return True, torch.float16, True
+
+
 def train_one(
     train: list[Bag],
     val: list[Bag],
@@ -358,6 +379,7 @@ def train_one(
     backbone_lr_mult: float = 0.1,
     warmup_epochs: int = 1,
     device: str | None = None,
+    amp: bool = False,
 ) -> TrainResult:
     """Train one fold/seed, early-stopping on the inner fold's log loss.
 
@@ -368,11 +390,21 @@ def train_one(
     ``unlabelled`` bags ride along for the holder adversary alone, one per labelled bag
     per step, with λ ramping linearly from 0 to ``cfg.adv_lambda_max`` over the first
     half of ``max_epochs``. ``patience >= max_epochs`` disables early stopping (the refit).
+
+    ``amp`` enables torch mixed precision, on CUDA only (see :func:`amp_plan`): bf16
+    on the A40/Ampere and later, fp16 with a GradScaler on pre-Ampere. Off CUDA the
+    autocast context is a plain ``nullcontext``, so the CPU path is bit-identical to
+    ``amp=False``.
     """
     torch.manual_seed(int(seed))
     np.random.seed(int(seed))
     rng = np.random.default_rng(int(seed))
     device = device or select_device()
+    use_amp, amp_dtype, needs_scaler = amp_plan(device, amp)
+    scaler = torch.cuda.amp.GradScaler() if needs_scaler else None
+    amp_context = (
+        torch.autocast(device_type="cuda", dtype=amp_dtype) if use_amp else contextlib.nullcontext()
+    )
 
     net = GraderNet(backbone_factory(), cfg, len(MEASURE_KEEP)).to(device)
     backbone_ids = {id(parameter) for parameter in net.backbone.parameters()}
@@ -417,18 +449,24 @@ def train_one(
                 continue
             batch = _moved(batch, device)
             optimizer.zero_grad()
-            out = net(batch, adv_lambda=lam)
-            grades = batch["grades"]
-            graded = torch.isfinite(grades)
-            if not bool(graded.any()):
-                continue
-            loss = corn_loss(out["logits"][graded], grades[graded], weights)
-            if lam > 0 and "adv_logit" in out:
-                loss = loss + lam * F.binary_cross_entropy_with_logits(
-                    out["adv_logit"], batch["slab"]
-                )
-            loss.backward()
-            optimizer.step()
+            with amp_context:
+                out = net(batch, adv_lambda=lam)
+                grades = batch["grades"]
+                graded = torch.isfinite(grades)
+                if not bool(graded.any()):
+                    continue
+                loss = corn_loss(out["logits"][graded], grades[graded], weights)
+                if lam > 0 and "adv_logit" in out:
+                    loss = loss + lam * F.binary_cross_entropy_with_logits(
+                        out["adv_logit"], batch["slab"]
+                    )
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
             losses.append(float(loss.detach()))
 
         val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
@@ -578,123 +616,153 @@ def _save_state(state_dict: dict, path: Path) -> None:
     )
 
 
-def run_cv(
-    bags: list[Bag],
+@dataclass
+class FoldSeedRecord:
+    """Everything one (fold, seed) run contributes to a CV: its probs and its history.
+
+    ``state_dict`` is present right after training and dropped (set to ``None``) once
+    the caller has persisted it, so a full CV never holds 15 backbones in memory. The
+    probs are what β is tuned on (``val_*``) and what the oof frames are built from
+    (``test_*``/``seen_*``/``raw_*``); each ``*_groups`` list names the scored bag ids
+    in ``*_probs``'s row order, so rows are matched by group, never by position.
+    """
+
+    fold: int
+    seed: int
+    best_epoch: int
+    history: list[dict]
+    val_probs: np.ndarray
+    val_groups: list[int]
+    test_probs: np.ndarray
+    test_groups: list[int]
+    seen_probs: np.ndarray
+    seen_groups: list[int]
+    raw_probs: np.ndarray
+    raw_groups: list[int]
+    state_dict: dict | None = None
+
+
+def _train_fold_seed(
+    fold: int,
+    seed: int,
+    train: list[Bag],
+    val: list[Bag],
     unlabelled: list[Bag],
     cache: TokenCache,
     cfg: GraderNetConfig,
     backbone_factory: Callable[[], nn.Module],
-    seeds: tuple[int, ...],
-    out_dir: Path,
-    **train_kw,
-) -> pd.DataFrame:
-    """Run the 5 outer folds with inner-fold validation; write and return the oof frame.
+    test: list[Bag],
+    seen: list[Bag],
+    raw_test: list[Bag],
+    device: str | None,
+    train_kw: dict,
+    amp: bool,
+) -> FoldSeedRecord:
+    """Train one (fold, seed) and score its test, seen and raw bags; return the record."""
+    result = train_one(
+        train, val, unlabelled, cache, cfg, backbone_factory, seed=seed, amp=amp, **train_kw
+    )
+    test_probs, _, test_groups = predict_scored(
+        result.state_dict, test, cache, cfg, backbone_factory, device
+    )
+    seen_probs, _, seen_groups = predict_scored(
+        result.state_dict, seen, cache, cfg, backbone_factory, device
+    )
+    if raw_test:
+        raw_probs, _, raw_groups = predict_scored(
+            result.state_dict, raw_test, cache, cfg, backbone_factory, device
+        )
+    else:
+        raw_probs = np.zeros((0, N_GRADES), dtype=np.float32)
+        raw_groups = []
+    return FoldSeedRecord(
+        fold=fold,
+        seed=seed,
+        best_epoch=int(result.best_epoch),
+        history=result.history,
+        val_probs=np.asarray(result.val_probs),
+        val_groups=list(result.val_groups),
+        test_probs=test_probs,
+        test_groups=test_groups,
+        seen_probs=seen_probs,
+        seen_groups=seen_groups,
+        raw_probs=raw_probs,
+        raw_groups=raw_groups,
+        state_dict=result.state_dict,
+    )
 
-    For each outer fold *f*: train on every bag whose ``fold`` is neither *f* nor
-    ``(f+1) % 5`` plus all ``train_only`` bags, validate on fold ``(f+1) % 5``, test on
-    fold *f*. Each seed is trained separately, the seeds' test probs are averaged into
-    the fold's ensemble, and β is tuned on the seed-averaged inner-fold probs. The fold's
-    own labelled training bags are scored too (``split = "train_seen"``) for the
-    seen-vs-unseen gap. Also scores each test bag's raw view (non-slab tokens only,
-    via ``raw_view``) with the same fold models and β, for the raw-card metric.
-    Writes ``oof.parquet``, ``oof_raw.parquet``, ``folds/f{f}_s{seed}.pt`` and
-    ``history.json``; bags with no non-slab token are recorded under
-    ``history.json["skipped"]["f{f}"]["raw"]`` and never scored as raw.
+
+def _assemble(
+    records: list[FoldSeedRecord],
+    bags: list[Bag],
+    out_dir: Path,
+    seed_values: tuple[int, ...],
+) -> pd.DataFrame:
+    """The seed-averaging and β-tuning stage, shared by ``run_cv`` and ``merge_shards``.
+
+    For each fold it verifies the seeds agree on which bags were scored, averages the
+    seeds' test/seen/raw/val probs, re-tunes β on the seed-averaged inner-val probs and
+    writes ``oof.parquet``, ``oof_raw.parquet`` and ``history.json`` -- the exact output
+    an unsharded ``run_cv`` writes, so a merge and a full run are interchangeable.
     """
-    _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
-    folds_dir = out_dir / "folds"
-    folds_dir.mkdir(parents=True, exist_ok=True)
-    seed_values = tuple(int(seed) for seed in seeds)
-    device = train_kw.get("device")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    by_fold: dict[int, list[FoldSeedRecord]] = {}
+    for record in records:
+        by_fold.setdefault(int(record.fold), []).append(record)
 
     rows: list[dict] = []
     raw_rows: list[dict] = []
     history: dict[str, dict] = {}
     betas: dict[str, list[float]] = {}
     skipped: dict[str, dict[str, list[int]]] = {}
-    for fold in range(N_FOLDS):
+    for fold in sorted(by_fold):
+        fold_records = sorted(by_fold[fold], key=lambda record: int(record.seed))
         inner = (fold + 1) % N_FOLDS
         test = [bag for bag in bags if not bag.train_only and bag.fold == fold]
         val = [bag for bag in bags if not bag.train_only and bag.fold == inner]
         train = [bag for bag in bags if bag.train_only or bag.fold not in (fold, inner)]
-        # The seen-vs-unseen gap is an sv01 number: ``train_only`` bags join the fit but
-        # are never scored, so they get no oof row.
         seen = [bag for bag in train if bag.grade is not None and not bag.train_only]
-        # Raw-card scoring re-predicts each test bag with only its non-slab tokens
-        # (spec §4.4). A bag with no non-slab token has no raw view and is excluded
-        # and counted below, never scored as raw.
         raw_test = [view for view in (raw_view(bag) for bag in test) if view is not None]
 
-        test_probs: list[np.ndarray] = []
-        seen_probs: list[np.ndarray] = []
-        raw_probs: list[np.ndarray] = []
-        val_probs: list[np.ndarray] = []
-        val_groups: list[int] | None = None
-        test_scored: list[int] | None = None
-        seen_scored: list[int] | None = None
-        raw_scored: list[int] | None = None
-        for seed in seed_values:
-            result = train_one(
-                train, val, unlabelled, cache, cfg, backbone_factory, seed=seed, **train_kw
-            )
-            _save_state(result.state_dict, folds_dir / f"f{fold}_s{seed}.pt")
-            history[f"f{fold}_s{seed}"] = {
-                "best_epoch": int(result.best_epoch),
-                "history": result.history,
-            }
-            if val_groups is None:
-                val_groups = list(result.val_groups)
-            elif list(result.val_groups) != val_groups:
+        val_groups = list(fold_records[0].val_groups)
+        test_scored = list(fold_records[0].test_groups)
+        seen_scored = list(fold_records[0].seen_groups)
+        raw_scored = list(fold_records[0].raw_groups)
+        for record in fold_records[1:]:
+            if list(record.val_groups) != val_groups:
                 raise ValueError(f"run_cv: fold {fold} seeds disagree on the validation bags")
-            probs, _, scored = predict_scored(
-                result.state_dict, test, cache, cfg, backbone_factory, device
-            )
-            test_probs.append(probs)
-            seen_pred, _, seen_here = predict_scored(
-                result.state_dict, seen, cache, cfg, backbone_factory, device
-            )
-            seen_probs.append(seen_pred)
-            if test_scored is None:
-                test_scored = scored
-            elif list(scored) != list(test_scored):
+            if list(record.test_groups) != test_scored:
                 raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored test bags")
-            if seen_scored is None:
-                seen_scored = seen_here
-            elif list(seen_here) != list(seen_scored):
+            if list(record.seen_groups) != seen_scored:
                 raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored seen bags")
-            if raw_test:
-                raw_pred, _, raw_here = predict_scored(
-                    result.state_dict, raw_test, cache, cfg, backbone_factory, device
-                )
-                raw_probs.append(raw_pred)
-                if raw_scored is None:
-                    raw_scored = raw_here
-                elif list(raw_here) != list(raw_scored):
-                    raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored raw bags")
-            val_probs.append(np.asarray(result.val_probs))
+            if list(record.raw_groups) != raw_scored:
+                raise ValueError(f"run_cv: fold {fold} seeds disagree on the scored raw bags")
 
+        test_mean = np.mean(np.stack([record.test_probs for record in fold_records]), axis=0)
+        seen_mean = np.mean(np.stack([record.seen_probs for record in fold_records]), axis=0)
+        val_mean = np.mean(np.stack([record.val_probs for record in fold_records]), axis=0)
         grade_of = {bag.group: float(bag.grade) for bag in val}
         beta = tune_bias(
-            np.mean(val_probs, axis=0),
-            np.asarray([grade_of[g] for g in (val_groups or [])], dtype=np.float64),
+            val_mean,
+            np.asarray([grade_of[g] for g in val_groups], dtype=np.float64),
         )
         betas[f"f{fold}"] = [float(value) for value in beta]
-        rows.extend(
-            _oof_rows(test, np.mean(test_probs, axis=0), beta, fold, "test", test_scored)
-        )
-        rows.extend(
-            _oof_rows(seen, np.mean(seen_probs, axis=0), beta, fold, "train_seen", seen_scored)
-        )
+        rows.extend(_oof_rows(test, test_mean, beta, fold, "test", test_scored))
+        rows.extend(_oof_rows(seen, seen_mean, beta, fold, "train_seen", seen_scored))
         if raw_test and raw_scored:
-            raw_rows.extend(
-                _oof_rows(raw_test, np.mean(raw_probs, axis=0), beta, fold, "test", raw_scored)
-            )
+            raw_mean = np.mean(np.stack([record.raw_probs for record in fold_records]), axis=0)
+            raw_rows.extend(_oof_rows(raw_test, raw_mean, beta, fold, "test", raw_scored))
         skipped[f"f{fold}"] = {
-            "test": [b.group for b in test if b.group not in set(test_scored or [])],
-            "train_seen": [b.group for b in seen if b.group not in set(seen_scored or [])],
-            "raw": [b.group for b in test if raw_view(b) is None],
+            "test": [bag.group for bag in test if bag.group not in set(test_scored)],
+            "train_seen": [bag.group for bag in seen if bag.group not in set(seen_scored)],
+            "raw": [bag.group for bag in test if raw_view(bag) is None],
         }
+        for record in fold_records:
+            history[f"f{record.fold}_s{record.seed}"] = {
+                "best_epoch": int(record.best_epoch),
+                "history": record.history,
+            }
 
     oof = pd.DataFrame(rows)
     oof.to_parquet(out_dir / "oof.parquet", index=False)
@@ -706,6 +774,183 @@ def run_cv(
         )
     )
     return oof
+
+
+def _save_shard_probs(record: FoldSeedRecord, folds_dir: Path) -> None:
+    """A shard's raw probs per (fold, seed): what the merge averages and re-tunes β on."""
+    np.savez(
+        folds_dir / f"f{record.fold}_s{record.seed}.npz",
+        test_probs=np.asarray(record.test_probs, dtype=np.float32),
+        test_groups=np.asarray(record.test_groups, dtype=np.int64),
+        val_probs=np.asarray(record.val_probs, dtype=np.float32),
+        val_groups=np.asarray(record.val_groups, dtype=np.int64),
+        seen_probs=np.asarray(record.seen_probs, dtype=np.float32),
+        seen_groups=np.asarray(record.seen_groups, dtype=np.int64),
+        raw_probs=np.asarray(record.raw_probs, dtype=np.float32),
+        raw_groups=np.asarray(record.raw_groups, dtype=np.int64),
+    )
+
+
+def _write_shard_manifest(records: list[FoldSeedRecord], out_dir: Path, seed_values: tuple[int, ...]) -> None:
+    """The partial ``shard.json``: this shard's folds/seeds history (no β, no skipped)."""
+    folds: dict[str, dict] = {}
+    for record in records:
+        folds[f"f{record.fold}_s{record.seed}"] = {
+            "best_epoch": int(record.best_epoch),
+            "history": record.history,
+        }
+    (out_dir / "shard.json").write_text(
+        json.dumps({"seeds": list(seed_values), "folds": folds}, indent=2)
+    )
+
+
+def _load_shard_records(shards: list[Path]) -> list[FoldSeedRecord]:
+    """Read every (fold, seed) record a set of partial run dirs saved."""
+    records: list[FoldSeedRecord] = []
+    seen: set[tuple[int, int]] = set()
+    for shard in shards:
+        shard = Path(shard)
+        manifest_path = shard / "shard.json"
+        if not manifest_path.exists():
+            raise ValueError(f"merge_shards: {shard} is not a partial run dir (no shard.json)")
+        manifest = json.loads(manifest_path.read_text())
+        for key, entry in manifest.get("folds", {}).items():
+            fold_text, seed_text = key[1:].split("_s")
+            fold, seed = int(fold_text), int(seed_text)
+            if (fold, seed) in seen:
+                raise ValueError(f"merge_shards: (fold, seed) {(fold, seed)} appears in two shards")
+            seen.add((fold, seed))
+            npz_path = shard / "folds" / f"{key}.npz"
+            if not npz_path.exists():
+                raise ValueError(f"merge_shards: {npz_path} is missing from shard {shard}")
+            with np.load(npz_path) as probs:
+                records.append(
+                    FoldSeedRecord(
+                        fold=fold,
+                        seed=seed,
+                        best_epoch=int(entry["best_epoch"]),
+                        history=entry["history"],
+                        val_probs=np.asarray(probs["val_probs"]),
+                        val_groups=probs["val_groups"].tolist(),
+                        test_probs=np.asarray(probs["test_probs"]),
+                        test_groups=probs["test_groups"].tolist(),
+                        seen_probs=np.asarray(probs["seen_probs"]),
+                        seen_groups=probs["seen_groups"].tolist(),
+                        raw_probs=np.asarray(probs["raw_probs"]),
+                        raw_groups=probs["raw_groups"].tolist(),
+                    )
+                )
+    return records
+
+
+def merge_shards(
+    shards: list[Path],
+    out_dir: Path,
+    bags: list[Bag],
+    seeds: tuple[int, ...] | None = None,
+) -> pd.DataFrame:
+    """Combine partial run dirs into exactly what an unsharded ``run_cv`` would write.
+
+    It averages the seeds' test probs per fold, re-tunes β per fold on the seed-averaged
+    inner-validation probs, and writes the same ``oof.parquet`` / ``oof_raw.parquet`` /
+    ``history.json``, copying the shards' ``folds/f{f}_s{seed}.pt`` checkpoints next to
+    them. ``bags`` must be the bags the shards trained on (the CLI rebuilds them from the
+    same manifest). ``seeds`` names the full seed list recorded in ``history.json``; the
+    sorted union of the shards' seeds otherwise. Returns the assembled oof frame.
+    """
+    _reject_foldless_bags(bags)
+    shard_paths = [Path(shard) for shard in shards]
+    records = _load_shard_records(shard_paths)
+    missing = [fold for fold in range(N_FOLDS) if fold not in {int(r.fold) for r in records}]
+    if missing:
+        raise ValueError(f"merge_shards: the shards do not cover folds {missing}")
+
+    out_dir = Path(out_dir)
+    folds_dir = out_dir / "folds"
+    folds_dir.mkdir(parents=True, exist_ok=True)
+    for shard in shard_paths:
+        source = shard / "folds"
+        if source.exists():
+            for checkpoint in source.glob("*.pt"):
+                destination = folds_dir / checkpoint.name
+                if not destination.exists():
+                    shutil.copy2(checkpoint, destination)
+
+    seed_values = (
+        tuple(sorted({int(record.seed) for record in records}))
+        if seeds is None
+        else tuple(int(seed) for seed in seeds)
+    )
+    return _assemble(records, bags, out_dir, seed_values)
+
+
+def run_cv(
+    bags: list[Bag],
+    unlabelled: list[Bag],
+    cache: TokenCache,
+    cfg: GraderNetConfig,
+    backbone_factory: Callable[[], nn.Module],
+    seeds: tuple[int, ...],
+    out_dir: Path,
+    folds: tuple[int, ...] | None = None,
+    shard: bool = False,
+    amp: bool = False,
+    **train_kw,
+) -> pd.DataFrame | None:
+    """Run the 5 outer folds with inner-fold validation; write and return the oof frame.
+
+    For each outer fold *f*: train on every bag whose ``fold`` is neither *f* nor
+    ``(f+1) % 5`` plus all ``train_only`` bags, validate on fold ``(f+1) % 5``, test on
+    fold *f*. Each seed is trained separately, the seeds' test probs are averaged into
+    the fold's ensemble, and β is tuned on the seed-averaged inner-fold probs. The fold's
+    own labelled training bags are scored too (``split = "train_seen"``) for the
+    seen-vs-unseen gap. Also scores each test bag's raw view (non-slab tokens only,
+    via ``raw_view``) with the same fold models and β, for the raw-card metric.
+
+    With ``folds`` (a subset of 0-4) and/or ``shard=True`` it writes a **partial run
+    dir** instead: each (fold, seed) keeps its checkpoint and its raw test/val/seen/raw
+    probs (``folds/f{f}_s{seed}.npz``) plus a ``shard.json`` manifest, so ``merge_shards``
+    can reproduce the full run. A shard writes no ``oof.parquet`` / ``history.json`` and
+    returns ``None``. The unsharded default writes ``oof.parquet``, ``oof_raw.parquet``,
+    ``folds/f{f}_s{seed}.pt`` and ``history.json``; bags with no non-slab token are
+    recorded under ``history.json["skipped"]["f{f}"]["raw"]`` and never scored as raw.
+    """
+    _reject_foldless_bags(bags)
+    out_dir = Path(out_dir)
+    folds_dir = out_dir / "folds"
+    folds_dir.mkdir(parents=True, exist_ok=True)
+    fold_values = tuple(range(N_FOLDS)) if folds is None else tuple(int(fold) for fold in folds)
+    seed_values = tuple(int(seed) for seed in seeds)
+    device = train_kw.get("device")
+
+    records: list[FoldSeedRecord] = []
+    for fold in fold_values:
+        inner = (fold + 1) % N_FOLDS
+        test = [bag for bag in bags if not bag.train_only and bag.fold == fold]
+        val = [bag for bag in bags if not bag.train_only and bag.fold == inner]
+        train = [bag for bag in bags if bag.train_only or bag.fold not in (fold, inner)]
+        # The seen-vs-unseen gap is an sv01 number: ``train_only`` bags join the fit but
+        # are never scored, so they get no oof row.
+        seen = [bag for bag in train if bag.grade is not None and not bag.train_only]
+        # Raw-card scoring re-predicts each test bag with only its non-slab tokens
+        # (spec §4.4). A bag with no non-slab token has no raw view and is excluded
+        # and counted below, never scored as raw.
+        raw_test = [view for view in (raw_view(bag) for bag in test) if view is not None]
+        for seed in seed_values:
+            record = _train_fold_seed(
+                fold, seed, train, val, unlabelled, cache, cfg, backbone_factory,
+                test, seen, raw_test, device, train_kw, amp,
+            )
+            _save_state(record.state_dict, folds_dir / f"f{fold}_s{seed}.pt")
+            if shard:
+                _save_shard_probs(record, folds_dir)
+            record.state_dict = None  # persisted; free the backbone before the next seed
+            records.append(record)
+
+    if shard:
+        _write_shard_manifest(records, out_dir, seed_values)
+        return None
+    return _assemble(records, bags, out_dir, seed_values)
 
 
 # ------------------------------------------------------------------ refit
@@ -810,6 +1055,7 @@ def refit_final(
     seeds: tuple[int, ...] | None = None,
     beta: np.ndarray | None = None,
     backbone_name: str | None = None,
+    amp: bool = False,
 ) -> Path:
     """The "6th model": train on every sv01 fold plus ``train_only`` for ``epochs``.
 
@@ -827,7 +1073,7 @@ def refit_final(
     train = [bag for bag in bags if bag.grade is not None]
     result = train_one(
         train, [], unlabelled, cache, cfg, backbone_factory,
-        seed=int(seed), max_epochs=int(epochs), patience=max(1, int(epochs)),
+        seed=int(seed), max_epochs=int(epochs), patience=max(1, int(epochs)), amp=amp,
     )
     _save_state(result.state_dict, out_dir / "final.pt")
     fold_beta = _fold_betas(out_dir) if beta is None else np.asarray(beta, dtype=np.float64)
