@@ -433,6 +433,10 @@ class TrainResult:
     history: list[dict]
     val_probs: np.ndarray
     val_groups: list[int]
+    #: the resume checkpoint this run loaded (``None`` for a fresh run) and the absolute
+    #: epoch it started at, so the caller can record "resumed_from"/"start_epoch".
+    resumed_from: str | None = None
+    start_epoch: int = 0
 
 
 def _cpu_state(net: nn.Module) -> dict:
@@ -465,6 +469,65 @@ def amp_plan(device: str, amp: bool) -> tuple[bool, torch.dtype | None, bool]:
     return True, torch.float16, True
 
 
+def _resume_state(
+    source: Path | dict | None, resume_epoch: int
+) -> tuple[dict | None, int, str | None]:
+    """The weights to load, the absolute epoch to start at, and where they came from.
+
+    ``source`` is a checkpoint as :func:`_write_epoch_checkpoint` writes it, a path to
+    one, or a bare state dict (or a path to one). A checkpoint's ``epoch`` is the last
+    epoch that finished, so training continues at ``epoch + 1``; a bare state dict has no
+    metadata, so ``resume_epoch`` -- the number of epochs its run had already completed
+    -- is the start.
+    """
+    if source is None:
+        return None, 0, None
+    if isinstance(source, dict):
+        payload, origin = source, str(source.get("resumed_from") or "checkpoint")
+    else:
+        payload, origin = torch.load(Path(source), map_location="cpu"), str(source)
+    if isinstance(payload, dict) and "state_dict" in payload and "epoch" in payload:
+        weights = payload["state_dict"]
+        start = int(payload["epoch"]) + 1
+        return weights, start, str(payload.get("resumed_from") or origin)
+    return payload, int(resume_epoch), origin
+
+
+def _write_epoch_checkpoint(
+    path: Path,
+    net: nn.Module,
+    best_state: dict | None,
+    optimizer: torch.optim.Optimizer,
+    epoch: int,
+    best_epoch: int,
+    best_loss: float,
+    history: list[dict],
+) -> None:
+    """Overwrite ``path`` with everything a resumed run needs after ``epoch``.
+
+    ``best_state`` is ``None`` only before the first improvement (e.g. a resume whose
+    ``max_epochs`` never runs an epoch); today's weights are then what the run returns.
+    The file is overwritten every epoch, never accumulated.
+    """
+    current = _cpu_state(net)
+    chosen_state = current if best_state is None else best_state
+    chosen_epoch = int(epoch) if best_state is None else int(best_epoch)
+    chosen_loss = float(best_loss) if best_state is not None else float("inf")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "state_dict": current,
+            "best_state": chosen_state,
+            "optimizer": optimizer.state_dict(),
+            "epoch": int(epoch),
+            "best_epoch": chosen_epoch,
+            "best_loss": chosen_loss,
+            "history": history,
+        },
+        path,
+    )
+
+
 def train_one(
     train: list[Bag],
     val: list[Bag],
@@ -483,6 +546,9 @@ def train_one(
     device: str | None = None,
     amp: bool = False,
     load_workers: int = 0,
+    checkpoint: Path | None = None,
+    resume_from: Path | dict | None = None,
+    resume_epoch: int = 4,
 ) -> TrainResult:
     """Train one fold/seed, early-stopping on the inner fold's log loss.
 
@@ -503,6 +569,14 @@ def train_one(
     token images (:func:`_collate_step`); the default 0 reads them from the main thread,
     which is the sequential trainer. Every random decision stays in this process either
     way, so the same seed trains the same model with any worker count.
+
+    ``checkpoint`` is where to write (overwrite, every epoch) the full training state;
+    ``None`` -- the default -- writes nothing and leaves today's behaviour untouched.
+    ``resume_from`` is a checkpoint (or a bare state dict, as a dict or a path): its
+    weights are loaded before the first step, the epoch counter starts at its
+    ``epoch + 1`` (or at ``resume_epoch`` when it carries no metadata), the warm-up is
+    skipped, λ is held at ``cfg.adv_lambda_max`` (the ramp counts as finished) and AdamW
+    starts fresh -- recorded as ``"resumed": true`` on every history entry.
     """
     torch.manual_seed(int(seed))
     np.random.seed(int(seed))
@@ -515,6 +589,10 @@ def train_one(
     )
 
     net = GraderNet(backbone_factory(), cfg, len(MEASURE_KEEP)).to(device)
+    resume_state, start_epoch, resumed_from = _resume_state(resume_from, resume_epoch)
+    resumed = resume_state is not None
+    if resumed:
+        net.load_state_dict(resume_state)
     backbone_ids = {id(parameter) for parameter in net.backbone.parameters()}
     optimizer = torch.optim.AdamW(
         [
@@ -540,13 +618,16 @@ def train_one(
     best_loss = float("inf")
     best_epoch = -1
     stale = 0
-    for epoch in range(int(max_epochs)):
-        frozen = not (cfg.finetune and epoch >= int(warmup_epochs))
+    for epoch in range(int(start_epoch), int(max_epochs)):
+        # A resumed run is past its warm-up whatever its absolute epoch says.
+        frozen = not (cfg.finetune and (resumed or epoch >= int(warmup_epochs)))
         trainable_tensors = _set_backbone_policy(net, cfg, trainable=not frozen)
         net.train()
         if trainable_tensors == 0:
             net.backbone.eval()  # nothing to train: a frozen backbone must not drift its BatchNorm
-        lam = float(cfg.adv_lambda_max) * min(1.0, epoch / half) if cfg.use_adversary else 0.0
+        lam = float(cfg.adv_lambda_max) if cfg.use_adversary else 0.0
+        if not resumed:  # a resumed run's ramp already finished: λ stays at its maximum
+            lam *= min(1.0, epoch / half)
 
         losses: list[float] = []
         order = rng.permutation(len(labelled))
@@ -582,26 +663,33 @@ def train_one(
         grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
         val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
         val_loss = _log_loss(val_probs, val_y)
-        history.append(
-            {
-                "epoch": epoch,
-                "train_loss": float(np.mean(losses)) if losses else float("nan"),
-                "val_loss": val_loss,
-                "adv_lambda": lam,
-                "backbone_trainable": trainable_tensors,
-            }
-        )
+        entry = {
+            "epoch": epoch,
+            "train_loss": float(np.mean(losses)) if losses else float("nan"),
+            "val_loss": val_loss,
+            "adv_lambda": lam,
+            "backbone_trainable": trainable_tensors,
+        }
+        if resumed:
+            entry["resumed"] = True
+        history.append(entry)
 
         improved = np.isfinite(val_loss) and val_loss < best_loss - 1e-9
         if improved:
             best_state, best_loss, best_epoch, stale = _cpu_state(net), val_loss, epoch, 0
         else:
             stale += 1
-            if stale >= int(patience):
-                break
+        if checkpoint is not None:
+            _write_epoch_checkpoint(
+                Path(checkpoint), net, best_state, optimizer, epoch, best_epoch, best_loss,
+                history,
+            )
+        if not improved and stale >= int(patience):
+            break
 
     if best_state is None:  # no inner fold to stop on (the refit): keep the last epoch
-        best_state, best_epoch = _cpu_state(net), len(history) - 1
+        best_state = _cpu_state(net)
+        best_epoch = len(history) - 1
     net.load_state_dict(best_state)
     val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
     return TrainResult(
@@ -610,6 +698,8 @@ def train_one(
         history=history,
         val_probs=val_probs,
         val_groups=list(val_groups),
+        resumed_from=resumed_from,
+        start_epoch=int(start_epoch),
     )
 
 
@@ -749,6 +839,9 @@ class FoldSeedRecord:
     raw_probs: np.ndarray
     raw_groups: list[int]
     state_dict: dict | None = None
+    #: resume bookkeeping (``optimizer_state``/``resumed_from``/``start_epoch``) when this
+    #: (fold, seed) continued a checkpoint; ``None`` for a fresh run.
+    resume: dict | None = None
 
 
 def _train_fold_seed(
@@ -766,10 +859,13 @@ def _train_fold_seed(
     device: str | None,
     train_kw: dict,
     amp: bool,
+    checkpoint: Path | None = None,
+    resume_from: Path | None = None,
 ) -> FoldSeedRecord:
     """Train one (fold, seed) and score its test, seen and raw bags; return the record."""
     result = train_one(
-        train, val, unlabelled, cache, cfg, backbone_factory, seed=seed, amp=amp, **train_kw
+        train, val, unlabelled, cache, cfg, backbone_factory, seed=seed, amp=amp,
+        checkpoint=checkpoint, resume_from=resume_from, **train_kw,
     )
     test_probs, _, test_groups = predict_scored(
         result.state_dict, test, cache, cfg, backbone_factory, device
@@ -798,6 +894,11 @@ def _train_fold_seed(
         raw_probs=raw_probs,
         raw_groups=raw_groups,
         state_dict=result.state_dict,
+        resume=None if result.resumed_from is None else {
+            "optimizer_state": f"reset at epoch {int(result.start_epoch)}",
+            "resumed_from": str(result.resumed_from),
+            "start_epoch": int(result.start_epoch),
+        },
     )
 
 
@@ -885,6 +986,7 @@ def _assemble(
             history[f"f{record.fold}_s{record.seed}"] = {
                 "best_epoch": int(record.best_epoch),
                 "history": record.history,
+                **(record.resume or {}),
             }
 
     oof = pd.DataFrame(rows)
@@ -921,6 +1023,7 @@ def _write_shard_manifest(records: list[FoldSeedRecord], out_dir: Path, seed_val
         folds[f"f{record.fold}_s{record.seed}"] = {
             "best_epoch": int(record.best_epoch),
             "history": record.history,
+            **(record.resume or {}),
         }
     (out_dir / "shard.json").write_text(
         json.dumps({"seeds": list(seed_values), "folds": folds}, indent=2)
@@ -961,6 +1064,11 @@ def _load_shard_records(shards: list[Path]) -> list[FoldSeedRecord]:
                         seen_groups=probs["seen_groups"].tolist(),
                         raw_probs=np.asarray(probs["raw_probs"]),
                         raw_groups=probs["raw_groups"].tolist(),
+                        resume={
+                            key: entry[key]
+                            for key in ("optimizer_state", "resumed_from", "start_epoch")
+                            if key in entry
+                        } or None,
                     )
                 )
     return records
@@ -1007,6 +1115,31 @@ def merge_shards(
     return _assemble(records, bags, out_dir, seed_values)
 
 
+def resolve_resume_checkpoint(source: Path, fold: int, seed: int) -> Path:
+    """The checkpoint to resume *this* (fold, seed) from.
+
+    ``source`` is either a checkpoint file (used for every fold/seed) or a run dir, in
+    which case ``folds/f{fold}_s{seed}.pt`` is resolved and a ``.epoch.pt`` written by
+    ``checkpoint_every_epoch`` is preferred over it. A missing file raises rather than
+    silently starting from epoch 0.
+    """
+    source = Path(source)
+    if source.is_dir():
+        folds = source / "folds"
+        preferred = folds / f"f{fold}_s{seed}.epoch.pt"
+        plain = folds / f"f{fold}_s{seed}.pt"
+        for candidate in (preferred, plain):
+            if candidate.exists():
+                return candidate
+        raise ValueError(
+            f"gn_train: {source} has no checkpoint for fold {fold} seed {seed} "
+            f"(looked for {preferred.name} and {plain.name})"
+        )
+    if not source.exists():
+        raise ValueError(f"gn_train: no resume checkpoint at {source}")
+    return source
+
+
 def run_cv(
     bags: list[Bag],
     unlabelled: list[Bag],
@@ -1019,6 +1152,9 @@ def run_cv(
     shard: bool = False,
     amp: bool = False,
     load_workers: int = 0,
+    checkpoint_every_epoch: bool = False,
+    resume_from: Path | None = None,
+    resume_epoch: int = 4,
     **train_kw,
 ) -> pd.DataFrame | None:
     """Run the 5 outer folds with inner-fold validation; write and return the oof frame.
@@ -1042,6 +1178,12 @@ def run_cv(
     ``load_workers`` is forwarded to every ``train_one`` (see :func:`_collate_step`): 0
     keeps the sequential assembly, k reads each step's token images on k workers. It is
     the same seed stream either way, so a CV is reproducible at any worker count.
+
+    ``checkpoint_every_epoch`` makes each (fold, seed) overwrite
+    ``folds/f{fold}_s{seed}.epoch.pt`` after every epoch. ``resume_from`` continues every
+    (fold, seed) from a checkpoint: a run dir (see :func:`resolve_resume_checkpoint`) or
+    one file for all of them, starting at ``epoch + 1`` or ``resume_epoch`` when the file
+    has no metadata. The resumed run writes its own ``out_dir`` and never the source's.
     """
     _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
@@ -1051,6 +1193,7 @@ def run_cv(
     seed_values = tuple(int(seed) for seed in seeds)
     device = train_kw.get("device")
     train_kw["load_workers"] = int(load_workers)
+    train_kw["resume_epoch"] = int(resume_epoch)
 
     records: list[FoldSeedRecord] = []
     for fold in fold_values:
@@ -1069,6 +1212,13 @@ def run_cv(
             record = _train_fold_seed(
                 fold, seed, train, val, unlabelled, cache, cfg, backbone_factory,
                 test, seen, raw_test, device, train_kw, amp,
+                checkpoint=(
+                    folds_dir / f"f{fold}_s{seed}.epoch.pt" if checkpoint_every_epoch else None
+                ),
+                resume_from=(
+                    resolve_resume_checkpoint(resume_from, fold, seed)
+                    if resume_from is not None else None
+                ),
             )
             _save_state(record.state_dict, folds_dir / f"f{fold}_s{seed}.pt")
             if shard:
@@ -1186,6 +1336,7 @@ def refit_final(
     backbone_name: str | None = None,
     amp: bool = False,
     load_workers: int = 0,
+    checkpoint_every_epoch: bool = False,
 ) -> Path:
     """The "6th model": train on every sv01 fold plus ``train_only`` for ``epochs``.
 
@@ -1195,6 +1346,7 @@ def refit_final(
     folds' β, found next to ``out_dir`` unless given). ``backbone_name`` lets the caller
     name a backbone whose factory is a ``lambda`` (the CLI's model name or ``"tiny"``);
     without it the factory's own name is used, ``"tiny"`` for ``TinyBackbone``.
+    ``checkpoint_every_epoch`` overwrites ``final.epoch.pt`` after every epoch.
     Returns ``out_dir``.
     """
     _reject_foldless_bags(bags)
@@ -1205,6 +1357,7 @@ def refit_final(
         train, [], unlabelled, cache, cfg, backbone_factory,
         seed=int(seed), max_epochs=int(epochs), patience=max(1, int(epochs)), amp=amp,
         load_workers=int(load_workers),
+        checkpoint=out_dir / "final.epoch.pt" if checkpoint_every_epoch else None,
     )
     _save_state(result.state_dict, out_dir / "final.pt")
     fold_beta = _fold_betas(out_dir) if beta is None else np.asarray(beta, dtype=np.float64)
@@ -1220,5 +1373,11 @@ def refit_final(
         "train_groups": sorted(int(bag.group) for bag in train),
         "history": result.history,
     }
+    if result.resumed_from is not None:
+        config.update(
+            optimizer_state=f"reset at epoch {int(result.start_epoch)}",
+            resumed_from=str(result.resumed_from),
+            start_epoch=int(result.start_epoch),
+        )
     (out_dir / "config.json").write_text(json.dumps(config, indent=2))
     return out_dir

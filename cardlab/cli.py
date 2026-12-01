@@ -791,6 +791,24 @@ def train_grader_net(
         help="DataLoader workers that read and decode each step's cached token images "
         "(0 = in-process, today's behaviour)",
     ),
+    checkpoint_every_epoch: bool = typer.Option(
+        False,
+        "--checkpoint-every-epoch",
+        help="write folds/f{fold}_s{seed}.epoch.pt after every epoch, so a stopped fold "
+        "can resume (overwritten each epoch)",
+    ),
+    resume_from: Path | None = typer.Option(
+        None,
+        "--resume-from",
+        help="run dir or checkpoint file to continue: a run dir resolves "
+        "folds/f{fold}_s{seed}.pt per fold/seed, preferring a .epoch.pt",
+    ),
+    resume_epoch: int = typer.Option(
+        4,
+        "--resume-epoch",
+        help="epochs the checkpoint's run already completed; only with --resume-from, and "
+        "only when the file carries no metadata",
+    ),
     tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
     max_epochs: int = typer.Option(40, "--max-epochs", help="epoch cap per fold and seed"),
     ssl_model: Path | None = typer.Option(
@@ -829,6 +847,10 @@ def train_grader_net(
         raise typer.BadParameter("--folds other than 0,1,2,3,4 needs --shard")
     if int(load_workers) < 0:
         raise typer.BadParameter("--load-workers must be >= 0")
+    if int(resume_epoch) < 0:
+        raise typer.BadParameter("--resume-epoch must be >= 0")
+    if resume_from is not None and not Path(resume_from).exists():
+        raise typer.BadParameter(f"--resume-from {resume_from} does not exist")
     manifest = pd.read_parquet(manifest_path)
     refs = (
         SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
@@ -852,13 +874,18 @@ def train_grader_net(
         seed_tag = ",".join(str(seed) for seed in seed_values)
         name += f"-shard-f{fold_tag}-s{seed_tag}"
     out = settings.guard_write(settings.models_dir / name)
+    if resume_from is not None and out.exists():
+        # Normal naming already. When that name is the source run dir (same date and
+        # fold/seed tags), a resumed run must not overwrite it: take a second dir.
+        out = settings.guard_write(settings.models_dir / f"{name}-resume")
     if shard:
         # A partial run dir is self-contained at its root: shard.json + folds/f{f}_s{s}.pt
         # and .npz, which `grader-net-merge` reads back verbatim.
         run_cv(
             bags, pool, TokenCache(cache_root), cfg, factory, seed_values, out,
             folds=fold_values, shard=True, amp=amp, max_epochs=max_epochs,
-            load_workers=int(load_workers),
+            load_workers=int(load_workers), checkpoint_every_epoch=bool(checkpoint_every_epoch),
+            resume_from=resume_from, resume_epoch=int(resume_epoch),
         )
         typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled")
         typer.echo(f"folds: {list(fold_values)}, seeds: {list(seed_values)}")
@@ -869,6 +896,8 @@ def train_grader_net(
     oof = run_cv(
         bags, pool, TokenCache(cache_root), cfg, factory, seed_values, cv_dir,
         amp=amp, max_epochs=max_epochs, load_workers=int(load_workers),
+        checkpoint_every_epoch=bool(checkpoint_every_epoch),
+        resume_from=resume_from, resume_epoch=int(resume_epoch),
     )
     history = json.loads((cv_dir / "history.json").read_text())
     best = [entry["best_epoch"] for entry in history["folds"].values()]
@@ -876,7 +905,7 @@ def train_grader_net(
     refit_final(
         bags, pool, TokenCache(cache_root), cfg, factory, epochs, seed_values[0], out,
         seeds=seed_values, backbone_name=backbone_name, amp=amp,
-        load_workers=int(load_workers),
+        load_workers=int(load_workers), checkpoint_every_epoch=bool(checkpoint_every_epoch),
     )
 
     skipped = sum(
