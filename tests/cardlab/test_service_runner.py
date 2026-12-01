@@ -75,7 +75,7 @@ def test_queued_result_validates(tmp_path):
     result = store.read(job_id)
     _validate(result)
 
-    assert result["schema_version"] == "1"
+    assert result["schema_version"] == "1.1"
     assert result["card"] is None
     assert result["photos"] == []
     assert result["centering"] is None
@@ -317,6 +317,6 @@ def test_create_truncates_long_upload_names(tmp_path):
 
 def test_schema_version_has_one_source(tmp_path):
     assert jobs.SCHEMA_VERSION is result_module.SCHEMA_VERSION
-    assert result_module.SCHEMA_VERSION == "1"
+    assert result_module.SCHEMA_VERSION == "1.1"
     source = (ROOT / "cardlab" / "service" / "jobs.py").read_text(encoding="utf-8")
     assert "SCHEMA_VERSION = " not in source

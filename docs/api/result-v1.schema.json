@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cardlab.local/api/result-v1.schema.json",
-  "title": "cardlab local grading service result (schema v1)",
+  "title": "cardlab local grading service result (schema 1.1)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -11,10 +11,11 @@
     "photos",
     "centering",
     "grade",
+    "price",
     "warnings"
   ],
   "properties": {
-    "schema_version": { "const": "1" },
+    "schema_version": { "const": "1.1" },
     "job": { "$ref": "#/$defs/job" },
     "card": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/card" }] },
     "photos": { "type": "array", "items": { "$ref": "#/$defs/photo" } },
@@ -22,6 +23,14 @@
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/listingCentering" }]
     },
     "grade": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/grade" }] },
+    "price": {
+      "description": "null, the pricing function's dict, or {\"error\": \"<ExceptionType>\"}.",
+      "oneOf": [{ "type": "null" }, { "type": "object" }]
+    },
+    "example": {
+      "description": "true in the fixture files under docs/api/examples/ only.",
+      "type": "boolean"
+    },
     "warnings": { "type": "array", "items": { "type": "string" } }
   },
   "$defs": {
@@ -265,7 +274,11 @@
         "reason",
         "experimental",
         "model",
-        "model_accuracy"
+        "model_accuracy",
+        "grade",
+        "model_kind",
+        "attention",
+        "attention_image"
       ],
       "properties": {
         "score": { "type": ["number", "null"] },
@@ -282,7 +295,45 @@
         "reason": { "type": ["string", "null"] },
         "experimental": { "const": true },
         "model": { "type": "string" },
-        "model_accuracy": { "$ref": "#/$defs/modelAccuracy" }
+        "model_accuracy": { "$ref": "#/$defs/modelAccuracy" },
+        "grade": {
+          "description": "the decision argmax(p + beta): 8, 9, 10, or null when it cannot tell.",
+          "oneOf": [
+            { "type": "null" },
+            { "type": "integer", "enum": [8, 9, 10] }
+          ]
+        },
+        "model_kind": { "type": "string", "enum": ["gradernet", "gbm"] },
+        "attention": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/attentionEntry" },
+          "maxItems": 12
+        },
+        "attention_image": { "type": ["string", "null"] }
+      }
+    },
+    "attentionEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["photo_index", "side", "region", "weight"],
+      "properties": {
+        "photo_index": { "type": "integer", "minimum": 0 },
+        "side": { "type": "string", "enum": ["front", "back", "unknown"] },
+        "region": {
+          "type": "string",
+          "enum": [
+            "corner_tl",
+            "corner_tr",
+            "corner_bl",
+            "corner_br",
+            "edge_t",
+            "edge_l",
+            "edge_r",
+            "edge_b",
+            "surface_art"
+          ]
+        },
+        "weight": { "type": "number" }
       }
     },
     "modelAccuracy": {

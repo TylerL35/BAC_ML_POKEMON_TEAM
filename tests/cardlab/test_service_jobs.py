@@ -50,9 +50,9 @@ def test_create_read_roundtrip(tmp_path):
     result = store.read(job_id)
 
     assert set(result) == {
-        "schema_version", "job", "card", "photos", "centering", "grade", "warnings",
+        "schema_version", "job", "card", "photos", "centering", "grade", "price", "warnings",
     }
-    assert result["schema_version"] == "1"
+    assert result["schema_version"] == "1.1"
     assert result["card"] is None
     assert result["photos"] == []
     assert result["centering"] is None

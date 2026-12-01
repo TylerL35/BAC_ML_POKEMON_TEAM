@@ -1,0 +1,410 @@
+{
+  "schema_version": "1.1",
+  "example": true,
+  "job": {
+    "id": "3f2a1c9d8b7e4a6f9c0d5e2b1a4f7c83",
+    "status": "done",
+    "step": "graded",
+    "reason": null,
+    "created": "2026-12-01T12:00:00+00:00",
+    "updated": "2026-12-01T12:00:14+00:00",
+    "attempts": 1,
+    "timings_s": {
+      "fetched": 0.8,
+      "registered": 2.1,
+      "centering": 0.9,
+      "regions": 1.4,
+      "graded": 3.7
+    },
+    "input": {
+      "kind": "photos",
+      "card_id": "sv01-001",
+      "ebay_url": null,
+      "n_photos": 2
+    }
+  },
+  "card": {
+    "id": "sv01-001",
+    "number": "001",
+    "name": "Sprigatito",
+    "in_scope": true,
+    "title_other_set": false,
+    "warning": null,
+    "resolved_by": "card_id"
+  },
+  "photos": [
+    {
+      "side": "front",
+      "registered": true,
+      "register_method": "rules",
+      "holder": "none",
+      "register_quality": 0.78,
+      "reason": null,
+      "images": {
+        "original": "p0_original.jpg",
+        "outline": "p0_outline.jpg",
+        "canon": "p0_canon.jpg"
+      },
+      "centering": {
+        "lr": 0.5714,
+        "tb": 0.5,
+        "psa_ratio_lr": "57/43",
+        "psa_ratio_tb": "50/50",
+        "borders_mm": [
+          4.0,
+          3.0,
+          4.0,
+          3.0
+        ],
+        "confidence": 0.91,
+        "method": "align",
+        "reason": null,
+        "overlay": "p0_centering.jpg"
+      },
+      "regions": [
+        {
+          "name": "corner_tl",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_corner_tl.jpg",
+          "whitening_frac": 0.021,
+          "outline_dev_mm": 0.04,
+          "sharpness": 118.5,
+          "glare_frac": 0.004,
+          "anomaly_border": 0.11,
+          "anomaly_silhouette": 0.08
+        },
+        {
+          "name": "corner_tr",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_corner_tr.jpg",
+          "whitening_frac": 0.018,
+          "outline_dev_mm": 0.03,
+          "sharpness": 121.0,
+          "glare_frac": 0.003,
+          "anomaly_border": 0.09,
+          "anomaly_silhouette": 0.07
+        },
+        {
+          "name": "corner_bl",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_corner_bl.jpg",
+          "whitening_frac": 0.026,
+          "outline_dev_mm": 0.05,
+          "sharpness": 116.2,
+          "glare_frac": 0.006,
+          "anomaly_border": 0.12,
+          "anomaly_silhouette": 0.09
+        },
+        {
+          "name": "corner_br",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_corner_br.jpg",
+          "whitening_frac": 0.015,
+          "outline_dev_mm": 0.03,
+          "sharpness": 124.4,
+          "glare_frac": 0.002,
+          "anomaly_border": 0.08,
+          "anomaly_silhouette": 0.06
+        },
+        {
+          "name": "edge_t",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_edge_t.jpg",
+          "whitening_frac": 0.04,
+          "outline_dev_mm": 0.06,
+          "sharpness": 110.8,
+          "glare_frac": 0.01,
+          "anomaly_border": 0.14,
+          "anomaly_silhouette": 0.1
+        },
+        {
+          "name": "edge_l",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_edge_l.jpg",
+          "whitening_frac": 0.035,
+          "outline_dev_mm": 0.05,
+          "sharpness": 112.6,
+          "glare_frac": 0.008,
+          "anomaly_border": 0.13,
+          "anomaly_silhouette": 0.09
+        },
+        {
+          "name": "edge_r",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_edge_r.jpg",
+          "whitening_frac": 0.038,
+          "outline_dev_mm": 0.05,
+          "sharpness": 111.9,
+          "glare_frac": 0.009,
+          "anomaly_border": 0.13,
+          "anomaly_silhouette": 0.09
+        },
+        {
+          "name": "edge_b",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_edge_b.jpg",
+          "whitening_frac": 0.045,
+          "outline_dev_mm": 0.07,
+          "sharpness": 109.4,
+          "glare_frac": 0.011,
+          "anomaly_border": 0.15,
+          "anomaly_silhouette": 0.11
+        },
+        {
+          "name": "surface_art",
+          "gradable": true,
+          "reason": null,
+          "image": "p0_region_surface_art.jpg",
+          "whitening_frac": 0.012,
+          "outline_dev_mm": 0.02,
+          "sharpness": 131.7,
+          "glare_frac": 0.001,
+          "anomaly_border": 0.06,
+          "anomaly_silhouette": 0.05
+        }
+      ]
+    },
+    {
+      "side": "back",
+      "registered": true,
+      "register_method": "rules",
+      "holder": "none",
+      "register_quality": 0.78,
+      "reason": null,
+      "images": {
+        "original": "p1_original.jpg",
+        "outline": "p1_outline.jpg",
+        "canon": "p1_canon.jpg"
+      },
+      "centering": {
+        "lr": 0.5,
+        "tb": null,
+        "psa_ratio_lr": "57/43",
+        "psa_ratio_tb": null,
+        "borders_mm": [
+          4.0,
+          3.0,
+          4.0,
+          3.0
+        ],
+        "confidence": 0.91,
+        "method": "edge",
+        "reason": null,
+        "overlay": "p1_centering.jpg"
+      },
+      "regions": [
+        {
+          "name": "corner_tl",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_corner_tl.jpg",
+          "whitening_frac": 0.021,
+          "outline_dev_mm": 0.04,
+          "sharpness": 118.5,
+          "glare_frac": 0.004,
+          "anomaly_border": 0.11,
+          "anomaly_silhouette": 0.08
+        },
+        {
+          "name": "corner_tr",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_corner_tr.jpg",
+          "whitening_frac": 0.018,
+          "outline_dev_mm": 0.03,
+          "sharpness": 121.0,
+          "glare_frac": 0.003,
+          "anomaly_border": 0.09,
+          "anomaly_silhouette": 0.07
+        },
+        {
+          "name": "corner_bl",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_corner_bl.jpg",
+          "whitening_frac": 0.026,
+          "outline_dev_mm": 0.05,
+          "sharpness": 116.2,
+          "glare_frac": 0.006,
+          "anomaly_border": 0.12,
+          "anomaly_silhouette": 0.09
+        },
+        {
+          "name": "corner_br",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_corner_br.jpg",
+          "whitening_frac": 0.015,
+          "outline_dev_mm": 0.03,
+          "sharpness": 124.4,
+          "glare_frac": 0.002,
+          "anomaly_border": 0.08,
+          "anomaly_silhouette": 0.06
+        },
+        {
+          "name": "edge_t",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_edge_t.jpg",
+          "whitening_frac": 0.04,
+          "outline_dev_mm": 0.06,
+          "sharpness": 110.8,
+          "glare_frac": 0.01,
+          "anomaly_border": 0.14,
+          "anomaly_silhouette": 0.1
+        },
+        {
+          "name": "edge_l",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_edge_l.jpg",
+          "whitening_frac": 0.035,
+          "outline_dev_mm": 0.05,
+          "sharpness": 112.6,
+          "glare_frac": 0.008,
+          "anomaly_border": 0.13,
+          "anomaly_silhouette": 0.09
+        },
+        {
+          "name": "edge_r",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_edge_r.jpg",
+          "whitening_frac": 0.038,
+          "outline_dev_mm": 0.05,
+          "sharpness": 111.9,
+          "glare_frac": 0.009,
+          "anomaly_border": 0.13,
+          "anomaly_silhouette": 0.09
+        },
+        {
+          "name": "edge_b",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_edge_b.jpg",
+          "whitening_frac": 0.045,
+          "outline_dev_mm": 0.07,
+          "sharpness": 109.4,
+          "glare_frac": 0.011,
+          "anomaly_border": 0.15,
+          "anomaly_silhouette": 0.11
+        },
+        {
+          "name": "surface_art",
+          "gradable": true,
+          "reason": null,
+          "image": "p1_region_surface_art.jpg",
+          "whitening_frac": 0.012,
+          "outline_dev_mm": 0.02,
+          "sharpness": 131.7,
+          "glare_frac": 0.001,
+          "anomaly_border": 0.06,
+          "anomaly_silhouette": 0.05
+        }
+      ]
+    }
+  ],
+  "centering": {
+    "front": {
+      "lr": 0.5714,
+      "tb": 0.5,
+      "psa_ratio_lr": "57/43",
+      "psa_ratio_tb": "50/50",
+      "confidence": 0.91,
+      "photo": "0"
+    },
+    "back": {
+      "lr": 0.5,
+      "tb": null,
+      "psa_ratio_lr": "50/50",
+      "psa_ratio_tb": null,
+      "confidence": 0.83,
+      "photo": "1"
+    }
+  },
+  "grade": {
+    "score": null,
+    "interval": null,
+    "p8": 0.11,
+    "p9": 0.24,
+    "p10": 0.65,
+    "can_tell": true,
+    "reason": null,
+    "experimental": true,
+    "model": "2026-12-01",
+    "model_accuracy": {
+      "balanced": 0.34,
+      "exact": 0.41
+    },
+    "grade": 10,
+    "model_kind": "gradernet",
+    "attention": [
+      {
+        "photo_index": 0,
+        "side": "front",
+        "region": "corner_tl",
+        "weight": 0.18
+      },
+      {
+        "photo_index": 0,
+        "side": "front",
+        "region": "edge_b",
+        "weight": 0.14
+      },
+      {
+        "photo_index": 1,
+        "side": "back",
+        "region": "surface_art",
+        "weight": 0.11
+      },
+      {
+        "photo_index": 0,
+        "side": "front",
+        "region": "corner_br",
+        "weight": 0.09
+      },
+      {
+        "photo_index": 0,
+        "side": "front",
+        "region": "edge_r",
+        "weight": 0.07
+      },
+      {
+        "photo_index": 1,
+        "side": "back",
+        "region": "edge_t",
+        "weight": 0.05
+      },
+      {
+        "photo_index": 0,
+        "side": "front",
+        "region": "corner_tr",
+        "weight": 0.04
+      },
+      {
+        "photo_index": 0,
+        "side": "front",
+        "region": "surface_art",
+        "weight": 0.03
+      }
+    ],
+    "attention_image": "p0_attention.jpg"
+  },
+  "price": {
+    "price_psa8": 21.5,
+    "price_psa9": 45.0,
+    "price_psa10": 132.0,
+    "expected_value": 61.25,
+    "currency": "USD",
+    "as_of": "2026-12-01"
+  },
+  "warnings": []
+}

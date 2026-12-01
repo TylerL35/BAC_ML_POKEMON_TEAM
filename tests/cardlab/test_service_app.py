@@ -109,7 +109,7 @@ def test_health_and_cards(tmp_path, monkeypatch):
     health = client.get("/v1/health").json()
     assert health == {
         "service": "cardlab",
-        "schema_version": "1",
+        "schema_version": "1.1",
         "bundle_id": ctx.manifest["bundle_id"],
         "model": ctx.bundle.version,
         "ebay_input": False,
