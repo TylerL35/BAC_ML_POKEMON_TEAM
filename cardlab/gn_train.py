@@ -31,6 +31,7 @@ target, ``holder == "slab"``) and ``groups`` (the bag ids, for reporting).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import contextlib
 from dataclasses import asdict, dataclass
@@ -43,6 +44,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset
 
 from cardlab.cornertrain import select_device
 from cardlab.embed import _dino_input
@@ -69,6 +71,7 @@ __all__ = [
     "holder_mix",
     "merge_shards",
     "predict",
+    "prefetch_step",
     "refit_final",
     "run_cv",
     "train_one",
@@ -204,6 +207,105 @@ def collate(
         "slab": torch.tensor(slab, dtype=torch.float32),
         "groups": groups,
     }
+
+
+class _StepImages(Dataset):
+    """One training step's cached token images, as a ``DataLoader`` worker sees them.
+
+    An item is one ``(photo_id, tile_name)`` key: the worker reads that token's npz
+    through ``TokenCache`` and returns ``(pid, index, images)``. It is deliberately pure
+    -- no sampling, no augmentation, no rng -- so the parent's random stream cannot
+    depend on which worker ran first. The pid rides along so a caller can see the
+    decode really happened off the main thread.
+    """
+
+    def __init__(self, keys: list[tuple[str, str]], cache: TokenCache):
+        self.keys = list(keys)
+        self.cache = cache
+
+    def __len__(self) -> int:
+        return len(self.keys)
+
+    def __getitem__(self, index: int) -> tuple[int, int, TokenImages | None]:
+        photo_id, tile_name = self.keys[int(index)]
+        return os.getpid(), int(index), self.cache.get(photo_id, tile_name)
+
+
+class _Prefetched:
+    """A ``TokenCache``-shaped view of one step's already-decoded images.
+
+    ``collate`` only asks its cache for ``get(photo_id, tile_name)``; this answers from
+    the images a worker decoded. A key that was not prefetched is a bug, not a thin
+    cache, so it raises ``KeyError`` instead of silently reading from disk.
+    """
+
+    def __init__(self, images: dict[tuple[str, str], TokenImages | None]):
+        self.images = images
+
+    def get(self, photo_id: str, tile_name: str) -> TokenImages | None:
+        return self.images[(str(photo_id), str(tile_name))]
+
+
+def _step_keys(bags: list[Bag]) -> list[tuple[str, str]]:
+    """The distinct ``(photo_id, tile_name)`` keys the step's bags read, in bag order."""
+    seen: set[tuple[str, str]] = set()
+    keys: list[tuple[str, str]] = []
+    for bag in bags:
+        for tok in bag.tokens:
+            key = (str(tok.photo_id), str(tok.tile_name))
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+    return keys
+
+
+def prefetch_step(
+    keys: list[tuple[str, str]], cache: TokenCache, load_workers: int
+) -> tuple[dict[tuple[str, str], TokenImages | None], set[int]]:
+    """Decode ``keys``' cached images on ``load_workers`` workers; ``(by key, pids seen)``.
+
+    Each worker reads its own npz through ``TokenCache``, so the per-token re-read and
+    JPEG decode that dominate a training step leave the main thread. The parent gets the
+    items back in key order, so the batch it assembles is the sequential one.
+    """
+    workers = int(load_workers)
+    if workers < 1:
+        raise ValueError(f"prefetch_step: load_workers must be >= 1, got {load_workers}")
+    loader = DataLoader(
+        _StepImages(keys, cache),
+        batch_size=None,
+        num_workers=workers,
+        # A private generator: DataLoader draws its per-iteration seed from the generator
+        # it is given, and the parent's torch stream must not move (Dropout reads it).
+        generator=torch.Generator().manual_seed(0),
+    )
+    images: dict[tuple[str, str], TokenImages | None] = {}
+    pids: set[int] = set()
+    for pid, index, image in loader:
+        images[keys[int(index)]] = image
+        pids.add(int(pid))
+    return images, pids
+
+
+def _collate_step(
+    bags: list[Bag],
+    cache: TokenCache,
+    cfg: GraderNetConfig,
+    rng: np.random.Generator,
+    load_workers: int,
+) -> dict:
+    """``collate`` one training step, reading its images on ``load_workers`` workers.
+
+    The workers only read and decode; every random decision -- which tokens, which
+    chunks, the holder augmentation -- stays here, in the parent, in the sequential
+    order. That is what keeps the batch (and the loss) identical to ``load_workers=0``,
+    which is today's path: the cache read straight from the main thread.
+    """
+    workers = int(load_workers)
+    if workers <= 0:
+        return collate(bags, cache, cfg, rng)
+    images, _ = prefetch_step(_step_keys(bags), cache, workers)
+    return collate(bags, _Prefetched(images), cfg, rng)
 
 
 def holder_mix(bag: Bag) -> str:
@@ -380,6 +482,7 @@ def train_one(
     warmup_epochs: int = 1,
     device: str | None = None,
     amp: bool = False,
+    load_workers: int = 0,
 ) -> TrainResult:
     """Train one fold/seed, early-stopping on the inner fold's log loss.
 
@@ -395,6 +498,11 @@ def train_one(
     on the A40/Ampere and later, fp16 with a GradScaler on pre-Ampere. Off CUDA the
     autocast context is a plain ``nullcontext``, so the CPU path is bit-identical to
     ``amp=False``.
+
+    ``load_workers`` is how many ``DataLoader`` workers read and decode a step's cached
+    token images (:func:`_collate_step`); the default 0 reads them from the main thread,
+    which is the sequential trainer. Every random decision stays in this process either
+    way, so the same seed trains the same model with any worker count.
     """
     torch.manual_seed(int(seed))
     np.random.seed(int(seed))
@@ -444,7 +552,8 @@ def train_one(
         order = rng.permutation(len(labelled))
         for start in range(0, len(order), int(bags_per_step)):
             step = [labelled[int(i)] for i in order[start:start + int(bags_per_step)]]
-            batch = collate([*step, *_sample_unlabelled(pool, len(step), rng)], cache, cfg, rng)
+            step_bags = [*step, *_sample_unlabelled(pool, len(step), rng)]
+            batch = _collate_step(step_bags, cache, cfg, rng, load_workers)
             if not batch["groups"]:
                 continue
             batch = _moved(batch, device)
@@ -909,6 +1018,7 @@ def run_cv(
     folds: tuple[int, ...] | None = None,
     shard: bool = False,
     amp: bool = False,
+    load_workers: int = 0,
     **train_kw,
 ) -> pd.DataFrame | None:
     """Run the 5 outer folds with inner-fold validation; write and return the oof frame.
@@ -928,6 +1038,10 @@ def run_cv(
     returns ``None``. The unsharded default writes ``oof.parquet``, ``oof_raw.parquet``,
     ``folds/f{f}_s{seed}.pt`` and ``history.json``; bags with no non-slab token are
     recorded under ``history.json["skipped"]["f{f}"]["raw"]`` and never scored as raw.
+
+    ``load_workers`` is forwarded to every ``train_one`` (see :func:`_collate_step`): 0
+    keeps the sequential assembly, k reads each step's token images on k workers. It is
+    the same seed stream either way, so a CV is reproducible at any worker count.
     """
     _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
@@ -936,6 +1050,7 @@ def run_cv(
     fold_values = tuple(range(N_FOLDS)) if folds is None else tuple(int(fold) for fold in folds)
     seed_values = tuple(int(seed) for seed in seeds)
     device = train_kw.get("device")
+    train_kw["load_workers"] = int(load_workers)
 
     records: list[FoldSeedRecord] = []
     for fold in fold_values:
@@ -1070,6 +1185,7 @@ def refit_final(
     beta: np.ndarray | None = None,
     backbone_name: str | None = None,
     amp: bool = False,
+    load_workers: int = 0,
 ) -> Path:
     """The "6th model": train on every sv01 fold plus ``train_only`` for ``epochs``.
 
@@ -1088,6 +1204,7 @@ def refit_final(
     result = train_one(
         train, [], unlabelled, cache, cfg, backbone_factory,
         seed=int(seed), max_epochs=int(epochs), patience=max(1, int(epochs)), amp=amp,
+        load_workers=int(load_workers),
     )
     _save_state(result.state_dict, out_dir / "final.pt")
     fold_beta = _fold_betas(out_dir) if beta is None else np.asarray(beta, dtype=np.float64)
