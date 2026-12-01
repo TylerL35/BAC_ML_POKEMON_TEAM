@@ -1006,8 +1006,15 @@ def _grader_net_pictures(
 def _grader_net_html(report: dict, table: pd.DataFrame) -> str:
     """A single-file report: ablation table, adoption verdict and confusion tables."""
     verdict = report.get("adoption") or {}
-    verdict_line = (
-        "ADOPT" if verdict.get("adopt") else (", ".join(verdict.get("failed") or []) or "no verdict")
+    failed = ", ".join(verdict.get("failed") or []) or "no verdict"
+    if verdict.get("inconclusive"):
+        verdict_line = f"INCONCLUSIVE ({failed})"
+    else:
+        verdict_line = "ADOPT" if verdict.get("adopt") else failed
+    shipped_line = (
+        f"shipped grader: {report.get('shipped_source')}"
+        + (f" (centering {report.get('shipped_centering')})" if report.get("shipped_centering") else "")
+        + (f" -- {report.get('shipped_model')}" if report.get("shipped_model") else "")
     )
     parts = [
         "<!doctype html><html><head><meta charset='utf-8'><title>grader-net report</title>",
@@ -1015,6 +1022,7 @@ def _grader_net_html(report: dict, table: pd.DataFrame) -> str:
         "th,td{border:1px solid #ccc;padding:.4em .6em;text-align:right}th{background:#f4f4f4}",
         "</style></head><body>",
         f"<h1>grader-net report</h1><p>adoption: <strong>{verdict_line}</strong></p>",
+        f"<p>{shipped_line}</p>",
         "<h2>ablation</h2>",
         table.to_html(),
     ]
@@ -1033,6 +1041,14 @@ def _grader_net_html(report: dict, table: pd.DataFrame) -> str:
 def grader_net_report(
     runs: list[Path] = typer.Option(
         ..., "--runs", help="grader-net run directory (each holds cv/oof.parquet); repeatable"
+    ),
+    shipped_model: Path | None = typer.Option(
+        None,
+        "--shipped-model",
+        help=(
+            "the shipped grader bundle to compare against (default: the newest "
+            "models/grader-* that is a plain bundle, never a models/grader-net-* run)"
+        ),
     ),
     pictures: int = typer.Option(
         0,
@@ -1078,22 +1094,69 @@ def grader_net_report(
     comparison = None
     verdict = None
     note = None
+    shipped_source = "none"
+    shipped_centering: str | None = None
+    shipped_dir = _shipped_grader_dir(settings, shipped_model)
     try:
         manifest = pd.read_parquet(manifest_path)
-        nn, probes = _grader_nn(settings, manifest)
-        bundle = _train_grader(manifest, settings, nn=nn, probes=probes)
-        if bundle.heldout is not None and len(bundle.heldout):
-            heldout = bundle.heldout.copy()
-            oof_dtype = run_oofs[headline]["group"].dtype
-            if str(heldout["group"].dtype) != str(oof_dtype):
-                heldout["group"] = heldout["group"].astype(oof_dtype)
-            comparison = compare_shipped(run_oofs[headline], heldout)
-            ok, failed = adopt(run_scores[headline], comparison)
-            verdict = {"adopt": ok, "failed": failed, "headline": headline}
-            typer.echo("ADOPT" if ok else (", ".join(failed) or "DO NOT ADOPT"))
+        if shipped_dir is None:
+            raise LookupError(
+                "no shipped grader bundle on disk (pass --shipped-model DIR)"
+            )
+        shipped = GraderBundle.load(shipped_dir)
+        if shipped.heldout is not None and len(shipped.heldout):
+            heldout = shipped.heldout
+            shipped_source = "bundle"
+            shipped_centering = shipped.centering
+            typer.echo(f"shipped: {shipped_dir} (its own per-group held-out predictions)")
+        else:
+            # The bundle predates GraderBundle.heldout (the 2026-11-18 bundles do), so
+            # re-train it -- but with ITS OWN centering, never train_grader's default,
+            # or shipped_exact would describe a different grader than the shipped one.
+            shipped_centering = _shipped_bundle_centering(shipped_dir)
+            typer.echo(
+                f"shipped: {shipped_dir} has no per-group held-out predictions; re-training "
+                f"it with its own centering={shipped_centering!r} "
+                "(the bundle predates GraderBundle.heldout)"
+            )
+            nn, probes = _grader_nn(settings, manifest)
+            retrained = _train_grader(
+                manifest, settings, nn=nn, probes=probes, centering=shipped_centering
+            )
+            if retrained.heldout is None or not len(retrained.heldout):
+                raise LookupError("the re-trained shipped grader exposed no held-out predictions")
+            heldout = retrained.heldout
+            shipped_source = "retrained"
+
+        heldout = heldout[["group", "pred"]].copy()
+        oof_dtype = run_oofs[headline]["group"].dtype
+        if str(heldout["group"].dtype) != str(oof_dtype):
+            heldout["group"] = heldout["group"].astype(oof_dtype)
+        comparison = compare_shipped(run_oofs[headline], heldout)
+        ok, failed = adopt(run_scores[headline], comparison)
+        verdict = {"adopt": ok, "failed": failed, "headline": headline}
+        typer.echo("ADOPT" if ok else (", ".join(failed) or "DO NOT ADOPT"))
     except Exception as error:  # noqa: BLE001 - the report must survive a missing encoder cache
+        # Never invent shipped_exact: with no trusted shipped grader the adoption rule
+        # is unknown, so the verdict is explicitly inconclusive and the rule failed.
+        reason = f"shipped grader unavailable: {error}"
+        _, failed = adopt(
+            run_scores[headline], {"net_exact": float("nan"), "shipped_exact": float("nan")}
+        )
+        verdict = {
+            "adopt": False,
+            "failed": failed,
+            "headline": headline,
+            "inconclusive": True,
+            "reason": reason,
+        }
+        comparison = None
+        shipped_source = "none"
+        shipped_centering = None
         note = f"compare_shipped skipped: {error}"
-        typer.echo(note, err=True)
+        typer.echo(
+            f"INCONCLUSIVE: {reason}; failed rule(s): {', '.join(failed)}", err=True
+        )
 
     table = ablation_table(run_scores)
     report = {
@@ -1103,6 +1166,9 @@ def grader_net_report(
         "compare_shipped": comparison,
         "adoption": verdict,
         "raw_cards": raw_cards,
+        "shipped_source": shipped_source,
+        "shipped_model": str(shipped_dir) if shipped_dir is not None else None,
+        "shipped_centering": shipped_centering,
     }
     if note:
         report["note"] = note
@@ -1123,6 +1189,42 @@ def grader_net_report(
             typer.echo(f"pictures skipped: {error}", err=True)
         else:
             typer.echo(f"pictures: {written} -> {settings.dataset_dir / 'grader_net_pictures'}")
+
+
+def _shipped_grader_dir(settings: Settings, override: Path | None = None) -> Path | None:
+    """The shipped grader bundle to compare against, or None when there is none.
+
+    ``--shipped-model`` (``override``) wins when given. Otherwise this is the newest
+    ``models/grader-*`` directory that is a plain :class:`GraderBundle` -- it carries a
+    ``refs.json`` -- and is **not** a GraderNet run: those are saved as
+    ``models/grader-net-<variant>-<date>`` and hold ``cv/`` plus ``config.json``, so they
+    are skipped by name. Directory names end in an ISO date, so a name sort is a date
+    sort and the last entry is the newest.
+    """
+    if override is not None:
+        return Path(override)
+    models_dir = settings.models_dir
+    if not models_dir.is_dir():
+        return None
+    candidates = sorted(
+        path
+        for path in models_dir.glob("grader-*")
+        if path.is_dir()
+        and not path.name.startswith("grader-net-")
+        and (path / "refs.json").is_file()
+    )
+    return candidates[-1] if candidates else None
+
+
+def _shipped_bundle_centering(directory: Path) -> str:
+    """The centering a shipped bundle was trained with, from its own ``refs.json``.
+
+    Read exactly like :meth:`GraderBundle.load` reads it (``"edge"`` when the key is
+    absent, for bundles saved before the field existed) and report it, so a re-trained
+    comparison is never silently trained with a different centering.
+    """
+    refs = json.loads((directory / "refs.json").read_text())
+    return str(refs.get("centering", "edge"))
 
 
 def _read_photo(path: str) -> np.ndarray | None:
