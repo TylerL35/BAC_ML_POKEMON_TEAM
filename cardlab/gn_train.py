@@ -1186,6 +1186,7 @@ def refit_final(
     backbone_name: str | None = None,
     amp: bool = False,
     load_workers: int = 0,
+    refit_only: bool = False,
 ) -> Path:
     """The "6th model": train on every sv01 fold plus ``train_only`` for ``epochs``.
 
@@ -1195,7 +1196,8 @@ def refit_final(
     folds' β, found next to ``out_dir`` unless given). ``backbone_name`` lets the caller
     name a backbone whose factory is a ``lambda`` (the CLI's model name or ``"tiny"``);
     without it the factory's own name is used, ``"tiny"`` for ``TinyBackbone``.
-    Returns ``out_dir``.
+    ``refit_only`` records that this bundle came from ``train-grader-net --refit-only``
+    (no CV in front of it) instead of the tail of a CV run. Returns ``out_dir``.
     """
     _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
@@ -1211,6 +1213,7 @@ def refit_final(
     config = {
         "cfg": asdict(cfg),
         "variant": _variant_name(cfg),
+        "refit_only": bool(refit_only),
         "epochs": int(epochs),
         "backbone": _backbone_name(backbone_factory, backbone_name),
         "seeds": [int(value) for value in (seeds if seeds is not None else (seed,))],
