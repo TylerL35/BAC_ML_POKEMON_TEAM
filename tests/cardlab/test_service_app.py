@@ -399,6 +399,11 @@ def test_worker_timeout_marks_failed(tmp_path, monkeypatch):
 
 
 def test_worker_child_startup_failure_marks_failed(tmp_path, monkeypatch):
+    # The child is a ``spawn`` process that imports cardlab.service.app + torch + cv2 + transformers
+    # before run_job can fail; on a loaded pod that costs ~20 s (measured), and the job needs two
+    # child lives (crash, retry, crash) before it is failed as worker_crashed. Budgets therefore
+    # scale with the host instead of assuming a fast laptop.
+    startup_budget_s = 180
     monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
     monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
     ctx = _runtime(tmp_path)
@@ -409,9 +414,9 @@ def test_worker_child_startup_failure_marks_failed(tmp_path, monkeypatch):
     )
 
     monkeypatch.setattr(runner, "run_job", _raise_run_job)
-    create_app(ctx, store, start_worker=True, job_timeout_s=10)
+    create_app(ctx, store, start_worker=True, job_timeout_s=startup_budget_s)
 
-    deadline = time.time() + 10
+    deadline = time.time() + 2 * startup_budget_s
     job = None
     while time.time() < deadline:
         job = store.read(job_id)["job"]
