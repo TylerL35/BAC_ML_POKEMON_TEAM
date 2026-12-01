@@ -355,3 +355,46 @@ trainable row was removed, and the exclusion is recorded here with counts.
 An earlier attempt at this fix matched on `fold.isna().all() and labelled` and would have dropped **376,848
 rows**; it was caught by an assertion, the manifest was restored from the backup taken moments earlier
 (`562,311` rows verified), and the precise version above was then applied.
+
+## DEADLINE PROJECTION (13:50 ET) — the trainer is **I/O-bound**, not GPU-bound
+
+Measured on pod 1, `grader-net-A-2026-12-01-shard-f0-s0`, fp32 smoke (`--max-epochs 2`, log
+`/workspace/logs/smoke_fp32.log`):
+
+| measurement | value |
+|---|---|
+| CPU prep before the first GPU allocation (manifest → bags → cache index → DINOv3 load) | **≈19 min** |
+| GPU 0 utilisation while "training" | **0 %** in 6/6 samples (one 100 % blip in 10) |
+| GPU memory held | 21.4 GB (the model is resident; the GPU is waiting) |
+| trainer process | ~1.3 cores, 30 GB RSS |
+| **read throughput from the network volume** | **2,311 MB/min = 38 MB/s** |
+| token cache on the volume | **47 GB / 32,585 npz** |
+| full cache pass at that rate | **≈20 min** |
+| fp32 smoke, 2 epochs | still running at 60 min → **≥20–30 min per epoch** |
+
+So each epoch is ~47 GB of npz reads over a 38 MB/s network volume. bf16 (`a93199e`) mainly shortens GPU steps,
+which are **not** the bottleneck — a bf16 smoke was started 13:49 on pod 1 GPU 1 (`/workspace/logs/smoke_bf16.log`,
+separate root `/workspace/bf16` so the run dirs cannot collide) to measure it, but no large gain is expected.
+
+Projection model: `job = 20 min prep + epochs × 21 min`; 16 lanes (8 per pod, `--amp`, `--shard`); a variant needs
+all 5 folds before `grader-net-merge`; report ≈ 40 min after the last job. Assumes patience-5 early stopping is
+**not** reachable at these caps (it would need ≥6 epochs), so the cap is the honest driver.
+
+| row | jobs | epochs | job time | rounds | wave wall | finish (ET, from 14:15) |
+|---|---|---|---|---|---|---|
+| full design, default cap | 40 | 40 | 14.3 h | 2.5 | 36 h | **impossible tonight** |
+| full design, `--max-epochs 20` | 40 | 20 | 7.2 h | 2.5 | 18 h | impossible |
+| full design, `--max-epochs 8` | 40 | 8 | 3.0 h | 2.5 | 7.5 h | ~21:45 ✗ |
+| full design, `--max-epochs 6` | 40 | 6 | 2.3 h | 2.5 | 5.8 h | ~20:00 (no margin) |
+| full design, `--max-epochs 4` | 40 | 4 | 1.6 h | 2.5 | 4.0 h | **~18:15 ✓ 20:00** |
+| **drop D+E, `--max-epochs 4`** | 30 | 4 | 1.6 h | 2 | 3.2 h | **~17:30 ✓** with margin |
+| drop D+E + A×2 seeds, `--max-epochs 4` | 25 | 4 | 1.6 h | 2 | 3.2 h | ~17:30 ✓ |
+| drop D+E + A×2, `--max-epochs 6` | 25 | 6 | 2.3 h | 2 | 4.6 h | ~18:45 ✓ |
+
+**The big lever, if the owner wants more epochs:** move the token cache to the pod's **local disk**. The labelled
+bags need ≈34 GB of the 47 GB (container has 46 GB free), so it fits and the copy itself costs ~15 min per pod at
+the same 38 MB/s. After that, epochs become GPU-bound instead of 20 min of I/O, which is what makes the full design
+possible at all. Not started — it is the owner's call (option **H** below).
+
+**GPU-hours/$** for the rows above at ≈$9.50/h for both pods: 4.0 h → **$38**; 3.2 h → **$30**; 5.8 h → $55;
+full design tonight is not reachable at any cap ≥8.
