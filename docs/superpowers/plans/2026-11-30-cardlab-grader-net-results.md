@@ -487,3 +487,12 @@ lanes cannot re-run a packed job — every (variant, fold, seed) has exactly one
 Re-projection: all jobs start ≈15:20, 4 epochs at the measured ~22 min ≈ 1.5 h → **last job ≈17:20**, then
 `grader-net-merge` (A, B, C, F) + `grader-net-report --pictures 24` ≈45 min → **report ≈18:05**, well inside 20:00.
 Recorded cost at ~$9.50/h: ≈$27.
+
+### always-9 baseline on the FINAL 559,521-row manifest (owner requirement)
+
+`always9_baseline(manifest)` over test-set physical groups with a point label on the final rows (after the three
+exclusions): **n = 1,975, exact 0.5291**, per grade 8: 300 · 9: 1,045 · 10: 630. (The earlier n = 1,982 / 0.5288 was
+measured before the owner-approved foldless-group drop, which removed 85 labelled photos.) The
+`0.3745` balanced guardrail value remains the rule; the **macros** for adoption are recomputed at report time on
+these rows, and every comparison (always-9, `gnshipped`'s retrained shipped grader, GraderNet A–F) uses this same
+manifest.
