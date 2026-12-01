@@ -281,3 +281,77 @@ GPU via `run_lane.sh` (`CUDA_VISIBLE_DEVICES=<n>`, `--shard`, `--amp`, its own r
 40 jobs: A 15, B 5, C 5, D 5, E 5, F 5. After the wave: `grader-net-merge` per variant, then
 `grader-net-report`. Extras (refit, `--other-set-raw`, A with an SSL model, the frozen corner run) only if
 they can finish before 20:00 ET, otherwise recorded as "not run (deadline)".
+
+### Ruling record — the two opt-in exclusions and the numbers the 05:50 / 08:56 / 10:58 notes asked for
+
+Owner rulings (STEERING 10:58): `--drop-fold-leak-rows` **approved**; the manifest built with it stands.
+
+| what 05:50 asked for | value on the rebuilt rows (hamming 2) |
+|---|---|
+| physical groups | **107,730** computed, **28,043** present in the manifest |
+| largest group | **26,676 photos** |
+| **multi-card** groups | **119**, holding **65,412 photos** |
+| sv01 evaluation rows inside multi-card groups | **8,658 rows / 962 photos**, of **116,613 rows / 12,957 sv01 photos** (7.4 % of rows) |
+| train-only photos dropped (cross-set flag) | **42,804 manifest rows** printed by the run |
+| fold-leak rows dropped | **8,487 manifest rows** printed by the run |
+| **always-9 baseline on the new rows** | `{"n": 1982, "exact": 0.5288, "per_grade": {8: 300, 9: 1048, 10: 634}}` |
+
+**Group-level metrics are not comparable to stage 2's 1,409 groups** — tonight's grouping runs at
+`CARDLAB_PHASH_MAX_HAMMING=2` instead of the default 6, precisely because at 6 the groups chained into
+325-card monsters. Any group-based number from before this rebuild is on a different partition and must not be
+quoted against these.
+
+Top 5 multi-card groups that survive at hamming 2 (still not one physical card — a known issue, **not** to be
+redesigned tonight): `19017` (26,676 photos) · `20916` (10,791) · `66153` (2,817) · `69128` (1,953) ·
+`32576` (1,665).
+
+Fold-leak drop detail for the record (08:56 asked for it before the ruling): the leaked photos are **964, all
+sv01 — 185 back-side, 779 front-side**; **113,823** manifest rows carry a fold and there are 77,220 label rows,
+so the **32 label rows** on the dropped photos are **0.028 %** of the labels; **0 of the 45 touched cards** lose
+all their photos.
+
+### SAM 2.1 absence on the pod (STEERING 03:13) — recorded, not worked around
+
+The pod rebuild ran **without the SAM 2.1 segmentation fallback** (`sam2` is not installed). Rather than let the
+fallback fail one photo at a time (~6 h of `ModuleNotFoundError`), `process` was re-run with `--no-segment`, so a
+photo the Mac's pipeline could have rescued through SAM is recorded under its **rules** reason (`cut_off`,
+`aspect`, …) instead of being registered. `register_reason == "error"` is therefore only **8 photos** — the
+OpenCV 5.1 `remap` `SHRT_MAX` assertion edge cases, not the SAM path. Registered share (quality ≥ 0.6) by holder,
+on the rebuilt rows:
+
+| holder | photos | registered | registered % |
+|---|---|---|---|
+| slab | 69,591 | 49,954 | **71.8 %** |
+| none | 2,563 | 2,509 | **97.9 %** |
+| sleeve | 3,749 | 2,164 | **57.7 %** |
+| toploader | 3,533 | 1,887 | **53.4 %** |
+| unknown | 6,269 | 0 | **0.0 %** |
+| all | 85,705 | 56,514 | **65.9 %** |
+
+**Every comparison tonight uses these rebuilt rows** — always-9, the retrained shipped grader (gnshipped) and
+GraderNet. The old 54.3 % registered share and the old always-9 numbers are **not** tonight's baselines; the
+`0.3745` balanced guardrail value itself stays the rule. CornerNet's report must label its baseline "rules without
+SAM" and must not claim it rescues failures SAM would have rescued. Follow-up after the deadline (not tonight):
+install `sam2` + `facebook/sam2.1-hiera-small` on the pod and re-run `process` for the next round.
+
+### Third exclusion (unruled, reported): foldless labelled bags in the manifest
+
+`train-grader-net` refused to start: `gn_train: labelled bags with no fold would escape every sv01 fold`
+(`_reject_foldless_bags`, plan Task 1's guard). Cause: **22 groups are not `train_only` yet have no fold at
+all** — the multi-card mega-groups at `CARDLAB_PHASH_MAX_HAMMING=2` (group `19017` alone is 128 photos over 13
+cards), whose `_group_folds` cannot pick a fold. Those photos **cannot be scored or trained** as they stand:
+they are in no split.
+
+Fix applied to the derived `manifest.parquet` on the pod (backup kept at
+`dataset/manifest.before_foldless_bag_drop.parquet`, original 562,311 rows): dropped exactly those 22 groups —
+**2,790 manifest rows / 310 photos / 85 labelled photos** — leaving **559,521 rows / 62,169 photos** and **0**
+stray groups. Verified by re-scanning for `not train_only` groups whose rows are all fold-null.
+
+This is a **data** fix, not a ruled exclusion like the two flags, and it needs the owner's eye tomorrow: the
+right long-term answer is a `--drop-foldless-labelled-bags` guard inside `dataset.run` (it should never emit a
+bag that cannot be split), which is a small follow-up task after the deadline. Nothing else changed, no
+trainable row was removed, and the exclusion is recorded here with counts.
+
+An earlier attempt at this fix matched on `fold.isna().all() and labelled` and would have dropped **376,848
+rows**; it was caught by an assertion, the manifest was restored from the backup taken moments earlier
+(`562,311` rows verified), and the precise version above was then applied.
