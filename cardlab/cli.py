@@ -785,6 +785,12 @@ def train_grader_net(
     amp: bool = typer.Option(
         False, "--amp", help="mixed precision training (CUDA only; CPU stays unchanged)"
     ),
+    load_workers: int = typer.Option(
+        0,
+        "--load-workers",
+        help="DataLoader workers that read and decode each step's cached token images "
+        "(0 = in-process, today's behaviour)",
+    ),
     tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
     max_epochs: int = typer.Option(40, "--max-epochs", help="epoch cap per fold and seed"),
     ssl_model: Path | None = typer.Option(
@@ -821,6 +827,8 @@ def train_grader_net(
         raise typer.BadParameter("--folds needs integers in 0-4")
     if not shard and fold_values != (0, 1, 2, 3, 4):
         raise typer.BadParameter("--folds other than 0,1,2,3,4 needs --shard")
+    if int(load_workers) < 0:
+        raise typer.BadParameter("--load-workers must be >= 0")
     manifest = pd.read_parquet(manifest_path)
     refs = (
         SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
@@ -850,6 +858,7 @@ def train_grader_net(
         run_cv(
             bags, pool, TokenCache(cache_root), cfg, factory, seed_values, out,
             folds=fold_values, shard=True, amp=amp, max_epochs=max_epochs,
+            load_workers=int(load_workers),
         )
         typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled")
         typer.echo(f"folds: {list(fold_values)}, seeds: {list(seed_values)}")
@@ -859,7 +868,7 @@ def train_grader_net(
     cv_dir = out / "cv"
     oof = run_cv(
         bags, pool, TokenCache(cache_root), cfg, factory, seed_values, cv_dir,
-        amp=amp, max_epochs=max_epochs,
+        amp=amp, max_epochs=max_epochs, load_workers=int(load_workers),
     )
     history = json.loads((cv_dir / "history.json").read_text())
     best = [entry["best_epoch"] for entry in history["folds"].values()]
@@ -867,6 +876,7 @@ def train_grader_net(
     refit_final(
         bags, pool, TokenCache(cache_root), cfg, factory, epochs, seed_values[0], out,
         seeds=seed_values, backbone_name=backbone_name, amp=amp,
+        load_workers=int(load_workers),
     )
 
     skipped = sum(
