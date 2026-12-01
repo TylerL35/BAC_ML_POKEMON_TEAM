@@ -1,7 +1,7 @@
 import { referenceUrl } from "../api/client";
 import type { CardEntry } from "../api/types";
 import { useJob } from "../api/useJob";
-import { seconds, titleCase } from "../lib/format";
+import { seconds } from "../lib/format";
 import { reached, totalSeconds } from "../lib/read";
 import { CardStage } from "./CardStage";
 import { CenteringPanel } from "./CenteringPanel";
@@ -23,9 +23,9 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
   if (error && !doc) {
     return (
       <section className="notice">
-        <h1 className="display small">We couldn't open that job</h1>
+        <h1 className="display">Couldn't open that job</h1>
         <p className="lede">{error.message}</p>
-        <button className="primary" onClick={onNew}>Grade a card</button>
+        <button className="primary" onClick={onNew}>Grade a card instead</button>
       </section>
     );
   }
@@ -35,48 +35,58 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
   const cardId = doc?.card?.id ?? inputCardId;
   const entry = cards.find((c) => c.card_id === cardId);
   const name = doc?.card?.name ?? entry?.name ?? (doc?.job.input.kind === "ebay" ? "eBay listing" : "Your card");
-  const number = doc?.card?.number ?? entry?.number;
   const unresolved = doc && reached(doc, "registered") && !doc.card;
 
+  const meta = [
+    cardId,
+    entry?.rarity ? sentence(entry.rarity) : null,
+    doc?.job.status === "done" ? `graded in ${seconds(totalSeconds(doc))}` : null,
+  ].filter(Boolean);
+
   return (
-    <article className="lot">
-      <div className="lot-stage">
-        <CardStage doc={doc} preview={previews[0] ?? null} referenceSrc={cardId ? referenceUrl(cardId) : null} title={name} number={number ?? null} />
-      </div>
+    <article className="result">
+      {/* The card only stays pinned inside this top section, so it never slides over the details below. */}
+      <div className="result-top">
+        <div className="result-stage">
+          <CardStage doc={doc} preview={previews[0] ?? null} referenceSrc={cardId ? referenceUrl(cardId) : null} />
+        </div>
 
-      <div className="lot-info">
-        <p className="eyebrow">
-          {cardId ? `Lot ${cardId}` : doc?.job.input.kind === "ebay" ? "eBay listing" : "Lot"}
-          {entry?.rarity ? ` · ${titleCase(entry.rarity)}` : ""}
-        </p>
-        <h1 className="display">{unresolved ? "Card not identified" : name}</h1>
-        {number && !unresolved && <p className="muted">Scarlet &amp; Violet · No. {number}</p>}
-        {doc?.job.input.ebay_url && (
-          <p className="muted small">
-            From <a href={doc.job.input.ebay_url} target="_blank" rel="noreferrer">eBay listing</a>
-          </p>
-        )}
-        {doc?.card?.warning && <p className="warn">{doc.card.warning}</p>}
-        {doc?.job.status === "done" && <p className="muted small">Graded in {seconds(totalSeconds(doc))}</p>}
+        <div className="result-readout">
+          <header className="result-head">
+            <h1 className="display">{unresolved ? "Card not identified" : name}</h1>
+            {meta.length > 0 && !unresolved && <p className="meta">{meta.join(" · ")}</p>}
+            {doc?.job.input.ebay_url && (
+              <p className="meta">
+                From <a href={doc.job.input.ebay_url} target="_blank" rel="noreferrer">this eBay listing</a>
+              </p>
+            )}
+            {doc?.card?.warning && <p className="note-warn">{doc.card.warning}</p>}
+          </header>
 
-        <Progress doc={doc} error={error} />
-        <ValuePanel doc={doc} />
+          <Progress doc={doc} error={error} />
+          <ValuePanel doc={doc} />
+        </div>
       </div>
 
       {doc && reached(doc, "registered") && doc.photos.length > 0 && (
-        <div className="lot-details">
+        <div className="result-details">
           <CenteringPanel doc={doc} />
           <CloseUps doc={doc} />
           <PhotoStrip doc={doc} />
         </div>
       )}
 
-      <div className="lot-actions">
-        <button className="ghost" onClick={onNew}>Grade another card</button>
-        <span className="muted small">
-          Job <code>{jobId}</code>
+      <footer className="result-actions">
+        <button className="secondary" onClick={onNew}>Grade another card</button>
+        <span className="meta">
+          Job <span className="mono">{jobId}</span>
         </span>
-      </div>
+      </footer>
     </article>
   );
 }
+
+const sentence = (s: string) => {
+  const t = s.replace(/_/g, " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};

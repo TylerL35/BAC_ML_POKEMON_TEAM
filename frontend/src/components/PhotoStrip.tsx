@@ -5,8 +5,8 @@ import { reasonText } from "../lib/read";
 
 export function PhotoStrip({ doc }: { doc: JobResult }) {
   return (
-    <section className="detail">
-      <header className="detail-head">
+    <section className="section">
+      <header className="section-head">
         <h2>How each photo was read</h2>
         <p className="muted">Original, the outline the grader found, and the centering measurement.</p>
       </header>

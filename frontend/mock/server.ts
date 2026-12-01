@@ -27,14 +27,12 @@ const send = (res: ServerResponse, status: number, body: unknown) => {
 function placeholder(name: string): string {
   const region = /_region_(\w+)\.jpg$/.exec(name)?.[1];
   const label = region ? region.replace("_", " ") : name.replace(/^p\d+_|\.jpg$/g, "");
+  // Neutral stand-in so the mock never brings colour or type of its own into the design.
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 880" width="630" height="880">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="#e9d9b8"/><stop offset=".5" stop-color="#c9b28a"/><stop offset="1" stop-color="#8f7a5a"/></linearGradient></defs>
-  <rect width="630" height="880" rx="30" fill="#f4e7c8"/>
-  <rect x="32" y="32" width="566" height="816" rx="14" fill="url(#g)"/>
-  <rect x="70" y="130" width="490" height="360" rx="6" fill="#fbf6ea" opacity=".55"/>
-  <text x="315" y="96" font-family="Georgia" font-size="34" text-anchor="middle" fill="#3b3326">placeholder</text>
-  <text x="315" y="600" font-family="Georgia" font-size="40" text-anchor="middle" fill="#3b3326">${label}</text>
+  <rect width="630" height="880" rx="30" fill="#d9dee2"/>
+  <rect x="30" y="30" width="570" height="820" rx="12" fill="#b9c1c7"/>
+  <rect x="64" y="120" width="502" height="370" rx="4" fill="#cfd5da"/>
+  <text x="315" y="640" font-family="Helvetica, Arial, sans-serif" font-size="34" text-anchor="middle" fill="#5c6670">mock · ${label}</text>
 </svg>`;
 }
 

@@ -60,7 +60,7 @@ describe("App", () => {
     expect(screen.getByText(/without eBay keys/)).toBeTruthy();
   });
 
-  it("renders a finished job: value, slab grade, attention, centering, close-ups and photos", async () => {
+  it("renders a finished job: value, attention, centering, close-ups and photos", async () => {
     fakeService({ "example-miraidon": example });
     window.history.replaceState(null, "", "/?job=example-miraidon");
     render(<App />);
@@ -68,7 +68,7 @@ describe("App", () => {
 
     expect(screen.getByRole("heading", { level: 1, name: "Miraidon ex" })).toBeTruthy();
     expect(screen.getByText("$167.53")).toBeTruthy();
-    expect(screen.getByText(/looked hardest at the/).textContent).toMatch(/bottom-left corner/);
+    expect(screen.getByText(/Most attention:/).textContent).toMatch(/bottom-left corner, 24%/);
     expect(screen.getByText("53/47")).toBeTruthy();
     expect(screen.getAllByText("Bottom-left corner").length).toBeGreaterThan(0);
     expect(screen.getByText("How each photo was read")).toBeTruthy();
@@ -92,6 +92,6 @@ describe("App", () => {
     window.history.replaceState(null, "", "/?job=missing");
     render(<App />);
     await act(async () => {});
-    expect(screen.getByText("We couldn't open that job")).toBeTruthy();
+    expect(screen.getByText("Couldn't open that job")).toBeTruthy();
   });
 });

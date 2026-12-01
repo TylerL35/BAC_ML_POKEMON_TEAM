@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/client";
 import type { CardEntry, Health } from "./api/types";
-import { Header } from "./components/Header";
 import { JobView } from "./components/JobView";
 import { SubmitView } from "./components/SubmitView";
 
@@ -9,7 +8,6 @@ const jobFromUrl = () => new URLSearchParams(window.location.search).get("job");
 
 export function App() {
   const [health, setHealth] = useState<Health | null>(null);
-  const [offline, setOffline] = useState(false);
   const [cards, setCards] = useState<CardEntry[] | null>(null);
   const [jobId, setJobId] = useState<string | null>(jobFromUrl);
   // Local previews of the uploaded photos, so the card shows on stage before the server has cut it out.
@@ -17,7 +15,7 @@ export function App() {
 
   useEffect(() => {
     const ctrl = new AbortController();
-    api.health(ctrl.signal).then(setHealth, () => !ctrl.signal.aborted && setOffline(true));
+    api.health(ctrl.signal).then(setHealth, () => {}); // only used to know whether eBay links are enabled
     api.cards(ctrl.signal).then(setCards, () => !ctrl.signal.aborted && setCards([]));
     return () => ctrl.abort();
   }, []);
@@ -43,7 +41,6 @@ export function App() {
 
   return (
     <>
-      <Header health={health} offline={offline} onHome={() => openJob(null)} />
       <main className="page">
         {jobId ? (
           <JobView key={jobId} jobId={jobId} cards={cards ?? []} previews={previews} onNew={() => openJob(null)} />
@@ -51,9 +48,7 @@ export function App() {
           <SubmitView cards={cards} ebayEnabled={health?.ebay_input ?? false} onSubmitted={openJob} />
         )}
       </main>
-      <footer className="footer">
-        BAC Pokémon Team · grades are experimental and shown with the model's measured accuracy
-      </footer>
+      <footer className="footer">Built by the BAC Pokémon team. Grades come from an experimental model and are shown with its measured accuracy.</footer>
     </>
   );
 }

@@ -35,7 +35,6 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
   if (!grade.can_tell) {
     return (
       <section className="value value-cant">
-        <p className="eyebrow">Estimate</p>
         <h2 className="value-cant-title">Can't tell from these photos</h2>
         <p>{explainCantTell(grade.reason)}</p>
         <Warnings items={doc.warnings.filter((w) => w !== grade.reason && !grade.reason?.endsWith(w))} />
@@ -49,7 +48,7 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
 
   return (
     <section className="value">
-      <p className="eyebrow">Expected value if graded</p>
+      <p className="value-label">Expected value if graded</p>
       {ev != null ? (
         <p className="value-figure">{money(shown ?? ev, currency)}</p>
       ) : (
@@ -84,10 +83,10 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
                   <div className="odds-bar">
                     <span style={{ width: `${(r.p ?? 0) * 100}%` }} />
                   </div>
-                  <span className="odds-pct">{pct(r.p)}</span>
+                  <span className="odds-pct mono">{pct(r.p)}</span>
                 </div>
               </td>
-              <td className="num">{money(r.price, currency)}</td>
+              <td className="num mono">{money(r.price, currency)}</td>
             </tr>
           ))}
         </tbody>
@@ -120,13 +119,10 @@ function Warnings({ items }: { items: string[] }) {
 function Honesty({ model, exact, balanced }: { model: string; exact: number | null; balanced: number | null }) {
   return (
     <aside className="honesty">
-      <span className="tag tag-experimental">Experimental</span>
-      <p>
-        On cards it never saw in training, this model ({model}) picks the exact grade{" "}
-        <b>{exact != null ? pct(exact) : "an unknown share"}</b> of the time
-        {balanced != null && <> ({pct(balanced)} balanced across grades)</>}. Treat the grade as a rough guess,
-        not an appraisal.
-      </p>
+      <b>Experimental.</b> On cards it never saw in training, this model ({model}) picks the exact grade{" "}
+      <span className="mono">{exact != null ? pct(exact) : "an unknown share"}</span> of the time
+      {balanced != null && <> (<span className="mono">{pct(balanced)}</span> balanced across grades)</>}. Treat the
+      grade as a rough guess, not an appraisal.
     </aside>
   );
 }

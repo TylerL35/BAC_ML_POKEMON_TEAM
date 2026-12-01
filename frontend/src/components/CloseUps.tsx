@@ -11,8 +11,8 @@ export function CloseUps({ doc }: { doc: JobResult }) {
   const current = withRegions[Math.min(pick, withRegions.length - 1)];
 
   return (
-    <section className="detail">
-      <header className="detail-head">
+    <section className="section">
+      <header className="section-head">
         <h2>Close-ups</h2>
         <p className="muted">The nine spots a grader inspects, laid out where they sit on the card.</p>
         {withRegions.length > 1 && (
@@ -49,7 +49,7 @@ function Tile({ jobId, r, delay }: { jobId: string; r: Region; delay: number }) 
       <figcaption>
         <span className="tile-name">{REGION_LABEL[r.name]}</span>
         {r.gradable ? (
-          <span className="tile-vals">
+          <span className="tile-vals mono">
             {[r.whitening_frac != null && `whitening ${pct(r.whitening_frac, 1)}`, r.attention != null && `attention ${pct(r.attention)}`]
               .filter(Boolean)
               .join(" · ") || "measured"}

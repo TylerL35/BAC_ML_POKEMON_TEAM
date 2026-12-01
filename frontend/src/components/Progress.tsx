@@ -27,7 +27,7 @@ export function Progress({ doc, error }: { doc: JobResult | null; error: ApiErro
               <span className="step-mark" aria-hidden />
               <span className="step-name">{stepLabel(s)}</span>
               <span className="step-hint">{state === "fail" ? "Stopped here" : STEP_HINT[s]}</span>
-              <span className="step-time">{seconds(doc?.job.timings_s[s])}</span>
+              <span className="step-time mono">{seconds(doc?.job.timings_s[s])}</span>
             </li>
           );
         })}

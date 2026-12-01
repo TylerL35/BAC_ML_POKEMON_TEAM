@@ -2,18 +2,19 @@ import { useState } from "react";
 import { fileUrl } from "../api/client";
 import type { JobResult, RegionName } from "../api/types";
 import { pct } from "../lib/format";
-import { attention, frontPhoto, likelyGrade, reached, REGION_LABEL, topAttention } from "../lib/read";
+import { attention, frontPhoto, reached, REGION_LABEL, topAttention } from "../lib/read";
 
-// Everything on the card is drawn in millimetres: a standard card is 63 x 88 mm, which is also what the
-// grader measures borders in, so centering lines and attention glows land where the grader looked.
+// Everything is drawn in millimetres: a card is 63 x 88 mm, which is what the grader measures borders in,
+// so the border lines and attention glows land where the grader looked. The stage adds an 8 mm margin
+// around the card for printer's crop marks and dimension labels.
 const W = 63;
 const H = 88;
-const R = 3; // corner radius, mm
+const M = 8;
+const R = 3; // card corner radius, mm
 
-// Where each region's glow sits, from cardlab/regions.py: corners are 0.14*H squares centred on the corner,
-// edges are 0.06*H bands centred on the edge, the surface is the central 60% x 60%.
+// Glow centres from cardlab/regions.py (corners are 0.14*H squares, edges 0.06*H bands, surface the middle 60%),
+// pulled just inside the card so a corner glow isn't mostly clipped away.
 const GLOW: Record<RegionName, { cx: number; cy: number; rx: number; ry: number }> = {
-// Glows sit just inside the card so a corner isn't three-quarters clipped away.
   corner_tl: { cx: 6, cy: 6, rx: 11, ry: 11 },
   corner_tr: { cx: W - 6, cy: 6, rx: 11, ry: 11 },
   corner_bl: { cx: 6, cy: H - 6, rx: 11, ry: 11 },
@@ -25,15 +26,23 @@ const GLOW: Record<RegionName, { cx: number; cy: number; rx: number; ry: number 
   surface_art: { cx: W / 2, cy: H / 2, rx: 18, ry: 25 },
 };
 
+// Printer's crop marks: two short lines off each corner, outside the card.
+const CROP: [number, number, number, number][] = [
+  [-M + 1, 0, -2, 0], [0, -M + 1, 0, -2],
+  [W + 2, 0, W + M - 1, 0], [W, -M + 1, W, -2],
+  [-M + 1, H, -2, H], [0, H + 2, 0, H + M - 1],
+  [W + 2, H, W + M - 1, H], [W, H + 2, W, H + M - 1],
+];
+
+const mm = (v: number) => v.toFixed(2);
+
 interface Props {
   doc: JobResult | null;
   preview: string | null;
   referenceSrc: string | null;
-  title: string;
-  number: string | null;
 }
 
-export function CardStage({ doc, preview, referenceSrc, title, number }: Props) {
+export function CardStage({ doc, preview, referenceSrc }: Props) {
   const [showHeat, setShowHeat] = useState(true);
   const registered = reached(doc, "registered");
   const graded = doc?.job.status === "done" && !!doc.grade;
@@ -42,62 +51,61 @@ export function CardStage({ doc, preview, referenceSrc, title, number }: Props) 
   const front = doc ? frontPhoto(doc) : null;
   const canon = front?.photo.images.canon ?? null;
   const original = front?.photo.images.original ?? null;
-  // Before the card is cut out, show the uploaded photo; afterwards, the flattened card.
-  const src =
-    registered && canon ? fileUrl(doc!.job.id, canon)
-    : preview ?? (registered && original ? fileUrl(doc!.job.id, original) : null);
   const flattened = registered && !!canon;
+  // Before the card is cut out, show the uploaded photo; afterwards, the flattened card.
+  const src = flattened ? fileUrl(doc!.job.id, canon!) : preview ?? (registered && original ? fileUrl(doc!.job.id, original) : null);
 
-  const borders = front?.photo.centering.borders_mm ?? null;
+  const b = front?.photo.centering.borders_mm ?? null;
   const heat = graded && doc ? attention(doc) : null;
   const top = graded && doc ? topAttention(doc) : null;
   const max = heat ? Math.max(...heat.values()) : 0;
-  const grade = graded && doc?.grade?.can_tell ? likelyGrade(doc) : null;
 
   return (
-    <figure className={`slab ${working ? "is-working" : ""}`}>
-      <div className="slab-label">
-        <div className="slab-label-text">
-          <span className="slab-title">{title}</span>
-          <span className="slab-sub">{number ? `No. ${number} · ` : ""}Scarlet &amp; Violet</span>
-        </div>
-        <div className={`slab-grade ${grade ? "is-in" : ""}`}>
-          <span>{graded ? (grade ? "Est." : "N/A") : "Grade"}</span>
-          <b>{grade ?? (graded ? "?" : "—")}</b>
-        </div>
-      </div>
-
-      <div className="slab-well">
-        <div className={`card-frame ${flattened ? "is-flat" : "is-photo"}`}>
+    <figure className={`well ${working ? "is-working" : ""} ${flattened ? "is-flat" : ""}`}>
+      <div className="stage">
+        <div className="stage-card">
           {src ? (
-            <img key={src} className="card-img" src={src} alt={flattened ? "the card, cut out and flattened" : "your photo"} />
+            <img key={src} className="stage-img" src={src} alt={flattened ? "The card, cut out of the photo and flattened" : "Your photo"} />
           ) : referenceSrc ? (
-            <img className="card-img is-ghost" src={referenceSrc} alt="" />
-          ) : (
-            <div className="card-blank" />
-          )}
+            <img className="stage-img is-ghost" src={referenceSrc} alt="" />
+          ) : null}
+          {working && <div className="scanline" aria-hidden />}
+        </div>
+
+        <svg className="stage-overlay" viewBox={`${-M} ${-M} ${W + 2 * M} ${H + 2 * M}`} aria-hidden>
+          <defs>
+            <radialGradient id="glow">
+              <stop offset="0" stopColor="var(--accent)" stopOpacity="0.75" />
+              <stop offset="0.6" stopColor="var(--accent)" stopOpacity="0.28" />
+              <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+            </radialGradient>
+            <clipPath id="card-clip">
+              <rect x="0" y="0" width={W} height={H} rx={R} />
+            </clipPath>
+          </defs>
 
           {flattened && (
-            <svg className="card-overlay" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden>
-              <defs>
-                <radialGradient id="glow">
-                  <stop offset="0" stopColor="var(--heat)" stopOpacity="0.85" />
-                  <stop offset="0.55" stopColor="var(--heat)" stopOpacity="0.35" />
-                  <stop offset="1" stopColor="var(--heat)" stopOpacity="0" />
-                </radialGradient>
-                <clipPath id="card-clip">
-                  <rect x="0" y="0" width={W} height={H} rx={R} />
-                </clipPath>
-              </defs>
+            <>
+              <g className="crop">
+                {CROP.map(([x1, y1, x2, y2], i) => (
+                  <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} style={{ animationDelay: `${Math.floor(i / 2) * 60}ms` }} />
+                ))}
+              </g>
 
-              <rect className="outline-draw" x="0.4" y="0.4" width={W - 0.8} height={H - 0.8} rx={R} pathLength={100} />
-
-              {borders && (
-                <g className="centering-lines">
-                  <line x1={borders[0]} y1="0" x2={borders[0]} y2={H} style={{ animationDelay: "0.1s" }} />
-                  <line x1={W - borders[1]} y1="0" x2={W - borders[1]} y2={H} style={{ animationDelay: "0.2s" }} />
-                  <line x1="0" y1={borders[2]} x2={W} y2={borders[2]} style={{ animationDelay: "0.3s" }} />
-                  <line x1="0" y1={H - borders[3]} x2={W} y2={H - borders[3]} style={{ animationDelay: "0.4s" }} />
+              {b && (
+                <g className="rulers">
+                  <line className="r" x1={b[0]} y1="0" x2={b[0]} y2={H} style={{ animationDelay: "350ms" }} />
+                  <line className="r" x1={W - b[1]} y1="0" x2={W - b[1]} y2={H} style={{ animationDelay: "450ms" }} />
+                  <line className="r" x1="0" y1={b[2]} x2={W} y2={b[2]} style={{ animationDelay: "550ms" }} />
+                  <line className="r" x1="0" y1={H - b[3]} x2={W} y2={H - b[3]} style={{ animationDelay: "650ms" }} />
+                  <g className="dims" style={{ animationDelay: "750ms" }}>
+                    {/* bottom margin, clear of the corner crop marks */}
+                    <text x="5" y={H + 5.2}>L {mm(b[0])}</text>
+                    <text x={W - 5} y={H + 5.2} textAnchor="end">R {mm(b[1])}</text>
+                    {/* right margin, set vertically like a dimension on a drawing */}
+                    <text transform={`translate(${W + 4.6} 14) rotate(90)`} textAnchor="middle">T {mm(b[2])}</text>
+                    <text transform={`translate(${W + 4.6} ${H - 14}) rotate(90)`} textAnchor="middle">B {mm(b[3])}</text>
+                  </g>
                 </g>
               )}
 
@@ -107,30 +115,30 @@ export function CardStage({ doc, preview, referenceSrc, title, number }: Props) 
                     const g = GLOW[name];
                     return (
                       <ellipse key={name} cx={g.cx} cy={g.cy} rx={g.rx} ry={g.ry} fill="url(#glow)"
-                        style={{ opacity: max > 0 ? share / max : 0, animationDelay: `${0.15 * i}s` }} />
+                        style={{ opacity: max > 0 ? share / max : 0, animationDelay: `${120 * i}ms` }} />
                     );
                   })}
                 </g>
               )}
-            </svg>
+            </>
           )}
-
-          {working && <div className="scanline" aria-hidden />}
-        </div>
+        </svg>
       </div>
 
-      <figcaption className="slab-caption">
+      <figcaption className="well-caption">
         {top ? (
           <>
             <span>
-              Model looked hardest at the <b>{REGION_LABEL[top.name].toLowerCase()}</b> ({pct(top.share)} of its attention)
+              Most attention: <b>{REGION_LABEL[top.name].toLowerCase()}</b>, <span className="mono">{pct(top.share)}</span>
             </span>
             <button className="link" onClick={() => setShowHeat((v) => !v)}>{showHeat ? "Hide" : "Show"} heatmap</button>
           </>
-        ) : flattened && borders ? (
-          <span>Dashed lines mark the measured borders</span>
+        ) : flattened && b ? (
+          <span>Border widths in millimetres, as measured</span>
         ) : working ? (
-          <span>{registered ? "Measuring…" : "Finding the card in the photo…"}</span>
+          <span>{registered ? "Measuring…" : "Looking for the card in the photo…"}</span>
+        ) : !flattened && registered ? (
+          <span>The grader couldn't cut a single card out of this photo</span>
         ) : null}
       </figcaption>
     </figure>

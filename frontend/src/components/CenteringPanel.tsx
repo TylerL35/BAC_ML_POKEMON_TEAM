@@ -9,8 +9,8 @@ export function CenteringPanel({ doc }: { doc: JobResult }) {
   const sides = (["front", "back"] as const).filter((s) => c?.[s]);
 
   return (
-    <section className="detail">
-      <header className="detail-head">
+    <section className="section">
+      <header className="section-head">
         <h2>Centering</h2>
         <p className="muted">How evenly the borders sit around the art. 50/50 is perfect.</p>
       </header>
@@ -37,7 +37,7 @@ function Side({ side, c }: { side: "front" | "back"; c: SideCentering }) {
       {c.tb != null && c.psa_ratio_tb ? <Axis label="Top / bottom" ratio={c.psa_ratio_tb} share={c.tb} /> : <p className="muted small">Top / bottom not measured</p>}
       <p className={`small ${ok ? "good" : "warn"}`}>
         {ok ? "Within" : "Outside"} PSA 10 tolerance ({side === "front" ? "≈60/40" : "75/25"})
-        {c.confidence != null && <span className="muted"> · confidence {pct(c.confidence)}</span>}
+        {c.confidence != null && <span className="muted"> · confidence <span className="mono">{pct(c.confidence)}</span></span>}
       </p>
     </div>
   );
@@ -51,7 +51,7 @@ function Axis({ label, ratio, share }: { label: string; ratio: string; share: nu
         <span className="axis-mid" />
         <span className="axis-dot" style={{ left: `${share * 100}%` }} />
       </div>
-      <b className="axis-ratio">{ratio}</b>
+      <b className="axis-ratio mono">{ratio}</b>
     </div>
   );
 }

@@ -32,15 +32,18 @@ export function SubmitView({ cards, ebayEnabled, onSubmitted }: Props) {
   return (
     <section className="submit">
       <div className="submit-intro">
-        <p className="eyebrow">Condition &amp; value estimate</p>
-        <h1 className="display">What is your card worth graded?</h1>
+        <h1 className="display">Grade a card from photos</h1>
         <p className="lede">
-          Show the grader a card. It finds the card in the photo, measures its centering, inspects every corner and
-          edge, and estimates its PSA grade. Then it prices each possible grade.
+          The grader finds the card in your photo, measures how evenly its borders are cut, looks closely at every
+          corner and edge, and estimates the PSA grade it would get. Then it prices each possible grade.
+        </p>
+        <p className="lede-note">
+          Works on the 93 rare and higher cards from Scarlet &amp; Violet base. The grade is a rough estimate from an
+          experimental model.
         </p>
       </div>
 
-      <div className="sheet">
+      <div className="submit-form">
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === "photos"} className={tab === "photos" ? "on" : ""} onClick={() => setTab("photos")}>
             Upload photos
@@ -97,14 +100,14 @@ function PhotosForm({ cards, busy, onSubmit }: { cards: CardEntry[] | null; busy
   return (
     <form className="form" onSubmit={(e) => { e.preventDefault(); if (picked && files.length) onSubmit(picked.card_id, files); }}>
       <div className="field">
-        <label htmlFor="card-search">1 · Which card is it?</label>
+        <label htmlFor="card-search">Which card is it?</label>
         {picked ? (
           <div className="picked">
             <img src={referenceUrl(picked.card_id)} alt="" />
             <div>
               <div className="picked-name">{picked.name ?? picked.card_id}</div>
               <div className="muted">
-                No. {picked.number ?? "—"} · {picked.rarity ? titleCase(picked.rarity) : "—"}
+                {picked.card_id} · {picked.rarity ? titleCase(picked.rarity).toLowerCase().replace(/^./, (c) => c.toUpperCase()) : "—"}
               </div>
             </div>
             <button type="button" className="link" onClick={() => setPicked(null)}>Change</button>
@@ -120,7 +123,7 @@ function PhotosForm({ cards, busy, onSubmit }: { cards: CardEntry[] | null; busy
                 <button type="button" role="option" aria-selected={false} key={c.card_id} onClick={() => setPicked(c)}>
                   <img src={referenceUrl(c.card_id)} alt="" loading="lazy" />
                   <span className="picker-name">{c.name ?? c.card_id}</span>
-                  <span className="picker-meta">No. {c.number ?? "—"}</span>
+                  <span className="picker-meta mono">{c.number ?? "—"}</span>
                 </button>
               ))}
               {cards && cards.length > 0 && matches.length === 0 && <p className="muted pad">No card matches “{query}”.</p>}
@@ -130,7 +133,7 @@ function PhotosForm({ cards, busy, onSubmit }: { cards: CardEntry[] | null; busy
       </div>
 
       <div className="field">
-        <label>2 · Add photos <span className="muted">front first, then back · up to 12</span></label>
+        <label>Photos <span className="muted">front first, then back, up to 12</span></label>
         <div
           className={`dropzone ${dragging ? "dragging" : ""}`}
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
@@ -194,9 +197,9 @@ function OpenJob({ onOpen }: { onOpen: (id: string) => void }) {
   const [id, setId] = useState("");
   return (
     <form className="open-job" onSubmit={(e) => { e.preventDefault(); if (id.trim()) onOpen(id.trim()); }}>
-      <label htmlFor="job-id" className="muted small">Reopen an earlier result</label>
+      <label htmlFor="job-id">Reopen an earlier result</label>
       <input id="job-id" placeholder="job ID" value={id} onChange={(e) => setId(e.target.value)} />
-      <button className="ghost" type="submit" disabled={!id.trim()}>Open</button>
+      <button className="secondary" type="submit" disabled={!id.trim()}>Open</button>
     </form>
   );
 }
