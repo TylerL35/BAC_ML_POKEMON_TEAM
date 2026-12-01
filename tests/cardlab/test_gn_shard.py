@@ -269,6 +269,25 @@ def test_merge_rejects_a_shard_that_is_not_a_partial_dir(tmp_path):
     assert "no shard.json" in str(raised.value)
 
 
+def test_merge_rejects_folds_averaged_over_different_seed_sets(tmp_path):
+    """A shard that dies mid-run (fold 1 loses seed 1) must not merge silently."""
+    bags = bags_5_folds()
+    cache = filled_cache(tmp_path, bags)
+    shards = []
+    for fold in range(5):
+        shard_dir = tmp_path / f"shard_fold_{fold}"
+        run_cv(
+            bags, [], cache, VARIANTS["A"], TinyBackbone, (0,) if fold == 1 else (0, 1),
+            shard_dir, folds=(fold,), shard=True, **cv_kwargs(),
+        )
+        shards.append(shard_dir)
+    with pytest.raises(ValueError) as raised:
+        merge_shards(shards, tmp_path / "out", bags)
+    message = str(raised.value)
+    assert "fold 1" in message
+    assert "[0]" in message and "[0, 1]" in message
+
+
 def test_merge_requires_all_five_folds(tmp_path):
     bags = bags_5_folds()
     cache = filled_cache(tmp_path, bags)
