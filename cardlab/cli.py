@@ -761,6 +761,15 @@ def gn_cache(
 def train_grader_net(
     variant: str = typer.Option("A", "--variant", help="ablation variant A-F"),
     seeds: str = typer.Option("0,1,2", "--seeds", help="comma-separated training seeds"),
+    folds: str = typer.Option(
+        "0,1,2,3,4", "--folds", help="comma-separated outer folds to run (a subset with --shard)"
+    ),
+    shard: bool = typer.Option(
+        False, "--shard", help="write a partial run dir for `grader-net-merge` (no oof/refit)"
+    ),
+    amp: bool = typer.Option(
+        False, "--amp", help="mixed precision training (CUDA only; CPU stays unchanged)"
+    ),
     tiny: bool = typer.Option(False, "--tiny", help="use TinyBackbone (smoke run, no downloads)"),
     max_epochs: int = typer.Option(40, "--max-epochs", help="epoch cap per fold and seed"),
     ssl_model: Path | None = typer.Option(
@@ -792,6 +801,11 @@ def train_grader_net(
     seed_values = tuple(int(value) for value in seeds.split(",") if value.strip())
     if not seed_values:
         raise typer.BadParameter("--seeds needs at least one integer")
+    fold_values = tuple(int(value) for value in folds.split(",") if value.strip())
+    if not fold_values or any(fold not in range(5) for fold in fold_values):
+        raise typer.BadParameter("--folds needs integers in 0-4")
+    if not shard and fold_values != (0, 1, 2, 3, 4):
+        raise typer.BadParameter("--folds other than 0,1,2,3,4 needs --shard")
     manifest = pd.read_parquet(manifest_path)
     refs = (
         SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
@@ -810,17 +824,34 @@ def train_grader_net(
 
     cfg = VARIANTS[variant]
     name = f"grader-net-{variant}-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+    if shard:
+        fold_tag = ",".join(str(fold) for fold in fold_values)
+        seed_tag = ",".join(str(seed) for seed in seed_values)
+        name += f"-shard-f{fold_tag}-s{seed_tag}"
     out = settings.guard_write(settings.models_dir / name)
+    if shard:
+        # A partial run dir is self-contained at its root: shard.json + folds/f{f}_s{s}.pt
+        # and .npz, which `grader-net-merge` reads back verbatim.
+        run_cv(
+            bags, pool, TokenCache(cache_root), cfg, factory, seed_values, out,
+            folds=fold_values, shard=True, amp=amp, max_epochs=max_epochs,
+        )
+        typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled")
+        typer.echo(f"folds: {list(fold_values)}, seeds: {list(seed_values)}")
+        typer.echo(f"partial shard run: {out}")
+        return
+
     cv_dir = out / "cv"
     oof = run_cv(
-        bags, pool, TokenCache(cache_root), cfg, factory, seed_values, cv_dir, max_epochs=max_epochs
+        bags, pool, TokenCache(cache_root), cfg, factory, seed_values, cv_dir,
+        amp=amp, max_epochs=max_epochs,
     )
     history = json.loads((cv_dir / "history.json").read_text())
     best = [entry["best_epoch"] for entry in history["folds"].values()]
     epochs = max(1, int(round(float(np.median(best))))) if best else 1
     refit_final(
         bags, pool, TokenCache(cache_root), cfg, factory, epochs, seed_values[0], out,
-        seeds=seed_values, backbone_name=backbone_name,
+        seeds=seed_values, backbone_name=backbone_name, amp=amp,
     )
 
     skipped = sum(
@@ -832,6 +863,38 @@ def train_grader_net(
         typer.echo(f"skipped (no cached token, no oof row): {skipped} bag/fold scorings")
     typer.echo(f"refit epochs: {epochs} (median CV best epoch)")
     typer.echo(f"grader net: {out}")
+
+
+@app.command()
+def grader_net_merge(
+    shards: list[Path] = typer.Option(
+        ..., "--shards", help="partial run dir written by `train-grader-net --shard` (repeatable)"
+    ),
+    out: Path = typer.Option(
+        ..., "--out", help="directory to write the merged CV into (the run's cv/ dir: oof.parquet, history.json)"
+    ),
+) -> None:
+    """GraderNet: merge `--shard` partial run dirs into one full `run_cv` output."""
+    from cardlab.gn_data import build_bags
+    from cardlab.gn_train import merge_shards
+    from cardlab.regions import SharpnessRefs, build_sharpness_refs
+
+    settings: Settings = get_settings()
+    manifest_path = settings.dataset_dir / "manifest.parquet"
+    if not manifest_path.exists():
+        typer.echo(f"no manifest at {manifest_path}; run `cardlab dataset` first")
+        raise typer.Exit(1)
+    manifest = pd.read_parquet(manifest_path)
+    refs = (
+        SharpnessRefs.from_json(settings.sharpness_refs_path.read_text())
+        if settings.sharpness_refs_path.exists()
+        else build_sharpness_refs(manifest, "manifest")
+    )
+    bags, _ = build_bags(manifest, refs)
+    out_dir = settings.guard_write(Path(out))
+    oof = merge_shards(shards, out_dir, bags)
+    typer.echo(f"merged oof rows: {len(oof)} ({(oof['split'] == 'test').sum()} test)")
+    typer.echo(f"merged run: {out_dir}")
 
 
 @app.command()
