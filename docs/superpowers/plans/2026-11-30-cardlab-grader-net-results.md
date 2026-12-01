@@ -398,3 +398,45 @@ possible at all. Not started — it is the owner's call (option **H** below).
 
 **GPU-hours/$** for the rows above at ≈$9.50/h for both pods: 4.0 h → **$38**; 3.2 h → **$30**; 5.8 h → $55;
 full design tonight is not reachable at any cap ≥8.
+
+## Option H measured — the cache is now local, and it did **not** help: the bottleneck is CPU, not disk
+
+Copied (not moved) the token cache to each pod's container disk: **32,316 npz / 47 GB** on pod 2 (all of it) and
+**31,204 bag npz / 45 GB** on pod 1 (its `/` is 50 GB; 0.9 GB free afterwards, the unlabelled pool stayed on the
+volume). Each pod gets its own root whose `gn_cache` points at the local copy and whose `models` live on the network
+volume: `/workspace/p1root`, `/workspace/p2root` (`CARDLAB_DATA_ROOT`). The volume copy is untouched and remains the
+source of truth. The unlabelled raw pool (8 bags per step) is only **1,112 npz ≈ 1.6 GB** — small enough that pod 2
+holds it too; pod 1 pays one network read per pool bag, which is the `raw_view` metric only.
+
+Four bf16 lanes started on pod 1 GPUs 0–3 from the local root (`measure_p1_g{0..3}.log`, `--max-epochs 2`):
+
+| measurement, local cache | value |
+|---|---|
+| prep to first GPU allocation | **≈19 min — unchanged** (it is manifest/bag building on one core, not I/O) |
+| read rate per lane | **1,912 MB/min** vs 2,311 MB/min from the volume → **no meaningful gain** |
+| GPU utilisation during training | **0 %** in 8/8 samples on GPUs 0 and 1 |
+| CPU per lane | **≈1.55 cores** (4 lanes = 7.7 of 96 cores) |
+| 2-epoch job | **not finished after 37 min of training** (bf16, local cache) → **≥18 min/epoch** |
+
+**Verdict on H: a null result.** The per-job cost is single-threaded token assembly inside the trainer; local disk
+does not move it, so epochs — not I/O — drive the clock. The honest levers left are the epoch cap and the number of
+jobs. No code change is attempted tonight: parallelising the token assembly is a real task for after the deadline.
+
+### Fresh table (basis: 19 min prep + 22–30 min/epoch measured, 16 lanes, ~$9.50/h, report ≈45 min after the last job)
+
+| row | jobs | epochs | job | rounds | finish (ET) | $ |
+|---|---|---|---|---|---|---|
+| **full design, 2 epochs** | 40 | 2 | 1.3 h | 2.5 | **~18:20 ✓** | ~31 |
+| full design, 4 epochs | 40 | 4 | 2.1 h | 2.5 | ~20:15 ✗ | ~50 |
+| **drop D+E, 4 epochs** | 30 | 4 | 2.1 h | 2 | **~19:15 ✓** | ~40 |
+| drop D+E, 2 epochs | 30 | 2 | 1.3 h | 2 | ~17:40 ✓ | ~25 |
+| A only (15 folds×seeds), 4 epochs | 15 | 4 | 2.1 h | 1 | ~17:10 ✓ | ~20 |
+| full design, 8+ epochs | 40 | 8+ | 3.5 h+ | 2.5 | after 23:59 ✗ | — |
+
+The A lanes already running on pod 1 (folds 0–3, seed 0) and the four about to start on pod 2 are the first jobs of
+whichever row is picked, so the choice costs no restart except for the epoch cap.
+
+**Honest caveat the owner must weigh:** at 2 epochs nothing is meaningfully early-stopped and the models are
+undertrained; every `--amp`/variant comparison stays internally consistent (all rows see the same cap), but the
+numbers are not comparable to the plan's 40-epoch design. The 4-epoch rows are the smallest cap that still shows a
+training curve.
