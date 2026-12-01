@@ -1,10 +1,13 @@
 """Small web app + JSON API: upload a photo, get the analysis."""
 from __future__ import annotations
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 
+from .cardlab import CardlabFormatError
 from .predict import format_report, predict_image
+from .settings import SettingsError
+from .value import format_value_report, value_card
 
 app = FastAPI(title="pokeprice")
 
@@ -61,3 +64,15 @@ async def predict(
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(400, str(e)) from e
     return {"report": format_report(result), "result": result}
+
+
+@app.post("/value")
+def value(payload: dict = Body(...)):
+    """JSON body: {"cardlab": <Cardlab result object>, "paid": 40.0, "raw_price": 55.0} (paid/raw_price optional)."""
+    if not isinstance(payload.get("cardlab"), dict):
+        raise HTTPException(400, 'body must contain "cardlab": {...Cardlab result...}')
+    try:
+        result = value_card(payload["cardlab"], paid=payload.get("paid"), raw_price=payload.get("raw_price"))
+    except (CardlabFormatError, SettingsError, ValueError, FileNotFoundError) as e:
+        raise HTTPException(400, str(e)) from e
+    return {"report": format_value_report(result), "result": result}

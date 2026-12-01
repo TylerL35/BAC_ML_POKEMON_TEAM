@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "card_id": "sv01-199",
+  "card_name": "Tarountula",
+  "grade_probabilities": {
+    "8": 0.18,
+    "9": 0.52,
+    "10": 0.3
+  },
+  "predicted_grade": 9,
+  "centering": {
+    "front": {
+      "lr": 53.5,
+      "tb": 56.0
+    },
+    "back": {
+      "lr": 51.0,
+      "tb": null
+    }
+  },
+  "regions": {
+    "front": {
+      "corner_tl": {
+        "gradable": true,
+        "whitening": 0.01,
+        "attention": 0.08
+      },
+      "corner_tr": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.05
+      },
+      "corner_bl": {
+        "gradable": true,
+        "whitening": 0.04,
+        "attention": 0.21
+      },
+      "corner_br": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.04
+      },
+      "edge_top": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.03
+      },
+      "edge_bottom": {
+        "gradable": true,
+        "whitening": 0.02,
+        "attention": 0.07
+      },
+      "edge_left": {
+        "gradable": true,
+        "whitening": 0.01,
+        "attention": 0.04
+      },
+      "edge_right": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.03
+      },
+      "surface_art": {
+        "gradable": true,
+        "whitening": null,
+        "attention": 0.12
+      }
+    },
+    "back": {
+      "corner_tl": {
+        "gradable": true,
+        "whitening": 0.02,
+        "attention": 0.06
+      },
+      "corner_tr": {
+        "gradable": true,
+        "whitening": 0.01,
+        "attention": 0.04
+      },
+      "corner_bl": {
+        "gradable": false,
+        "whitening": null,
+        "attention": null
+      },
+      "corner_br": {
+        "gradable": true,
+        "whitening": 0.03,
+        "attention": 0.09
+      },
+      "edge_top": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.02
+      },
+      "edge_bottom": {
+        "gradable": true,
+        "whitening": 0.01,
+        "attention": 0.03
+      },
+      "edge_left": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.02
+      },
+      "edge_right": {
+        "gradable": true,
+        "whitening": 0.0,
+        "attention": 0.01
+      },
+      "surface_art": {
+        "gradable": true,
+        "whitening": null,
+        "attention": 0.06
+      }
+    }
+  }
+}

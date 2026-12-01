@@ -1,7 +1,15 @@
 # pokeprice
 
-Photo of a Scarlet & Violet–series Pokémon card → which card it is, a condition report,
-a PSA grade (read from the slab or estimated), and a predicted eBay price with a range.
+Two ways in, for Scarlet & Violet–series Pokémon cards:
+
+* **From a Cardlab result** (`pokeprice value`): Cardlab has already identified the card and
+  graded it (P(8), P(9), P(10), centering, nine regions per side). pokeprice returns the
+  **expected value**, whether to **grade before selling** (after eBay fees and PSA's fee), and
+  how long to **hold before selling at a profit**. See [docs/cardlab_format.md](docs/cardlab_format.md).
+* **From a photo** (`pokeprice predict`): pokeprice identifies the card, reports condition,
+  reads or estimates a PSA grade, and predicts the eBay price with a range.
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 ## How it works
 
@@ -31,12 +39,10 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-eBay keys (free): create a **Production** keyset at https://developer.ebay.com/my/keys and export
+eBay keys (free): create a **Production** keyset at https://developer.ebay.com/my/keys, copy
+`.env.example` to `.env`, and fill in `EBAY_CLIENT_ID` (App ID) and `EBAY_CLIENT_SECRET` (Cert ID).
 
-```bash
-export EBAY_CLIENT_ID=...      # App ID
-export EBAY_CLIENT_SECRET=...  # Cert ID
-```
+If the `pokeprice` command is not found, use `python -m pokeprice` instead (same arguments).
 
 ## Workflow
 
@@ -49,7 +55,8 @@ pokeprice train              # clean data, cross-validate, train, save data/mode
 pokeprice predict card.jpg                 # raw card or slab
 pokeprice predict card.jpg --grade 10      # grade known
 pokeprice predict card.jpg --card-id sv3pt5-199   # override identification
-pokeprice serve              # web app + POST /predict at http://127.0.0.1:8000
+pokeprice value card.json --paid 40   # Cardlab result -> value, decision, hold time
+pokeprice serve              # web app + POST /predict and POST /value at http://127.0.0.1:8000
 ```
 
 A full `collect` needs about 5,600 calls (one query per card, plus a "PSA" query for the
@@ -59,6 +66,80 @@ go first. Re-run `collect` → `images` → `train` periodically; prices move.
 `train` prints two error estimates: **known_cards** (new listings of cards seen in training)
 and **unseen_cards** (cards held out entirely), each next to a "median of the same card and
 grade" baseline. Trust the model only as far as those numbers justify.
+
+## Valuing a card from Cardlab
+
+```bash
+pokeprice value docs/cardlab_example.json                               # expected value only
+pokeprice value card.json --paid 40                                     # + decision + hold time
+pokeprice value card.json --paid 40 --raw-price 55                      # your own raw sale price
+pokeprice value card.json --paid 40 --json                              # full machine-readable output
+```
+
+* `--paid`: what the card cost you. Adds profit figures and the hold-time estimate.
+* `--raw-price`: what it sells for raw today (item + shipping). Used as the "sell raw now"
+  option instead of the model's raw estimate. Graded prices always come from the model.
+* The grade-or-sell-raw decision appears when either price is given.
+
+The same is available over HTTP while `pokeprice serve` runs: `POST /value` with
+`{"cardlab": {...}, "paid": 40, "raw_price": 55}`.
+
+**Expected value if graded** = Σ P(grade) × predicted price at that PSA grade.
+
+**Grade or sell raw.** Selling raw nets the raw price minus eBay fees. Grading nets, for each
+possible grade, that grade's price minus eBay fees minus PSA's fee, weighted by Cardlab's
+probabilities. The card is declared at its expected graded value; if a grade outcome is worth
+more than that tier's cap, PSA's upcharge to the right tier is included. The recommendation
+is "grade" when the expected gain is above `decision.min_expected_gain` (default $0). The
+report also gives the worst case and the chance that grading beats selling raw.
+
+**Hold time** = months until selling (raw, or graded) nets at least what you paid, at the
+card's estimated price trend, with optimistic and pessimistic figures from the trend's 90%
+range:
+
+1. *Own price history* (preferred): each `collect` round is a dated snapshot. Once a card has
+   3+ snapshots over 60+ days, its trend is fitted from them.
+2. *Card-age curve* (rough, usable now): compares older and newer sets at the same rarity.
+   Older sets also differ in popularity, so treat it as a rough guide.
+
+To build price history, start a new round every month or so once the previous one finished:
+
+```bash
+pokeprice collect --new-round   # starts round N+1 (refuses if round N is unfinished)
+pokeprice collect               # continue it on following days until "finished": true
+pokeprice history               # rebuild data/price_history.parquet (train also does this)
+```
+
+Your existing listings count as round 0.
+
+### Settings (fees)
+
+Copy `settings.example.json` to `settings.json` in the project folder and edit. Any key you
+leave out keeps its default.
+
+* `ebay`: final value fee (13.25% up to $7,500, then 2.35%), per-order fee ($0.40, or $0.30 at
+  ≤ $10), buyer sales tax rate (eBay's fee is charged on it; default 0), your shipping costs.
+* `psa.tiers`: fee, declared-value cap, `enabled`, `turnaround_business_days` (null = unknown;
+  then grading time is not added to hold time). Value is disabled by default because reports
+  disagree on whether it is open.
+* `psa.insurance_rate` (default 0; some 2026 reports say 2% of declared value above $499),
+  `psa.shipping_and_handling_per_card` (default 0).
+
+**The default fee figures came from third-party 2026 guides and were not checked against
+eBay's or PSA's own pages. Verify them before relying on a decision.**
+
+### Using the nine regions in the price model
+
+The region results influence prices only once the model has learned from listings that have
+Cardlab results. Run Cardlab on the training listings' photos, include `listing_item_id`, then:
+
+```bash
+pokeprice cardlab-import path/to/cardlab_results/
+pokeprice train
+```
+
+Until then `value` says so in a warning; grade probabilities and front centering are used
+either way.
 
 ## Data caveats — read before relying on a price
 
@@ -73,6 +154,12 @@ grade" baseline. Trust the model only as far as those numbers justify.
   blended in only to the extent it beats always guessing the most common grade.
 - Listing photos are assumed upright; English cards only; titles decide the grade of training
   listings, so mislabeled listings add noise.
+- **Cardlab's P(8) means "8 or lower"** and is valued at the PSA 8 price, which overstates
+  the value of a card that would grade below 8.
+- **Predicted prices are typical prices** (the model predicts log price, so exp of it is close
+  to the median), not averages; the expected value inherits that.
+- **Hold time** ignores storage, the cost of money tied up, and future fee changes; the age
+  curve is confounded by set popularity.
 
 ## Tests
 

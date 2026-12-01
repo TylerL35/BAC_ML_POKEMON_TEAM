@@ -10,6 +10,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from . import config
+from .cardlab import FEATURE_COLUMNS as CARDLAB_FEATURES
 from .catalog import load_catalog
 from .titles import number_matches, parse_title
 from .vision.condition import FEATURES as CONDITION_FEATURES
@@ -31,7 +32,12 @@ def _name_in_title(name: str, title: str) -> bool:
 def clean_listings(listings: pd.DataFrame, catalog: pd.DataFrame | None = None) -> pd.DataFrame:
     """Keep single, English, correctly-matched cards with sane prices; attach parsed title fields."""
     cat = (catalog if catalog is not None else load_catalog()).set_index("card_id")
-    df = listings.drop_duplicates("item_id").copy()
+    # A listing seen in several collection rounds keeps only its most recent price.
+    if "collected" in listings:
+        order = pd.to_datetime(listings["collected"], errors="coerce", utc=True)
+        listings = (listings.assign(_t=order)
+                    .sort_values("_t", kind="stable", na_position="first").drop(columns="_t"))
+    df = listings.drop_duplicates("item_id", keep="last").copy()
     df = df[df.card_id.isin(cat.index) & df.title.notna() & df.price.notna()]
     if "currency" in df:
         df = df[df.currency.fillna("USD") == "USD"]
@@ -102,6 +108,18 @@ def compute_image_features(workers: int = 4) -> pd.DataFrame:
     return out
 
 
+def merge_cardlab(df: pd.DataFrame, cl: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Attach imported Cardlab features by eBay item id.  Rows whose Cardlab card differs from the
+    listing's card are not attached (counted in the returned stats)."""
+    m = df.merge(cl, on="item_id", how="left")
+    has = m["cl_card_id"].notna()
+    mismatch = has & (m["cl_card_id"] != m["card_id"])
+    m.loc[mismatch, CARDLAB_FEATURES] = np.nan
+    stats = {"matched": int((has & ~mismatch).sum()), "card_mismatch": int(mismatch.sum()),
+             "not_in_listings": int((~cl.item_id.isin(df.item_id)).sum())}
+    return m.drop(columns="cl_card_id"), stats
+
+
 def build_training_table() -> pd.DataFrame:
     df = clean_listings(load_listings())
     if config.IMAGE_FEATURES_PATH.exists():
@@ -109,5 +127,14 @@ def build_training_table() -> pd.DataFrame:
     for c in CONDITION_FEATURES:
         if c not in df:
             df[c] = np.nan
+    df.attrs["cardlab"] = None
+    if config.CARDLAB_FEATURES_PATH.exists():
+        df, stats = merge_cardlab(df, pd.read_parquet(config.CARDLAB_FEATURES_PATH))
+        df.attrs["cardlab"] = stats
+    for c in CARDLAB_FEATURES:
+        if c not in df:
+            df[c] = np.nan
+    stats = df.attrs.get("cardlab")
     df.to_parquet(config.TRAIN_TABLE_PATH, index=False)
+    df.attrs["cardlab"] = stats
     return df

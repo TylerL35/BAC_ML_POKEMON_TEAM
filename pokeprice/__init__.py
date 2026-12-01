@@ -1,3 +1,3 @@
-"""pokeprice: photo of a Scarlet & Violet Pokemon card -> predicted eBay price."""
+"""pokeprice: Scarlet & Violet Pokemon card -> predicted eBay price, grade decision and hold time."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pokeprice"
-version = "0.1.0"
+version = "0.2.0"
 description = "Predict eBay prices of Scarlet & Violet Pokemon cards from a photo"
 requires-python = ">=3.10"
 dependencies = [
   "numpy", "pandas", "pyarrow", "pillow", "requests", "tqdm", "joblib",
   "opencv-python-headless", "scikit-learn", "lightgbm",
-  "torch", "torchvision", "rapidocr-onnxruntime",
+  "torch", "torchvision", "rapidocr-onnxruntime", "scipy",
   "fastapi", "uvicorn", "python-multipart",
 ]
 
@@ -22,6 +22,9 @@ pokeprice = "pokeprice.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["pokeprice*"]
+
+[tool.setuptools.package-data]
+pokeprice = ["default_settings.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

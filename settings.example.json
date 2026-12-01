@@ -1,0 +1,82 @@
+{
+  "_readme": "Copy this file to settings.json (same folder) and change what you need; any key you leave out keeps its default. Rates are fractions (0.1325 = 13.25%). Fee figures came from third-party 2026 guides on 2026-12-01 and were not checked against eBay's or PSA's own pages: verify them. PSA tiers: set enabled true/false; turnaround_business_days null = unknown (then grading time is not added to hold time).",
+  "ebay": {
+    "final_value_fee_rate": 0.1325,
+    "final_value_fee_threshold": 7500,
+    "final_value_fee_rate_above_threshold": 0.0235,
+    "per_order_fee": 0.4,
+    "per_order_fee_small_order": 0.3,
+    "small_order_max_total": 10.0,
+    "buyer_sales_tax_rate": 0.0,
+    "seller_shipping_cost_raw": 0.0,
+    "seller_shipping_cost_graded": 0.0
+  },
+  "psa": {
+    "tiers": [
+      {
+        "name": "Value",
+        "fee": 39.99,
+        "max_declared_value": 500,
+        "enabled": false,
+        "turnaround_business_days": null
+      },
+      {
+        "name": "Standard",
+        "fee": 59.99,
+        "max_declared_value": 1000,
+        "enabled": true,
+        "turnaround_business_days": null
+      },
+      {
+        "name": "Priority",
+        "fee": 79.99,
+        "max_declared_value": 1500,
+        "enabled": true,
+        "turnaround_business_days": null
+      },
+      {
+        "name": "Express",
+        "fee": 199.0,
+        "max_declared_value": 2500,
+        "enabled": true,
+        "turnaround_business_days": null
+      },
+      {
+        "name": "Super Express",
+        "fee": 349.0,
+        "max_declared_value": 5000,
+        "enabled": true,
+        "turnaround_business_days": null
+      },
+      {
+        "name": "Premier",
+        "fee": 599.0,
+        "max_declared_value": 10000,
+        "enabled": true,
+        "turnaround_business_days": null
+      },
+      {
+        "name": "Premium 1",
+        "fee": 999.0,
+        "max_declared_value": 25000,
+        "enabled": true,
+        "turnaround_business_days": null
+      }
+    ],
+    "insurance_rate": 0.0,
+    "insurance_applies_above_declared_value": 499,
+    "shipping_and_handling_per_card": 0.0
+  },
+  "decision": {
+    "min_expected_gain": 0.0
+  },
+  "hold": {
+    "max_months": 60,
+    "min_snapshots": 3,
+    "min_span_days": 60,
+    "min_listings_per_snapshot": 2,
+    "age_curve_min_sets": 4,
+    "age_curve_min_cards": 20,
+    "bootstrap_samples": 200
+  }
+}

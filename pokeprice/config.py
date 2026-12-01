@@ -4,6 +4,24 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv() -> None:
+    """Read KEY=VALUE lines from the project's .env (real environment variables win)."""
+    env = ROOT / ".env"
+    if not env.exists():
+        return
+    for line in env.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            if v.strip():
+                os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+
+
+_load_dotenv()
+
 DATA_DIR = Path(os.environ.get("POKEPRICE_DATA", Path(__file__).resolve().parent.parent / "data"))
 
 CATALOG_PATH = DATA_DIR / "catalog.parquet"
@@ -15,6 +33,8 @@ LISTING_IMAGE_DIR = DATA_DIR / "listing_images"
 IMAGE_FEATURES_PATH = DATA_DIR / "image_features.parquet"
 TRAIN_TABLE_PATH = DATA_DIR / "train_table.parquet"
 MODEL_PATH = DATA_DIR / "model.joblib"
+HISTORY_PATH = DATA_DIR / "price_history.parquet"
+CARDLAB_FEATURES_PATH = DATA_DIR / "cardlab_features.parquet"
 
 SERIES = "Scarlet & Violet"
 CATALOG_REPO_RAW = "https://raw.githubusercontent.com/PokemonTCG/pokemon-tcg-data/master"

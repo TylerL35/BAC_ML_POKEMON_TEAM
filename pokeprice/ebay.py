@@ -38,8 +38,8 @@ class EbayClient:
         self.client_secret = client_secret or os.environ.get("EBAY_CLIENT_SECRET")
         if not (self.client_id and self.client_secret):
             raise EbayError(
-                "Set EBAY_CLIENT_ID and EBAY_CLIENT_SECRET (Production App ID / Cert ID from "
-                "https://developer.ebay.com/my/keys)."
+                "Put EBAY_CLIENT_ID and EBAY_CLIENT_SECRET in the .env file in the project folder "
+                "(Production App ID / Cert ID from https://developer.ebay.com/my/keys)."
             )
         self.marketplace = marketplace
         self.session = requests.Session()
@@ -118,6 +118,20 @@ def _simplify(item: dict, card_id: str, query: str) -> dict:
     }
 
 
+def load_state() -> dict:
+    """Collection state.  Files written before rounds existed ({"done": [...]}) are round 0."""
+    if not config.COLLECT_STATE_PATH.exists():
+        return {"version": 2, "round": 0, "round_started": _now(), "finished": False, "done": []}
+    st = json.loads(config.COLLECT_STATE_PATH.read_text())
+    if "version" not in st:
+        st = {"version": 2, "round": 0, "round_started": None, "finished": False, "done": st.get("done", [])}
+    return st
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def collect(
     max_calls: int = 4500,
     per_card: int = 200,
@@ -127,28 +141,53 @@ def collect(
         "Shiny Rare", "Shiny Ultra Rare", "ACE SPEC Rare", "Promo", "Black White Rare",
     ),
     client: EbayClient | None = None,
+    new_round: bool = False,
 ) -> dict:
     """Query Buy-It-Now listings for every catalog card.  Resumable; respects a per-run call budget.
 
     For each card: one general query, plus (for rarities people actually grade) one query
     with "PSA" appended so graded examples are well represented.
+
+    Each full pass over the catalog is a numbered *round* (a dated price snapshot).  Running
+    again continues the current round; new_round=True starts the next one, which is only
+    allowed once the current round has finished.  A listing still live in a later round is
+    recorded again with its price at that time.
     """
     config.ensure_dirs()
+    state = load_state()
+    if new_round:
+        if not state["finished"]:
+            raise EbayError(
+                f"Round {state['round']} is not finished yet. Run `collect` without --new-round until it "
+                "reports \"finished\": true, then start a new round."
+            )
+        state = {"version": 2, "round": state["round"] + 1, "round_started": _now(), "finished": False, "done": []}
+        _save_state(state)
     client = client or EbayClient()
     cat = load_catalog()
-    state = json.loads(config.COLLECT_STATE_PATH.read_text()) if config.COLLECT_STATE_PATH.exists() else {"done": []}
+    rnd = state["round"]
     done = set(state["done"])
     seen: set[str] = set()
     if config.LISTINGS_PATH.exists():
         with open(config.LISTINGS_PATH) as f:
-            seen = {json.loads(line)["item_id"] for line in f if line.strip()}
+            for line in f:
+                if line.strip():
+                    row = json.loads(line)
+                    if row.get("round", 0) == rnd:
+                        seen.add(row["item_id"])
 
     # Chase cards first: they carry most of the price variance.
     order = cat.assign(_p=cat.rarity.isin(min_rarity_for_graded)).sort_values("_p", ascending=False)
     new_rows = 0
     filters = "buyingOptions:{FIXED_PRICE},priceCurrency:USD"
+
+    def result(finished: bool) -> dict:
+        state["done"], state["finished"] = sorted(done), finished
+        _save_state(state)
+        return {"round": rnd, "new_listings": new_rows, "calls": client.calls, "finished": finished}
+
     with open(config.LISTINGS_PATH, "a") as out:
-        for r in tqdm(order.itertuples(), total=len(order), desc="cards"):
+        for r in tqdm(order.itertuples(), total=len(order), desc=f"round {rnd} cards"):
             base = card_query(r.name, r.number, r.printed_total, r.set_id)
             queries = [base] + ([base + " PSA"] if graded_pass and r.rarity in min_rarity_for_graded else [])
             for q in queries:
@@ -156,25 +195,28 @@ def collect(
                 if key in done:
                     continue
                 if client.calls >= max_calls:
-                    _save_state(done)
-                    return {"new_listings": new_rows, "calls": client.calls, "finished": False}
+                    out.flush()
+                    return result(False)
                 body = client.search(q, limit=min(per_card, 200), filters=filters)
                 for item in body.get("itemSummaries", []) or []:
                     row = _simplify(item, r.card_id, q)
                     if row["item_id"] and row["item_id"] not in seen and row["price"]:
                         seen.add(row["item_id"])
+                        row["round"] = rnd
                         out.write(json.dumps(row) + "\n")
                         new_rows += 1
                 done.add(key)
             if client.calls % 50 == 0:
                 out.flush()
-                _save_state(done)
-    _save_state(done)
-    return {"new_listings": new_rows, "calls": client.calls, "finished": True}
+                state["done"] = sorted(done)
+                _save_state(state)
+    return result(True)
 
 
-def _save_state(done: set[str]) -> None:
-    config.COLLECT_STATE_PATH.write_text(json.dumps({"done": sorted(done)}))
+def _save_state(state: dict) -> None:
+    tmp = config.COLLECT_STATE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.replace(config.COLLECT_STATE_PATH)
 
 
 def listing_image_path(item_id: str) -> Path:

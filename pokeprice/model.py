@@ -13,8 +13,11 @@ import pandas as pd
 from sklearn.model_selection import GroupKFold, KFold
 
 from . import config
+from .cardlab import FEATURE_COLUMNS as CARDLAB_FEATURES
 from .catalog import load_catalog
 from .grade import to_class
+from .history import fit_age_curve
+from .settings import load_settings
 from .vision.condition import FEATURES as CONDITION_FEATURES
 
 CATEGORICAL = ["set_id", "rarity", "supertype", "grader"]
@@ -26,7 +29,9 @@ LISTING_NUMERIC = [
 MARKET = ["mkt_card_raw", "mkt_card_raw_n", "mkt_card_g10", "mkt_card_g10_n", "mkt_card_g9", "mkt_card_all", "mkt_set_rarity"]
 N_ART = 8
 ART = [f"art_{i}" for i in range(N_ART)]
-FEATURES = CATEGORICAL + CARD_NUMERIC + LISTING_NUMERIC + CONDITION_FEATURES + MARKET + ART
+# CARDLAB_FEATURES: Cardlab grade probabilities, centering and nine-region results (cardlab.py).
+# They are NaN for listings without an imported Cardlab result.
+FEATURES = CATEGORICAL + CARD_NUMERIC + LISTING_NUMERIC + CONDITION_FEATURES + MARKET + ART + CARDLAB_FEATURES
 PRIOR_WEIGHT = 3.0   # pseudo-listings pulling a card's median toward its set x rarity median
 
 
@@ -119,7 +124,7 @@ def base_features(df: pd.DataFrame, art: dict | None, as_of: pd.Timestamp | None
         X[col] = pd.to_numeric(df[col], errors="coerce").to_numpy(float) if col in df else np.nan
     fb = pd.to_numeric(df["seller_feedback_score"], errors="coerce") if "seller_feedback_score" in df else None
     X["seller_feedback_log"] = np.log1p(fb.clip(lower=0)).to_numpy(float) if fb is not None else np.nan
-    for col in CONDITION_FEATURES:
+    for col in CONDITION_FEATURES + CARDLAB_FEATURES:
         X[col] = pd.to_numeric(df[col], errors="coerce").to_numpy(float) if col in df else np.nan
     zeros = np.zeros(N_ART, np.float32)
     A = np.stack([art.get(i, zeros) if art else zeros for i in df.card_id]) if len(df) else np.zeros((0, N_ART))
@@ -128,8 +133,8 @@ def base_features(df: pd.DataFrame, art: dict | None, as_of: pd.Timestamp | None
     return X
 
 
-def _finalize(X: pd.DataFrame, categories: dict) -> pd.DataFrame:
-    X = X[FEATURES].copy()
+def _finalize(X: pd.DataFrame, categories: dict, features: list[str] | None = None) -> pd.DataFrame:
+    X = X[features or FEATURES].copy()
     for col in CATEGORICAL:
         X[col] = pd.Categorical(X[col], categories=categories[col])
     return X
@@ -159,11 +164,12 @@ def _metrics(y_true_log: np.ndarray, y_pred_log: np.ndarray) -> dict:
     }
 
 
-def _frame(df: pd.DataFrame, art, market: pd.DataFrame, categories: dict) -> pd.DataFrame:
+def _frame(df: pd.DataFrame, art, market: pd.DataFrame, categories: dict,
+           features: list[str] | None = None) -> pd.DataFrame:
     X = base_features(df, art)
     for col in MARKET:
         X[col] = market[col].to_numpy(float)
-    return _finalize(X, categories)
+    return _finalize(X, categories, features)
 
 
 def evaluate(df: pd.DataFrame, art, categories: dict, n_splits: int = 5) -> dict:
@@ -255,6 +261,8 @@ def train(df: pd.DataFrame | None = None, do_eval: bool = True, save: bool = Tru
             "seller_feedback_score": float(pd.to_numeric(df.get("seller_feedback_score"), errors="coerce").median()),
             "seller_feedback_pct": float(pd.to_numeric(df.get("seller_feedback_pct"), errors="coerce").median()),
         },
+        "age_curve": fit_age_curve(df, load_catalog(), load_settings()),
+        "cardlab_listings": int(df[CARDLAB_FEATURES].notna().any(axis=1).sum()) if set(CARDLAB_FEATURES) <= set(df) else 0,
         "n_listings": int(len(df)), "n_cards": int(df.card_id.nunique()),
         "trained": time.strftime("%Y-%m-%d"),
         "price_basis": "eBay US Buy It Now asking prices incl. shipping (active listings)",
@@ -277,7 +285,7 @@ def predict_rows(bundle: dict, rows: pd.DataFrame) -> pd.DataFrame:
         if k not in rows:
             rows[k] = v
     r = rows.join(cat[["set_id", "rarity"]], on="card_id")
-    X = _frame(r, bundle["art"], apply_market(r, bundle["market"]), bundle["categories"])
+    X = _frame(r, bundle["art"], apply_market(r, bundle["market"]), bundle["categories"], bundle["features"])
     mean, lo, hi = (np.exp(bundle[k].predict(X)) for k in ("mean", "q10", "q90"))
     lo, hi = np.minimum(lo, mean), np.maximum(hi, mean)
     return pd.DataFrame({"price": mean, "low": lo, "high": hi}, index=rows.index)
