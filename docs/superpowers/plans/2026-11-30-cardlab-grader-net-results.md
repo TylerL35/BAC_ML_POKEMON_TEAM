@@ -440,3 +440,36 @@ whichever row is picked, so the choice costs no restart except for the epoch cap
 undertrained; every `--amp`/variant comparison stays internally consistent (all rows see the same cap), but the
 numbers are not comparable to the plan's 40-epoch design. The 4-epoch rows are the smallest cap that still shows a
 training curve.
+
+## THE WAVE — owner's pick at 14:52 ET: A×3 seeds, B, C, F; **D and E cut for time**; `--max-epochs 4`, bf16
+
+Launched **19:52 UTC / 14:52 ET** on both pods, 16 lanes (8 per pod), one job per GPU, each in its own `tmux`
+window, `--amp --shard`, every job into its own run dir, logs `/workspace/logs/wave-<host>-g<gpu>-<variant>-f<fold>-s<seed>.log`.
+
+**Recorded for the record: D and E were cut for time, and 4 epochs is far below the plan's 40-epoch design.** Nothing
+here is comparable to the design's numbers; `--amp`/variant comparisons are internally consistent because every job
+sees the same cap.
+
+Pod 1 uses the **network-volume cache** (`CARDLAB_DATA_ROOT=/workspace/data`) — its local copy was deleted after H
+proved local disk buys nothing, freeing its disk back to 46 GB free. Pod 2 keeps its local copy
+(`/workspace/p2root`, 47 GB, 3.6 GB free). Same cap and same bf16 path everywhere, so the pod difference cannot bias
+a comparison: both report identical `history.json` shapes and the merge step only reads the shard npz.
+
+Job table (16 lanes; every lane's **first** job is an A job so all 15 A jobs start before any other variant):
+
+| lane | pod/gpu | job 1 | job 2 |
+|---|---|---|---|
+| p1l0-p1l4 | 1 / gpu0-4 | A f0..f4 **s0** | B f0..f4 s0 |
+| p1l5-p1l7 | 1 / gpu5-7 | A f0..f2 **s1** | C f0..f2 s0 |
+| p2l0-p2l1 | 2 / gpu0-1 | A f3, A f4 **s1** | C f3, C f4 s0 |
+| p2l2-p2l6 | 2 / gpu2-6 | A f0..f4 **s2** | F f0..f4 s0 |
+| p2l7 | 2 / gpu7 | **refit of A** (`--variant A --seeds 0`, unsharded = 5-fold CV + refit, cap 4) | — |
+
+31 jobs. **The refit's ETA is the honest casualty:** unsharded A re-runs the whole 5-fold CV before refitting, so at
+~2.1 h per fold-pass it cannot finish before 20:00. It starts at once anyway (lane p2l7 is idle otherwise) and, per
+STEERING 04:55 item 4, **if it misses the deadline, service Task 5 uses A fold 0 seed 0** instead — the spec allows
+that. Its result is still useful for a later A retrain.
+
+Wave ETA: round 1 (all 15 A jobs + refit) ends ≈17:05; round 2 (B/C/F, 15 jobs) ends ≈19:15; then
+`grader-net-merge` per variant and `grader-net-report --pictures 24` ≈45 min → **report ≈20:00**. The 14:52 pick was
+the last row that lands on time; any job that overruns pushes the report past 20:00 and will be reported as such.
