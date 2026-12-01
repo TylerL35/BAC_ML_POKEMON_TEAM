@@ -473,3 +473,17 @@ that. Its result is still useful for a later A retrain.
 Wave ETA: round 1 (all 15 A jobs + refit) ends ≈17:05; round 2 (B/C/F, 15 jobs) ends ≈19:15; then
 `grader-net-merge` per variant and `grader-net-report --pictures 24` ≈45 min → **report ≈20:00**. The 14:52 pick was
 the last row that lands on time; any job that overruns pushes the report past 20:00 and will be reported as such.
+
+### Packed 2 jobs per GPU (STEERING 15:02) — the whole wave now runs in ONE round
+
+Measured before packing: **503 GB RAM, 455–462 GB available**, 8 jobs per pod using **19.2 GB total (2.4 GB/job)**,
+each job holding ~21 GB of GPU memory with bf16. So two jobs per A40 (≈42 GB of 46–49 GB) fits, with RAM to spare.
+
+All 31 jobs now run concurrently: the 15 A lanes + the refit were already running; the 15 remaining variant jobs were
+launched as **second jobs on the same GPUs** (pod 1 gpu0–7: B f0–f4, C f0–f2; pod 2 gpu0–6: C f3–f4, F f0–f4;
+pod 2 gpu7 keeps only the refit). **The lane files were truncated to their first job** before this, so the running
+lanes cannot re-run a packed job — every (variant, fold, seed) has exactly one run dir and one log.
+
+Re-projection: all jobs start ≈15:20, 4 epochs at the measured ~22 min ≈ 1.5 h → **last job ≈17:20**, then
+`grader-net-merge` (A, B, C, F) + `grader-net-report --pictures 24` ≈45 min → **report ≈18:05**, well inside 20:00.
+Recorded cost at ~$9.50/h: ≈$27.
