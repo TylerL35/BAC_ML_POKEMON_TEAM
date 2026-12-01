@@ -106,3 +106,38 @@ Not started; waits for a trained run.
 
 Not started. Blocked on: the data rebuild (main plan Task 11 Step 6), the corner-network adoption
 decision, and free disk.
+
+## Pod environment (GPU runbook §1–2, 2026-11-30 22:00–22:25 ET)
+
+Stage-1 pod (owner-deployed 20:47 ET, pod `awful_teal_thrush`, CA-MTL-1, $4.73/hr): **8× NVIDIA A40**
+(46–49 GB each), **96 vCPU**, **503 GB RAM**, network volume `breakable_aqua_perch` 280 GB at
+`/workspace`. Repo at `/workspace/repo` (branch `cardlab-neural`, cloned over the pod's own deploy key),
+`CARDLAB_DATA_ROOT=/workspace/data` (also in `~/.bashrc` and `/workspace/env.sh`).
+
+- Python **3.12.3** · torch **2.15.0+cu132** (CUDA **13.2**, `device_count() == 8`, `cuda.is_available()`
+  True, `is_bf16_supported()` True → the §8.2 `--amp` bf16 path applies on Ampere) · transformers
+  **5.24.1** · pandas 3.1.2 · fastapi (service extra). Mac venv for comparison: torch 2.15.0,
+  transformers 5.23.0, pandas 3.1.1 — no meaningful drift.
+- **The runbook's `pip install -e '.[dev]'` is not enough on a fresh pod**: `tests/cardlab/test_service_app.py`,
+  `test_service_demo.py`, `test_service_packaging.py` fail at collection with
+  `ModuleNotFoundError: No module named 'fastapi'`. Install `-e '.[dev,service]'` (done).
+- First pod suite (all 8 GPUs idle, rsync uploading in the background):
+  **596 passed, 1 skipped, 2 failed in 730.67 s** (full log `/workspace/logs/setup2.log` on the pod).
+  Both failures are **pod-only and not on the training path**; neither reproduces on the Mac
+  (606 passed at the same commit):
+  1. `tests/cardlab/test_gn_model.py::test_loss_drops_when_overfitting_three_bags` — **passes in
+     isolation**, twice (`27 passed in 33.51 s` and `34.09 s`, `-p no:randomly` in the second), and in the
+     whole `test_gn_model.py` file; it failed only inside the randomized full-suite run on a loaded pod.
+     Treated as the STEERING 17:40 class of finding (order/load dependence), pending a verdict.
+  2. `tests/cardlab/test_service_app.py::test_worker_child_startup_failure_marks_failed` —
+     **deterministic** on the pod, reason `timeout` instead of `worker_crashed`. Root cause measured, not
+     guessed: the `spawn` child's import chain (`cardlab.service.app` + torch + cv2 + transformers) costs
+     **20.2 s** on the pod, while the test passes `job_timeout_s=10` and polls for only 10 s — so the
+     parent terminates the child as a timeout before it can raise. The product default is
+     `job_timeout_s=600`, so nothing real is affected; the test's 10 s budget assumes a faster host.
+- Owner's rsync still uploading at 22:25 ET (~22 GB of the Mac's 39 GB at `/workspace/data`); the rebuild
+  (runbook §3) waits for it plus one `--no-owner --no-group` top-up pass.
+- Corner-label fix (STEERING 21:00 + 21:22) merged before the pod work: `30b0c4c` → merge `44c138c`,
+  Mac suite **606 passed**. Review found no blocking issue (all Low: `seeds=` not cross-checked in
+  `merge_shards`, strict `isinstance(local_path, str)`). No `bench_sample.parquet` / `label.html`
+  regeneration anywhere — the owner's copy is untouched.
