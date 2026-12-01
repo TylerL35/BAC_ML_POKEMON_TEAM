@@ -35,6 +35,15 @@ def _take(pool: pd.DataFrame, n: int, rng: np.random.Generator) -> pd.DataFrame:
     return pool.iloc[np.sort(order)]
 
 
+def _labelable(frame: pd.DataFrame) -> pd.Series:
+    """Rows the click page can show: a photo on disk that registration did not reject as unreadable."""
+
+    def present(local_path: object) -> bool:
+        return isinstance(local_path, str) and bool(local_path) and Path(local_path).exists()
+
+    return frame["local_path"].map(present) & (frame["register_reason"] != "unreadable")
+
+
 def sample_benchmark(
     measured: pd.DataFrame,
     strata: dict[str, int] = BENCH_STRATA,
@@ -44,8 +53,10 @@ def sample_benchmark(
     """A deterministic, stratified sample of ``measured`` with a share of failures.
 
     Each stratum contributes its target count, split into rows registration rejected
-    (``register_reason`` not null, but never ``multi_card``) and rows it accepted. The
-    same frame and seed always give the same sample.
+    (``register_reason`` not null, but never ``multi_card``) and rows it accepted. Rows
+    without a photo on disk, or that registration called ``unreadable``, are dropped before
+    the split so the page never shows a broken image. The same frame and seed always give
+    the same sample.
     """
     if measured is None or len(measured) == 0:
         return pd.DataFrame({column: pd.Series(dtype=object) for column in _COLUMNS})
@@ -56,6 +67,10 @@ def sample_benchmark(
     for column in _COLUMNS:
         if column not in frame.columns:
             frame[column] = None
+
+    frame = frame[_labelable(frame)].reset_index(drop=True)
+    if len(frame) == 0:
+        return pd.DataFrame({column: pd.Series(dtype=object) for column in _COLUMNS})
 
     rng = np.random.default_rng(seed)
     picked: list[pd.DataFrame] = []
@@ -92,20 +107,20 @@ def _src(local_path: object) -> str:
 _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>cardlab corner labels</title>
 <style>
- body {{ font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }}
- header {{ position: sticky; top: 0; background: #1b1b1b; padding: .6rem 1rem; z-index: 2;
-          display: flex; gap: 1rem; align-items: center; }}
- header button {{ font-size: 1rem; padding: .4rem .9rem; }}
- main {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .8rem; padding: .8rem; }}
- figure {{ margin: 0; background: #222; border-radius: .4rem; overflow: hidden; }}
- .wrap {{ position: relative; }}
- img {{ display: block; width: 100%; cursor: crosshair; }}
- svg {{ position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }}
- figcaption {{ padding: .35rem .5rem; font-size: .8rem; color: #bbb; display: flex;
-              justify-content: space-between; align-items: center; gap: .5rem; }}
- .skip {{ background: #444; color: #eee; border: 0; border-radius: .25rem; padding: .2rem .5rem; cursor: pointer; }}
- .done {{ outline: 2px solid #4caf50; }}
- .done .skip, figure[data-skip="1"] .skip {{ background: #b71c1c; }}
+ body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+ header { position: sticky; top: 0; background: #1b1b1b; padding: .6rem 1rem; z-index: 2;
+          display: flex; gap: 1rem; align-items: center; }
+ header button { font-size: 1rem; padding: .4rem .9rem; }
+ main { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .8rem; padding: .8rem; }
+ figure { margin: 0; background: #222; border-radius: .4rem; overflow: hidden; }
+ .wrap { position: relative; }
+ img { display: block; width: 100%; cursor: crosshair; }
+ svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+ figcaption { padding: .35rem .5rem; font-size: .8rem; color: #bbb; display: flex;
+              justify-content: space-between; align-items: center; gap: .5rem; }
+ .skip { background: #444; color: #eee; border: 0; border-radius: .25rem; padding: .2rem .5rem; cursor: pointer; }
+ .done { outline: 2px solid #4caf50; }
+ .done .skip, figure[data-skip="1"] .skip { background: #b71c1c; }
 </style></head>
 <body>
 <header>
@@ -134,7 +149,7 @@ function draw(fig, svg, entry) {
   fig.classList.toggle("done", entry.skip || entry.points.length === 4);
   if (entry.skip) return;
   const pts = entry.points;
-  const poly = pts.length === 4 ? 'points="' + pts.map(p => p.join(",")).join(" ") + '" fill="rgba(76,175,80,.15)" stroke="#4caf50" stroke-width="3"' : "";
+  const poly = pts.length === 4 ? '<polygon points="' + pts.map(p => p.join(",")).join(" ") + '" fill="rgba(76,175,80,.15)" stroke="#4caf50" stroke-width="3"/>' : "";
   svg.innerHTML = poly + pts.map((p, i) =>
     '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="6" fill="#fff" stroke="#4caf50" stroke-width="3"/>' +
     '<text x="' + (p[0] + 10) + '" y="' + (p[1] - 10) + '" fill="#fff" font-size="18">' + (i + 1) + '</text>'
@@ -144,7 +159,7 @@ PHOTOS.forEach(photo => {
   const fig = document.createElement("figure");
   const wrap = document.createElement("div"); wrap.className = "wrap";
   const img = document.createElement("img"); img.src = photo.src; img.alt = photo.photo_id;
-  const svg = document.createElement("svg"); svg.setAttribute("preserveAspectRatio", "none");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("preserveAspectRatio", "none");
   wrap.append(img, svg);
   img.addEventListener("load", () => svg.setAttribute("viewBox", "0 0 " + img.naturalWidth + " " + img.naturalHeight));
   const cap = document.createElement("figcaption");
