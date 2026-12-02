@@ -2,7 +2,8 @@ import Ajv2020 from "ajv/dist/2020";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadResults, pickFixture } from "../mock/server";
+import { REGION_BOX, drawJobFile } from "../mock/pictures";
+import { asCard, loadResults, pickFixture } from "../mock/server";
 import { snapshotAt, STEP_DONE_AT_S } from "../mock/snapshot";
 import { STEPS, type JobResult } from "../src/api/types";
 
@@ -35,6 +36,53 @@ describe("mock job picking", () => {
     expect(pickFixture(fixtures, { ebay: false, cardId: "sv01-001" })?.name).toBe("done-slab-price");
     expect(pickFixture(fixtures, { ebay: false, cardId: "sv01-253" })?.name).toBe("example-miraidon");
     expect(pickFixture(fixtures, { ebay: true, cardId: null })?.name).toBe("example-ebay-lot");
+  });
+});
+
+describe("mock re-labels the result as the picked card", () => {
+  const slab = fixtures.find((f) => f.name === "done-slab-price")!.doc;
+
+  it("swaps in the picked card's id, number and name, and leaves the fixture untouched", () => {
+    const doc = asCard(slab, "sv01-253");
+    expect(doc.card).toMatchObject({ id: "sv01-253", number: "253", name: "Miraidon ex", in_scope: true });
+    expect(doc.job.input.card_id).toBe("sv01-253");
+    expect(slab.card!.id).toBe("sv01-001");
+    expect(validate(doc)).toBe(true);
+  });
+
+  it("keeps eBay results and unknown cards as they are", () => {
+    const lot = fixtures.find((f) => f.name === "example-ebay-lot")!.doc;
+    expect(asCard(lot, "sv01-253")).toBe(lot);
+    expect(asCard(slab, "sv01-999")).toBe(slab);
+  });
+});
+
+describe("mock pictures", () => {
+  const slab = fixtures.find((f) => f.name === "done-slab-price")!.doc;
+  const picture = Buffer.from("not really a webp");
+  const viewBox = (svg: string) => /viewBox="([^"]+)"/.exec(svg)![1].split(" ").map(Number);
+
+  it("crops each close-up with the grader's geometry (corners 0.14 H, edges 0.06 H, surface 60%)", () => {
+    expect(viewBox(drawJobFile("p0_region_corner_tl.jpg", slab, picture)!)).toEqual([-61.6, -61.6, 123.2, 123.2]);
+    expect(viewBox(drawJobFile("p0_region_edge_r.jpg", slab, picture)!)).toEqual([603.6, 0, 52.8, 880]);
+    expect(viewBox(drawJobFile("p0_region_surface_art.jpg", slab, picture)!)).toEqual(REGION_BOX.surface_art);
+  });
+
+  it("draws the front from the card picture and the back as a stand-in", () => {
+    expect(drawJobFile("p0_canon.jpg", slab, picture)).toContain("data:image/webp;base64,");
+    expect(drawJobFile("p0_canon.jpg", slab, Buffer.from("\x89PNG....", "latin1"))).toContain("data:image/png;base64,");
+    expect(drawJobFile("p1_canon.jpg", slab, picture)).not.toContain("data:image/webp");
+    expect(drawJobFile("p1_canon.jpg", slab, picture)).toContain("card back (mock)");
+  });
+
+  it("puts the measured borders on the centering picture and the attention on the overlay", () => {
+    expect(drawJobFile("p0_centering.jpg", slab, picture)).toContain('x1="40"'); // left border 4.0 mm
+    expect((drawJobFile("p0_attention.jpg", slab, picture)!.match(/<ellipse/g) ?? []).length).toBe(6); // front entries
+  });
+
+  it("refuses names the grader wouldn't write", () => {
+    expect(drawJobFile("../secret.jpg", slab, picture)).toBeNull();
+    expect(drawJobFile("p0_region_nope.jpg", slab, picture)).toBeNull();
   });
 });
 

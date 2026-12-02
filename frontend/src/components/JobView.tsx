@@ -1,4 +1,3 @@
-import { referenceUrl } from "../api/client";
 import type { CardEntry } from "../api/types";
 import { useJob } from "../api/useJob";
 import { seconds } from "../lib/format";
@@ -48,7 +47,7 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
       {/* The card only stays pinned inside this top section, so it never slides over the details below. */}
       <div className="result-top">
         <div className="result-stage">
-          <CardStage doc={doc} preview={previews[0] ?? null} referenceSrc={cardId ? referenceUrl(cardId) : null} />
+          <CardStage doc={doc} preview={previews[0] ?? null} cardId={cardId} />
         </div>
 
         <div className="result-readout">

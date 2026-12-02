@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/client";
 import type { CardEntry, Health } from "./api/types";
+import { rosterCards } from "./lib/roster";
 import { JobView } from "./components/JobView";
 import { SubmitView } from "./components/SubmitView";
 
@@ -16,7 +17,8 @@ export function App() {
   useEffect(() => {
     const ctrl = new AbortController();
     api.health(ctrl.signal).then(setHealth, () => {}); // only used to know whether eBay links are enabled
-    api.cards(ctrl.signal).then(setCards, () => !ctrl.signal.aborted && setCards([]));
+    // Only the 72 roster cards (src/lib/roster.ts) are offered, in card-number order.
+    api.cards(ctrl.signal).then((list) => setCards(rosterCards(list)), () => !ctrl.signal.aborted && setCards([]));
     return () => ctrl.abort();
   }, []);
 
