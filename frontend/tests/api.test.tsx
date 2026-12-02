@@ -1,15 +1,21 @@
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import example from "../fixtures/example-miraidon.json";
-import lot from "../fixtures/example-ebay-lot.json";
+import cantTellEx from "../fixtures/grader/examples/done-cant-tell.json";
+import pricingErrorEx from "../fixtures/grader/examples/done-pricing-error.json";
+import runningEx from "../fixtures/grader/examples/running.json";
+import slabPriceEx from "../fixtures/grader/examples/done-slab-price.json";
 import { api, ApiError } from "../src/api/client";
 import type { JobResult } from "../src/api/types";
 import { useJob } from "../src/api/useJob";
 import { ValuePanel } from "../src/components/ValuePanel";
 
-const done = example as unknown as JobResult;
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+// The grader's own example results (fixtures/grader/examples/), exactly as it sent them.
+const slab = slabPriceEx as unknown as JobResult;
+const pricingError = pricingErrorEx as unknown as JobResult;
+const cantTell = cantTellEx as unknown as JobResult;
 
 afterEach(() => {
   cleanup();
@@ -23,7 +29,7 @@ describe("api client", () => {
     const err = await api.submitPhotos("sv01-999", [new File(["x"], "a.jpg")]).catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.code).toBe("unknown_card");
-    expect(err.message).toMatch(/isn't one of the 93 cards/);
+    expect(err.message).toMatch(/isn't one the grader knows/);
   });
 
   it("sends photos as multipart with card_id and repeated photos parts", async () => {
@@ -46,11 +52,10 @@ describe("useJob", () => {
   beforeEach(() => vi.useFakeTimers());
 
   it("polls every second and stops once the job is done", async () => {
-    const running = { ...done, job: { ...done.job, status: "running", step: "registered" }, grade: null };
     const fetch = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementationOnce(async () => json(running))
-      .mockImplementation(async () => json(done));
+      .mockImplementationOnce(async () => json(runningEx))
+      .mockImplementation(async () => json(slabPriceEx));
 
     const { result } = renderHook(() => useJob("abc"));
     await act(async () => {});
@@ -72,27 +77,61 @@ describe("useJob", () => {
 });
 
 describe("ValuePanel", () => {
-  it("shows the expected value, every grade's chance, and the model's accuracy", () => {
-    render(<ValuePanel doc={done} />);
-    expect(screen.getByText("Expected value if graded")).toBeTruthy();
-    expect(screen.getByText("47%")).toBeTruthy();
-    expect(screen.getByText("$312.00")).toBeTruthy();
-    expect(screen.getByText("43%")).toBeTruthy(); // exact accuracy, shown next to the grade
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia; // no count-up
   });
 
-  it("still shows grade odds when pricing isn't connected", () => {
-    const v1 = structuredClone(done);
-    delete v1.price;
-    render(<ValuePanel doc={v1} />);
-    expect(screen.getByText("No price yet")).toBeTruthy();
-    expect(screen.getByText(/pricing model isn't connected/)).toBeTruthy();
-    expect(screen.getByText("36%")).toBeTruthy();
+  it("shows the expected value, every grade's chance and price, and the grade with its accuracy", () => {
+    render(<ValuePanel doc={slab} />);
+    expect(screen.getByText("Expected value if graded")).toBeTruthy();
+    expect(screen.getByText("$98.97")).toBeTruthy();
+    expect(screen.getByText("65%")).toBeTruthy();
+    expect(screen.getByText("$132.00")).toBeTruthy();
+    expect(screen.getByText("$21.50")).toBeTruthy();
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10 · right 41% of the time · prices as of Dec 1, 2026/);
+    expect(document.querySelector("tr.is-likely th")?.textContent).toBe("PSA 10");
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/right 41% of the time/);
+  });
+
+  it("keeps the grade odds and says pricing failed when price is an error entry", () => {
+    render(<ValuePanel doc={pricingError} />);
+    expect(screen.getByText("Price unavailable")).toBeTruthy();
+    expect(screen.getByText(/pricing step failed on the grader \(ValueError\)/)).toBeTruthy();
+    expect(screen.getByText("65%")).toBeTruthy();
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10/);
+    expect(screen.queryByText(/\$/)).toBeNull();
+  });
+
+  it("says pricing isn't connected when price is null on a gradable card", () => {
+    const d = structuredClone(slab);
+    d.price = null;
+    render(<ValuePanel doc={d} />);
+    expect(screen.getByText("No price")).toBeTruthy();
+    expect(screen.getByText(/pricing isn't connected/)).toBeTruthy();
+    expect(screen.getByText("24%")).toBeTruthy();
+  });
+
+  it("treats null prices as unknown, never as free, and shows the pricing reason", () => {
+    const d = structuredClone(slab);
+    d.price = { price_psa8: null, price_psa9: null, price_psa10: null, expected_value: null, currency: "USD", as_of: "2026-12-01", reason: "not in price table" };
+    render(<ValuePanel doc={d} />);
+    expect(screen.getByText(/no price for this card: not in price table/)).toBeTruthy();
+    expect(screen.getAllByText("—")).toHaveLength(3);
+    expect(screen.queryByText(/\$0/)).toBeNull();
+  });
+
+  it("uses the old grader's rounded score when there is no grade.grade (pre-1.1 jobs)", () => {
+    const d = structuredClone(slab);
+    Object.assign(d.grade!, { model_kind: "gbm", grade: null, score: 8.8, interval: [8.1, 9.4] });
+    render(<ValuePanel doc={d} />);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 9 · right 41% of the time · score 8\.8 \(range 8\.1–9\.4\)/);
   });
 
   it("explains a can't-tell result instead of showing a number", () => {
-    render(<ValuePanel doc={lot as unknown as JobResult} />);
+    render(<ValuePanel doc={cantTell} />);
     expect(screen.getByText("Can't tell from these photos")).toBeTruthy();
-    expect(screen.getByText(/lot of several cards/)).toBeTruthy();
+    expect(screen.getByText(/No gradable tile: card outline too uncertain here/)).toBeTruthy();
     expect(screen.queryByText(/\$/)).toBeNull();
+    expect(screen.queryByText(/Model's grade/)).toBeNull();
   });
 });

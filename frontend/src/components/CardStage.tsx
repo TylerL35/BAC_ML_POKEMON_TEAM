@@ -2,7 +2,8 @@ import { useState } from "react";
 import { fileUrl } from "../api/client";
 import type { JobResult, RegionName } from "../api/types";
 import { pct } from "../lib/format";
-import { attention, frontPhoto, reached, REGION_LABEL, topAttention } from "../lib/read";
+import { CardImage } from "./CardImage";
+import { attentionImage, attentionLabel, attentionOn, frontPhoto, reached, topAttention } from "../lib/read";
 
 // Everything is drawn in millimetres: a card is 63 x 88 mm, which is what the grader measures borders in,
 // so the border lines and attention glows land where the grader looked. The stage adds an 8 mm margin
@@ -39,11 +40,14 @@ const mm = (v: number) => v.toFixed(2);
 interface Props {
   doc: JobResult | null;
   preview: string | null;
-  referenceSrc: string | null;
+  /** The card being graded, for its picture while the photo isn't in yet. */
+  cardId: string | null;
 }
 
-export function CardStage({ doc, preview, referenceSrc }: Props) {
-  const [showHeat, setShowHeat] = useState(true);
+type HeatView = "drawn" | "grader" | "off";
+
+export function CardStage({ doc, preview, cardId }: Props) {
+  const [view, setView] = useState<HeatView>("drawn");
   const registered = reached(doc, "registered");
   const graded = doc?.job.status === "done" && !!doc.grade;
   const working = !doc || doc.job.status === "queued" || doc.job.status === "running";
@@ -53,21 +57,33 @@ export function CardStage({ doc, preview, referenceSrc }: Props) {
   const original = front?.photo.images.original ?? null;
   const flattened = registered && !!canon;
   // Before the card is cut out, show the uploaded photo; afterwards, the flattened card.
-  const src = flattened ? fileUrl(doc!.job.id, canon!) : preview ?? (registered && original ? fileUrl(doc!.job.id, original) : null);
+  const photoSrc = flattened ? fileUrl(doc!.job.id, canon!) : preview ?? (registered && original ? fileUrl(doc!.job.id, original) : null);
 
   const b = front?.photo.centering.borders_mm ?? null;
-  const heat = graded && doc ? attention(doc) : null;
+  const heat = graded && doc && front ? attentionOn(doc, front.index) : null;
   const top = graded && doc ? topAttention(doc) : null;
   const max = heat ? Math.max(...heat.values()) : 0;
+  // The grader's own overlay picture, offered only when it belongs to the photo on stage.
+  const overlay = graded && doc && front ? attentionImage(doc) : null;
+  const ownOverlay = overlay && (overlay.photoIndex === null || overlay.photoIndex === front!.index) ? overlay.name : null;
+  const showingGrader = view === "grader" && !!ownOverlay && flattened;
+  const src = showingGrader ? fileUrl(doc!.job.id, ownOverlay!) : photoSrc;
+  // The switch under the card: plain card, our drawn heatmap, or the grader's own overlay picture.
+  const views: [HeatView, string][] = [
+    ["off", "Card"],
+    ...(heat ? [["drawn", "Heatmap"] as [HeatView, string]] : []),
+    ...(ownOverlay && flattened ? [["grader", "Grader's overlay"] as [HeatView, string]] : []),
+  ];
+  const active: HeatView = views.some(([k]) => k === view) ? view : "off";
 
   return (
     <figure className={`well ${working ? "is-working" : ""} ${flattened ? "is-flat" : ""}`}>
       <div className="stage">
         <div className="stage-card">
           {src ? (
-            <img key={src} className="stage-img" src={src} alt={flattened ? "The card, cut out of the photo and flattened" : "Your photo"} />
-          ) : referenceSrc ? (
-            <img className="stage-img is-ghost" src={referenceSrc} alt="" />
+            <img key={src} className="stage-img" src={src} alt={showingGrader ? "The grader's attention overlay on the card" : flattened ? "The card, cut out of the photo and flattened" : "Your photo"} />
+          ) : cardId ? (
+            <CardImage className="stage-img is-ghost" cardId={cardId} />
           ) : null}
           {working && <div className="scanline" aria-hidden />}
         </div>
@@ -109,7 +125,7 @@ export function CardStage({ doc, preview, referenceSrc }: Props) {
                 </g>
               )}
 
-              {heat && showHeat && (
+              {heat && view === "drawn" && (
                 <g className="heat" clipPath="url(#card-clip)">
                   {[...heat].map(([name, share], i) => {
                     const g = GLOW[name];
@@ -129,9 +145,20 @@ export function CardStage({ doc, preview, referenceSrc }: Props) {
         {top ? (
           <>
             <span>
-              Most attention: <b>{REGION_LABEL[top.name].toLowerCase()}</b>, <span className="mono">{pct(top.share)}</span>
+              Weighed most on the grade:{" "}
+              <span className="nowrap">
+                <b>{attentionLabel(top)}</b>, <span className="mono">{pct(top.weight)}</span>
+              </span>
             </span>
-            <button className="link" onClick={() => setShowHeat((v) => !v)}>{showHeat ? "Hide" : "Show"} heatmap</button>
+            {views.length > 1 && (
+              <span className="seg seg-small" role="group" aria-label="What the card shows">
+                {views.map(([key, label]) => (
+                  <button key={key} className={active === key ? "on" : ""} aria-pressed={active === key} onClick={() => setView(key)}>
+                    {label}
+                  </button>
+                ))}
+              </span>
+            )}
           </>
         ) : flattened && b ? (
           <span>Border widths in millimetres, as measured</span>

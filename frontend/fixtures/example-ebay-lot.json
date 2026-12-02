@@ -1,5 +1,6 @@
 {
-  "schema_version": "1",
+  "schema_version": "1.1",
+  "example": true,
   "job": {
     "id": "example-ebay-lot",
     "status": "done",
@@ -173,18 +174,14 @@
     "model_accuracy": {
       "balanced": 0.37,
       "exact": 0.43
-    }
+    },
+    "grade": null,
+    "model_kind": "gradernet",
+    "attention": [],
+    "attention_image": null
   },
+  "price": null,
   "warnings": [
     "lot listing: title lists 4 cards"
-  ],
-  "price": {
-    "price_psa8": null,
-    "price_psa9": null,
-    "price_psa10": null,
-    "expected_value": null,
-    "currency": "USD",
-    "as_of": "2026-11-28",
-    "reason": "no card identified"
-  }
+  ]
 }

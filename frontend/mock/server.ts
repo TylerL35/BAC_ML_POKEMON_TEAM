@@ -1,21 +1,63 @@
 // Dev-only stand-in for the grading service (`npm run dev:mock`), so the frontend can be built and
-// demoed without Docker or models. It replays the finished result files in fixtures/ one step at a
-// time, the same way the real service fills a job in. Pictures come from fixtures/files/<name> when
-// present (gitignored), otherwise a drawn placeholder.
+// demoed without Docker or models. It replays the result files in fixtures/ (the grader's own examples
+// in fixtures/grader/examples/, plus ours) one step at a time, the same way the real service fills a
+// job in, re-labelled as the card the user picked. Pictures are drawn from that card's real picture
+// (see pictures.ts); a file in fixtures/files/<name> (git-ignored) is served instead when present.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { Plugin } from "vite";
+import { cardPicture, drawJobFile, drawReference, imageType } from "./pictures.ts";
 import { snapshotAt } from "./snapshot.ts";
+import { ROSTER, rosterEntries } from "../src/lib/roster.ts";
 import type { JobResult } from "../src/api/types.ts";
 
 const FIXTURES = join(import.meta.dirname, "..", "fixtures");
+const RESULT_DIRS = [join(FIXTURES, "grader", "examples"), FIXTURES];
 
-function loadResults(): JobResult[] {
-  return readdirSync(FIXTURES)
-    .filter((f) => f.endsWith(".json") && f !== "cards.json")
-    .map((f) => JSON.parse(readFileSync(join(FIXTURES, f), "utf8")) as JobResult)
-    .filter((doc) => doc.schema_version && doc.job);
+export interface Fixture {
+  /** File name without .json; `?job=<name>` opens it. The grader's examples share one job.id, so ids can't be used. */
+  name: string;
+  doc: JobResult;
+}
+
+export function loadResults(): Fixture[] {
+  return RESULT_DIRS.flatMap((dir) =>
+    readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => ({ name: f.slice(0, -5), doc: JSON.parse(readFileSync(join(dir, f), "utf8")) as JobResult })),
+  ).filter(({ doc }) => doc.schema_version && doc.job);
+}
+
+// Which fixture a new mock job plays: a finished, priced one when there is a choice.
+const rank = ({ doc }: Fixture) =>
+  (doc.job.status === "done" ? 0 : 4) + (doc.grade?.can_tell ? 0 : 2) + (doc.price && !("error" in doc.price) ? 0 : 1);
+
+export function pickFixture(results: Fixture[], input: { ebay: boolean; cardId: string | null }): Fixture | undefined {
+  const byRank = [...results].sort((a, b) => rank(a) - rank(b));
+  return (
+    byRank.find(({ doc }) => (input.ebay ? doc.job.input.kind === "ebay" : doc.job.input.card_id === input.cardId)) ??
+    byRank.find(({ doc }) => doc.job.input.kind === (input.ebay ? "ebay" : "photos")) ??
+    byRank[0]
+  );
+}
+
+/** The fixture's result, re-labelled as `cardId` so the page shows the card that was picked. */
+export function asCard(doc: JobResult, cardId: string | null): JobResult {
+  const card = ROSTER.find((c) => c.card_id === cardId);
+  if (!card || doc.job.input.kind !== "photos") return doc;
+  const out = structuredClone(doc);
+  out.job.input.card_id = card.card_id;
+  out.card = {
+    id: card.card_id,
+    number: card.number,
+    name: card.name,
+    in_scope: true,
+    title_other_set: false,
+    warning: null,
+    resolved_by: "card_id",
+  };
+  return out;
 }
 
 const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -24,17 +66,11 @@ const send = (res: ServerResponse, status: number, body: unknown) => {
   res.end(JSON.stringify(body));
 };
 
-function placeholder(name: string): string {
-  const region = /_region_(\w+)\.jpg$/.exec(name)?.[1];
-  const label = region ? region.replace("_", " ") : name.replace(/^p\d+_|\.jpg$/g, "");
-  // Neutral stand-in so the mock never brings colour or type of its own into the design.
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 880" width="630" height="880">
-  <rect width="630" height="880" rx="30" fill="#d9dee2"/>
-  <rect x="30" y="30" width="570" height="820" rx="12" fill="#b9c1c7"/>
-  <rect x="64" y="120" width="502" height="370" rx="4" fill="#cfd5da"/>
-  <text x="315" y="640" font-family="Helvetica, Arial, sans-serif" font-size="34" text-anchor="middle" fill="#5c6670">mock · ${label}</text>
-</svg>`;
-}
+const sendSvg = (res: ServerResponse, body: string) => {
+  res.setHeader("content-type", "image/svg+xml");
+  res.setHeader("cache-control", "no-store");
+  res.end(body);
+};
 
 interface MockJob {
   doc: JobResult;
@@ -53,36 +89,56 @@ export function cardlabMock(): Plugin {
         const path = url.pathname;
         if (!path.startsWith("/v1/")) return next();
         const results = loadResults();
+        // A job is either one submitted to this mock, or a result file opened by its file name.
+        const findDoc = (id: string): JobResult | null => {
+          const live = jobs.get(id);
+          if (live) return live.doc;
+          const saved = results.find((f) => f.name === id);
+          return saved ? { ...saved.doc, job: { ...saved.doc.job, id } } : null;
+        };
 
         if (path === "/v1/health") {
-          return send(res, 200, { service: "cardlab (mock)", schema_version: "1", bundle_id: "mock-fixtures", model: "mock", ebay_input: true });
+          return send(res, 200, { service: "cardlab (mock)", schema_version: "1.1", bundle_id: "mock-fixtures", model: "mock", ebay_input: true });
         }
-        if (path === "/v1/cards") {
-          return send(res, 200, JSON.parse(readFileSync(join(FIXTURES, "cards.json"), "utf8")));
-        }
+        if (path === "/v1/cards") return send(res, 200, rosterEntries());
 
         let m = /^\/v1\/cards\/([^/]+)\/reference$/.exec(path);
-        if (m) return servePicture(res, `reference_${m[1]}.webp`, m[1]);
+        if (m) {
+          const picture = await cardPicture(decodeURIComponent(m[1]));
+          if (picture) {
+            res.setHeader("content-type", imageType(picture));
+            return res.end(picture);
+          }
+          return sendSvg(res, drawReference(null));
+        }
 
         if (path === "/v1/jobs" && req.method === "POST") {
           const isJson = (req.headers["content-type"] ?? "").includes("application/json");
           const body = await readBody(req);
-          // Pick the fixture that matches the input kind (and card, for photos).
           const cardId = isJson ? null : /name="card_id"\r\n\r\n([^\r]+)/.exec(body)?.[1] ?? null;
-          const pick =
-            results.find((d) => (isJson ? d.job.input.kind === "ebay" : d.job.input.card_id === cardId)) ??
-            results.find((d) => d.job.input.kind === (isJson ? "ebay" : "photos")) ??
-            results[0];
+          if (cardId && !ROSTER.some((c) => c.card_id === cardId)) {
+            return send(res, 400, { error: "unknown_card", detail: cardId });
+          }
+          const pick = pickFixture(results, { ebay: isJson, cardId });
           if (!pick) return send(res, 500, { error: "no_fixtures", detail: "add a result JSON to fixtures/" });
           const id = `mock${(++counter).toString().padStart(4, "0")}${Date.now().toString(16)}`;
-          jobs.set(id, { doc: pick, started: Date.now() });
+          jobs.set(id, { doc: asCard(pick.doc, cardId), started: Date.now() });
           return send(res, 202, { job_id: id, status_url: `/v1/jobs/${id}` });
         }
 
         m = /^\/v1\/jobs\/([^/]+)\/files\/([^/]+)$/.exec(path);
         if (m) {
-          if (!/^p\d+_[\w]+\.jpg$/.test(m[2])) return send(res, 404, { error: "not_found" });
-          return servePicture(res, m[2], m[1]);
+          const [, jobId, name] = m;
+          for (const file of [join(FIXTURES, "files", jobId, name), join(FIXTURES, "files", name)]) {
+            if (/^p\d+_\w+\.jpg$/.test(name) && existsSync(file)) {
+              res.setHeader("content-type", "image/jpeg");
+              return res.end(readFileSync(file));
+            }
+          }
+          const doc = findDoc(jobId);
+          const cardId = doc?.card?.id ?? doc?.job.input.card_id ?? null;
+          const drawn = drawJobFile(name, doc, cardId ? await cardPicture(cardId) : null);
+          return drawn ? sendSvg(res, drawn) : send(res, 404, { error: "not_found" });
         }
 
         m = /^\/v1\/jobs\/([^/]+)$/.exec(path);
@@ -93,8 +149,8 @@ export function cardlabMock(): Plugin {
             const snap = snapshotAt(live.doc, elapsed);
             return send(res, 200, { ...snap, job: { ...snap.job, id: m[1] } });
           }
-          // A fixture's own id opens its finished result directly (like reopening an old job).
-          const saved = results.find((d) => d.job.id === m![1]);
+          // A result file's name opens it as-is (like reopening an old job); `running` stays mid-flight.
+          const saved = findDoc(m[1]);
           return saved ? send(res, 200, saved) : send(res, 404, { error: "not_found" });
         }
         return send(res, 404, { error: "not_found" });
@@ -102,17 +158,6 @@ export function cardlabMock(): Plugin {
       server.config.logger.info("  cardlab mock API on /v1 (replaying fixtures/*.json)", { timestamp: false });
     },
   };
-}
-
-function servePicture(res: ServerResponse, name: string, scope: string) {
-  for (const candidate of [join(FIXTURES, "files", scope, name), join(FIXTURES, "files", name)]) {
-    if (existsSync(candidate)) {
-      res.setHeader("content-type", name.endsWith(".webp") ? "image/webp" : "image/jpeg");
-      return res.end(readFileSync(candidate));
-    }
-  }
-  res.setHeader("content-type", "image/svg+xml");
-  res.end(placeholder(name));
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

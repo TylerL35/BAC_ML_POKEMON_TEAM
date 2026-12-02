@@ -1,7 +1,6 @@
-// Types for the cardlab grading service, HTTP API v1.
-// Source of truth: docs/api/v1.md and docs/api/result-v1.schema.json on the grader branch.
-// The result schema is 1.1: attention is a per-region list, grade carries the model's pick, and a
-// failed pricing call is reported as `{ error }` rather than an absent price.
+// Types for the cardlab grading service, HTTP API v1, result schema 1.1.
+// Source of truth: fixtures/grader/result-v1.schema.json and fixtures/grader/CONTRACT.md,
+// copied verbatim from the grader branch (docs/api/). tests/schema.test.ts checks every fixture against it.
 
 export type JobStatus = "queued" | "running" | "done" | "failed";
 export type JobStep = "fetched" | "registered" | "centering" | "regions" | "graded";
@@ -101,8 +100,6 @@ export interface Region {
   glare_frac: number | null;
   anomaly_border: number | null;
   anomaly_silhouette: number | null;
-  /** Planned: the model's attention share on this region (0-1). Not in schema v1. */
-  attention?: number | null;
 }
 
 export interface Photo {
@@ -131,14 +128,6 @@ export interface ListingCentering {
   back: SideCentering | null;
 }
 
-/** One region the model looked at, on a particular photo (schema 1.1). */
-export interface AttentionItem {
-  photo_index: number;
-  side: "front" | "back" | "unknown";
-  region: RegionName;
-  weight: number;
-}
-
 export interface Grade {
   score: number | null;
   interval: [number, number] | null;
@@ -150,21 +139,27 @@ export interface Grade {
   experimental: true;
   model: string;
   model_accuracy: { balanced: number | null; exact: number | null };
-  /** The model's single pick; null when it can't tell (schema 1.1). */
+  /** The decision argmax(p + beta): 8, 9, 10, or null when it can't tell (and for old gbm jobs). */
   grade: 8 | 9 | 10 | null;
-  /** Which model produced this grade (schema 1.1). */
   model_kind: "gradernet" | "gbm";
-  /** Where the attention heatmap image lives; null when there is none (schema 1.1). */
+  /** Heaviest first, at most 12; [] for the old grader. */
+  attention: AttentionEntry[];
+  /** Overlay picture name, fetched from /v1/jobs/{id}/files/{name}. */
   attention_image: string | null;
-  /**
-   * Attention share per region (schema 1.1): either the per-photo item list the service sends,
-   * or the older map shape (keys like "front.corner_tl"). Null/absent when there is none.
-   */
-  attention?: AttentionItem[] | Partial<Record<string, number | null>> | null;
 }
 
-/** What the pricing function returns (team plan). Every field may be null when a card has no price. */
-export interface Price {
+export interface AttentionEntry {
+  photo_index: number;
+  side: "front" | "back" | "unknown";
+  region: RegionName;
+  weight: number;
+}
+
+/**
+ * The pricing function's dict, copied verbatim by the grader. A null (or missing) price_psa* means
+ * unknown, never free. Extra keys are allowed; the pricing team adds `reason` when a card has no price.
+ */
+export interface PriceAnswer {
   price_psa8: number | null;
   price_psa9: number | null;
   price_psa10: number | null;
@@ -172,11 +167,15 @@ export interface Price {
   currency: string | null;
   as_of: string | null;
   reason?: string | null;
+  /** Requested from the pricing team: the card's ungraded (raw) price, for the "worth grading?" verdict. */
+  price_raw?: number | null;
   [extra: string]: unknown;
 }
 
-/** A failed pricing call: the service reports the error instead of a price block (schema 1.1). */
-export type PriceError = { error: string } & Partial<Price>;
+/** The pricing call failed inside the grader: the exception type only, never its message. */
+export interface PriceError {
+  error: string;
+}
 
 export interface JobResult {
   schema_version: string;
@@ -185,9 +184,11 @@ export interface JobResult {
   photos: Photo[];
   centering: ListingCentering | null;
   grade: Grade | null;
+  /** null when nothing was priced or no pricing package is installed. */
+  price: PriceAnswer | PriceError | null;
   warnings: string[];
-  /** The pricing function's output, or `{ error }` when pricing failed (schema 1.1). */
-  price?: Price | PriceError | null;
+  /** true in the grader's fixture files only; absent in real results. */
+  example?: boolean;
 }
 
 export interface ApiErrorBody {
