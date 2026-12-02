@@ -1539,12 +1539,19 @@ def export_runtime(
     sam: bool = typer.Option(
         True, "--sam/--no-sam", help="include the SAM 2.1 Hugging Face cache (~180 MB)"
     ),
+    gradernet: Path = typer.Option(
+        None,
+        "--gradernet",
+        help="GraderNet bundle directory (or a refit run dir) to serve instead of the old grader",
+    ),
     tar: bool = typer.Option(False, "--tar", help="also write DIR.tar.gz next to DIR"),
 ) -> None:
     """Build the runtime bundle the Docker service mounts at /data."""
     settings: Settings = get_settings()
     try:
-        bundle_dir = _export_runtime(settings, out, grader_dir=grader, include_sam=sam)
+        bundle_dir = _export_runtime(
+            settings, out, grader_dir=grader, include_sam=sam, gradernet_dir=gradernet
+        )
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1)
@@ -1554,6 +1561,7 @@ def export_runtime(
     typer.echo(
         f"grader: {manifest['grader']}, cards: {manifest['card_count']}, sam: {manifest['sam']}"
     )
+    typer.echo(f"gradernet: {manifest.get('gradernet') or 'none (old grader)'}")
     typer.echo(f"size: {total / 2**20:.1f} MiB ({total} bytes)")
     typer.echo(f"path: {bundle_dir}")
     if tar:
