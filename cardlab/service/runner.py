@@ -29,6 +29,7 @@ from cardlab.collect import image_urls
 from cardlab.pipeline import photo_columns
 from cardlab.score_listing import score_photos
 from cardlab.service.pictures import write_photo_pictures
+from cardlab.service.pricing_hook import price_block
 from cardlab.service.result import (
     card_block,
     grade_block,
@@ -169,6 +170,7 @@ def run_job(job_id, store, ctx, segmenter=None, client=None, downloader=None) ->
         result["photos"] = []
         result["centering"] = None
         result["grade"] = None
+        result["price"] = None
         result["warnings"] = []
 
         title = None
@@ -220,6 +222,9 @@ def run_job(job_id, store, ctx, segmenter=None, client=None, downloader=None) ->
         ]
         result["centering"] = listing_centering_block(tiles)
         result["grade"] = grade_block(score_out, ctx.bundle)
+        # The pricing hook runs after the grade: it prices a grade that can tell,
+        # and never raises, so a broken pricing package cannot fail this job.
+        result["price"] = price_block(score_out.get("card_id"), result["grade"])
         result["warnings"] = warnings
         job["timings_s"]["graded"] = time.perf_counter() - start
         store.write(job_id, result)

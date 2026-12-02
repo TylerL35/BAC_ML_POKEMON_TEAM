@@ -1,4 +1,4 @@
-"""The schema-v1 result document for the local grading service.
+"""The schema-1.1 result document for the local grading service.
 
 ``empty_result`` is the shape every fresh job starts from; ``card_block``,
 ``photo_block``, ``listing_centering_block`` and ``grade_block`` turn the
@@ -7,6 +7,11 @@ pipeline's objects (``PhotoResult``, ``CenteringResult``, the tile frame and
 here is a plain dict of JSON-safe values: numbers are Python floats, ``None``
 means "missing", and every missing measurement is paired with a ``*_reason`` /
 ``reason`` so a bare null never reaches the frontend.
+
+Schema 1.1 is additive: every v1 field keeps its name and type, and the new
+fields are ``grade.grade`` (the decision), ``grade.model_kind`` (``"gradernet"``
+or the old ``"gbm"``), ``grade.attention`` / ``grade.attention_image`` and the
+top-level ``price`` (``None``, the pricing function's dict, or an error block).
 
 This module is deliberately light: it imports no torch and no FastAPI, so
 ``jobs.py`` can take ``SCHEMA_VERSION`` and ``empty_result`` from here without
@@ -27,11 +32,17 @@ __all__ = [
     "empty_result",
     "grade_block",
     "listing_centering_block",
+    "attention_block",
+    "normalise_result",
     "photo_block",
 ]
 
 #: the result schema version; the single literal the service reports and validates.
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "1.1"
+
+#: the fields one ``grade.attention`` entry carries, and the documented cap.
+ATTENTION_FIELDS = ("photo_index", "side", "region", "weight")
+MAX_ATTENTION = 12
 
 
 def _finite(value: object) -> float | None:
@@ -81,6 +92,7 @@ def empty_result(job: dict) -> dict:
         "photos": [],
         "centering": None,
         "grade": None,
+        "price": None,
         "warnings": [],
     }
 
@@ -315,8 +327,102 @@ def listing_centering_block(tiles: pd.DataFrame) -> dict:
     }
 
 
+def _decision(value: object) -> int | None:
+    """The grade decision: 8, 9, 10, or ``None`` when there is no decision."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number in (8, 9, 10) else None
+
+
+def attention_block(value: object) -> list[dict]:
+    """The ``grade.attention`` list: JSON-safe entries, heaviest first, at most 12.
+
+    A malformed entry (not a mapping, no usable weight, index or region) is dropped
+    rather than passed on: the frontend reads this array directly.  The old grader
+    reports ``[]``.
+    """
+    entries: list[dict] = []
+    for item in value or ():
+        if not isinstance(item, dict):
+            continue
+        weight = _finite(item.get("weight"))
+        index = _decision_index(item.get("photo_index"))
+        region = _text(item.get("region"))
+        if weight is None or index is None or region is None:
+            continue
+        if region not in REGION_NAMES:
+            # The schema's region enum is REGION_NAMES: a name outside it would
+            # be served and then fail validation, so it is dropped here instead.
+            continue
+        entries.append({
+            "photo_index": index,
+            "side": _text(item.get("side")) or "unknown",
+            "region": region,
+            "weight": weight,
+        })
+    entries.sort(key=lambda entry: entry["weight"], reverse=True)
+    return entries[:MAX_ATTENTION]
+
+
+def normalise_result(result: dict) -> dict:
+    """Upgrade a ``result.json`` written before schema 1.1, in place; return it.
+
+    ``JobStore`` keeps finished jobs for a week, so on deploy day a job folder
+    still holds a ``schema_version: "1"`` result: one with no top-level
+    ``price`` and a ``grade`` block without ``grade``/``model_kind``/``attention``
+    /``attention_image``.  Serving that verbatim would break the contract's "every
+    key is always present", so the store passes every read through here.
+
+    Only values a pre-1.1 document already implies are filled, never measured
+    ones: no pricing ran, so ``price`` is ``None`` (not an invented dict); the
+    old grader reported no attention, so ``attention`` is ``[]`` and
+    ``attention_image`` is ``None``; it never recorded a decision, so ``grade``
+    is ``None`` (read the v1 ``score`` instead); and pre-1.1 code wrote results
+    with the old grader only, so ``model_kind`` is ``"gbm"``.  Everything the
+    document does say — ``score``, ``p8``/``p9``/``p10``, ``can_tell`` — is left
+    exactly as stored.
+
+    A document that is already 1.1 is returned untouched: its writer is 1.1 code
+    and is responsible for its own keys.
+    """
+    if not isinstance(result, dict):
+        return result
+    if result.get("schema_version") == SCHEMA_VERSION:
+        return result
+    result["schema_version"] = SCHEMA_VERSION
+    result.setdefault("price", None)
+    grade = result.get("grade")
+    if not isinstance(grade, dict):
+        return result
+    grade.setdefault("grade", None)
+    grade.setdefault("model_kind", "gbm")
+    grade.setdefault("attention", [])
+    grade.setdefault("attention_image", None)
+    return result
+
+
+def _decision_index(value: object) -> int | None:
+    """A photo index: a non-negative int, or ``None`` when it is not one."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
 def grade_block(score_out: dict, bundle) -> dict:
-    """The ``grade`` section: ``score_photos``'s answer plus the model's honesty."""
+    """The ``grade`` section: ``score_photos``'s answer plus the model's honesty.
+
+    The v1 fields are unchanged; schema 1.1 adds ``grade`` (the decision, or
+    ``None`` when the grade cannot tell), ``model_kind``, ``attention`` (``[]`` for
+    the old grader) and ``attention_image``.
+    """
     metrics = (
         bundle.metrics.get("variants", {}).get(bundle.variant, {})
         if isinstance(bundle.metrics, dict)
@@ -337,4 +443,12 @@ def grade_block(score_out: dict, bundle) -> dict:
             "balanced": _finite(metrics.get("balanced")),
             "exact": _finite(metrics.get("exact")),
         },
+        "grade": _decision(score_out.get("grade")),
+        "model_kind": (
+            "gradernet"
+            if str(score_out.get("model_kind") or "").lower() == "gradernet"
+            else "gbm"
+        ),
+        "attention": attention_block(score_out.get("attention")),
+        "attention_image": _text(score_out.get("attention_image")),
     }
