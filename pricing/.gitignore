@@ -1,0 +1,17 @@
+# eBay keys - never upload
+.env
+
+# Installed packages (several GB, rebuilt by the install step)
+.venv/
+
+# Downloaded card scans, eBay listings and photos, trained model
+data/
+
+# Test card scans (downloaded on first test run)
+tests/fixtures/
+
+# Python and Mac clutter
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.DS_Store
