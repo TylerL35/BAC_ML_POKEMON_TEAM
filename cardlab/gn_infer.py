@@ -21,6 +21,8 @@ test pins that two listings differing only in the holder label score identically
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import torch
 
@@ -30,7 +32,23 @@ from cardlab.gn_model import GRADE_MIN, N_GRADES, corn_probs
 from cardlab.gn_tiles import TokenImages, _back_canon, token_images
 from cardlab.gn_train import PREDICT_CHUNK, collate, _moved
 
-__all__ = ["IMAGE_CHUNK", "GraderNetPredictor", "listing_photos", "listing_pristine"]
+__all__ = [
+    "DEFAULT_TORCH_THREADS",
+    "IMAGE_CHUNK",
+    "THREADS_ENV",
+    "GraderNetPredictor",
+    "listing_photos",
+    "listing_pristine",
+    "torch_threads",
+]
+
+#: the env var that overrides the thread cap below.
+THREADS_ENV = "CARDLAB_TORCH_THREADS"
+#: torch's intra-op thread count while grading. torch defaults to every core, which for
+#: one listing's bag is oversubscription: the slab listing of the live check took 44.8 s
+#: wall / 180.1 s CPU at the default and 22.1 s / 50.1 s at four threads, with identical
+#: probabilities (report §Task 5).
+DEFAULT_TORCH_THREADS = 4
 
 #: images per encoder forward pass. The training-time bound is ``PREDICT_CHUNK`` bags
 #: (32); one listing's bag is a fraction of that, so the same number bounds the images
@@ -39,6 +57,28 @@ IMAGE_CHUNK = PREDICT_CHUNK
 
 #: the region order used for reporting attention (``gn_model.N_REGIONS`` order).
 _REGION_SIDE = {"front": 0, "back": 1}
+
+
+def torch_threads() -> int:
+    """The thread count to pin: ``CARDLAB_TORCH_THREADS`` when set, else 4.
+
+    A value that is not a positive integer is a ``ValueError`` naming the variable, never
+    a silent fallback: the point of the cap is a predictable inference cost, and a typo
+    that quietly restored the oversubscribed default would defeat it. An empty value is
+    "not set" (the usual shape of an unset interpolation in a compose file).
+    """
+    raw = os.environ.get(THREADS_ENV)
+    if raw is None or raw == "":
+        return DEFAULT_TORCH_THREADS
+    try:
+        threads = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{THREADS_ENV} must be a positive integer, got {raw!r}"
+        ) from None
+    if threads < 1:
+        raise ValueError(f"{THREADS_ENV} must be a positive integer, got {threads}")
+    return threads
 
 
 # ---------------------------------------------------------------- listing adapter
@@ -176,6 +216,11 @@ class GraderNetPredictor:
         net.backbone = _ChunkedBackbone(net.backbone)
         self.net = net
         self.config = config
+        # torch's thread pool is process-global, and the service grades in a ``spawn``
+        # child that unpickles this predictor into a fresh interpreter: pin it here for
+        # this process and re-pin it in ``predict`` for the child's (see ``_pin_threads``).
+        self.threads = torch_threads()
+        torch.set_num_threads(self.threads)
         self.cfg = net.cfg
         beta = np.asarray(config.get("beta") or [0.0, 0.0, 0.0], dtype=np.float64).reshape(-1)
         if beta.size != N_GRADES:
@@ -191,9 +236,13 @@ class GraderNetPredictor:
 
     @classmethod
     def load(cls, bundle_dir) -> "GraderNetPredictor":
-        """Load the bundle at ``bundle_dir`` as a CPU, eval-mode predictor."""
-        net, config = load_gradernet(bundle_dir)
-        return cls(net, config)
+        """Load the bundle at ``bundle_dir`` as a CPU, eval-mode predictor.
+
+        Loading also pins torch's intra-op threads (:func:`torch_threads`): grading one
+        listing is a small bag and torch's all-cores default spends most of its time
+        synchronising.
+        """
+        return cls(*load_gradernet(bundle_dir))
 
     def __repr__(self) -> str:  # noqa: D105 - one line, no settings, no tensors
         source = self.config.get("source") or {}
@@ -272,6 +321,7 @@ class GraderNetPredictor:
                 "features['settings'] is required: the token crops need the pipeline's "
                 "region boxes (cardlab.config.Settings)"
             )
+        self._pin_threads()
         tokens, cache = self._tokens(photos, pristine_canon, features)
         if not tokens:
             return _cannot_tell("no gradable tile")
@@ -311,6 +361,17 @@ class GraderNetPredictor:
             "model_kind": "gradernet",
             "n_tokens": len(attention),
         }
+
+    def _pin_threads(self) -> None:
+        """Re-apply the thread cap when this predictor lands in a fresh interpreter.
+
+        The service runs each job in a ``spawn`` child; the child unpickles the predictor,
+        and its torch pool is back at the default (every core). Doing this at the top of a
+        prediction hands the work the cap we measured, without touching process state when
+        nothing changed.
+        """
+        if torch.get_num_threads() != self.threads:
+            torch.set_num_threads(self.threads)
 
     @staticmethod
     def _attention(weights, tokens: list[TokenRef]) -> list[dict]:
