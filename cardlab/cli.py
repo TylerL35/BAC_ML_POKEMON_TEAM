@@ -1019,6 +1019,49 @@ def grader_net_merge(
 
 
 @app.command()
+def gn_export(
+    run_dir: Path = typer.Option(..., "--run-dir", help="a train-grader-net run directory"),
+    out: Path = typer.Option(..., "--out", help="directory to write the bundle into"),
+    refit: bool = typer.Option(
+        False, "--refit", help="export the refit's final.pt (the shipped model)"
+    ),
+    fold: int = typer.Option(None, "--fold", help="with --fold/--seed: a CV fold to export"),
+    seed: int = typer.Option(None, "--seed", help="with --fold/--seed: that fold's seed"),
+    report: Path = typer.Option(
+        None, "--report", help="JSON file of held-out metrics to record in the bundle"
+    ),
+    variant: str = typer.Option(
+        None, "--variant", help="variant letter, for a CV run dir with no config.json"
+    ),
+    backbone: str = typer.Option(
+        None, "--backbone", help="encoder name, for a CV run dir with no config.json"
+    ),
+) -> None:
+    """GraderNet: export one trained model as the offline bundle the service loads."""
+    from cardlab.gn_bundle import export_gradernet
+
+    if not refit and (fold is None or seed is None):
+        typer.echo("pass --refit, or --fold F --seed S to export one fold's checkpoint", err=True)
+        raise typer.Exit(1)
+    if refit and (fold is not None or seed is not None):
+        typer.echo("--refit exports the whole refit; drop --fold/--seed", err=True)
+        raise typer.Exit(1)
+    try:
+        bundle = export_gradernet(
+            Path(run_dir), Path(out), refit=refit, fold=fold, seed=seed,
+            report=report, variant=variant, backbone=backbone,
+        )
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    config = json.loads((bundle / "config.json").read_text())
+    typer.echo(f"variant: {config['variant']}, backbone: {config['backbone']}")
+    typer.echo(f"source: {config['source']['kind']} ({config['source']['state']})")
+    typer.echo(f"beta: {config['beta']}")
+    typer.echo(f"bundle: {bundle}")
+
+
+@app.command()
 def train() -> None:
     """Stage 7: train the condition scorer and save the bundle under models/."""
     settings: Settings = get_settings()
