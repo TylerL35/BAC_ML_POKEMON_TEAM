@@ -3,15 +3,15 @@
 ``run_job`` is the heart of the service.  It drives ``score_photos`` through an
 ``on_step`` callback, turning each checkpoint into the versioned result document and
 the JPEG pictures, and writes the job's ``result.json`` after each of the five steps
-(``fetched``, ``registered``, ``centering``, ``regions``, ``graded``).
-
-When the runtime bundle carries a GraderNet bundle (``ctx.gradernet``), the graded step
-replaces the old grader's answer with GraderNet's — probabilities, decision, ``can_tell``
-and attention, all inside the same schema-1.1 ``grade`` block. Without one, the old
-grader's answer is served byte-for-byte as before.  The ``card``
+(``fetched``, ``registered``, ``centering``, ``regions``, ``graded``).  The ``card``
 hook has no step of its own: its payload is carried into the next write, and the
 final ``card`` block is re-derived from ``score_photos``'s return value so a card the
 grader dropped on an identity mismatch never appears in the final document.
+
+When the runtime bundle carries a GraderNet bundle (``ctx.gradernet``), the graded step
+replaces the old grader's answer with GraderNet's — probabilities, decision, ``can_tell``
+and attention, all inside the same schema-1.1 ``grade`` block — and writes one attention
+picture. Without one, the old grader's answer is served exactly as before.
 
 Nothing here imports FastAPI, and nothing here calls ``fetch_urls``: eBay photos are
 downloaded into the job's own ``input/`` folder through :class:`JobStore`, never into
