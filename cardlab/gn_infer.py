@@ -177,7 +177,13 @@ class GraderNetPredictor:
         self.net = net
         self.config = config
         self.cfg = net.cfg
-        self.beta = np.asarray(config.get("beta") or [0.0, 0.0, 0.0], dtype=np.float64)
+        beta = np.asarray(config.get("beta") or [0.0, 0.0, 0.0], dtype=np.float64).reshape(-1)
+        if beta.size != N_GRADES:
+            raise RuntimeError(
+                f"the GraderNet bundle's beta must be {N_GRADES} numbers [b8, 0, b10], "
+                f"got {beta.tolist()}"
+            )
+        self.beta = beta
         columns = list(config.get("measure_columns") or MEASURE_KEEP)
         self.measure_columns = columns
 
@@ -201,10 +207,10 @@ class GraderNetPredictor:
     def _tokens(self, photos: list[dict], pristine_canon, features: dict):
         """``(tokens, images by (photo_id, tile_name))``: the bag's tokens in photo order.
 
-        One token per gradable tile row that can actually be cut, in the order
-        ``gn_data`` sorts them (photo, side, region) — the order ``collate`` walks, so the
-        attention array lines up with ``tokens``. A row whose region box or reference
-        cannot be produced is skipped, exactly as a cache miss is skipped in training.
+        One token per gradable tile row that can actually be cut, in the order the photos
+        and their tile rows arrive — the order ``collate`` walks, so the attention array
+        lines up with ``tokens``. A row whose region box or reference cannot be produced
+        is skipped, exactly as a cache miss is skipped in training.
         """
         settings = features.get("settings")
         back_canon = features.get("back_canon")
@@ -261,6 +267,11 @@ class GraderNetPredictor:
         """
         if not photos:
             return _cannot_tell("no photos")
+        if features.get("settings") is None:
+            raise ValueError(
+                "features['settings'] is required: the token crops need the pipeline's "
+                "region boxes (cardlab.config.Settings)"
+            )
         tokens, cache = self._tokens(photos, pristine_canon, features)
         if not tokens:
             return _cannot_tell("no gradable tile")
@@ -285,7 +296,7 @@ class GraderNetPredictor:
             out = self.net(_moved(batch, "cpu"))
 
         probs = corn_probs(out["logits"]).detach().cpu().numpy().astype(np.float64)[0]
-        attention = self._attention(out["attention"], tokens, batch)
+        attention = self._attention(out["attention"], tokens)
         score, interval = _score_interval(probs)
         return {
             "p8": float(probs[0]),
@@ -298,17 +309,17 @@ class GraderNetPredictor:
             "score": score,
             "interval": interval,
             "model_kind": "gradernet",
-            "n_tokens": len(tokens),
+            "n_tokens": len(attention),
         }
 
     @staticmethod
-    def _attention(weights, tokens: list[TokenRef], batch: dict) -> list[dict]:
-        """One ``{photo_index, side, region, weight}`` per token, heaviest first.
+    def _attention(weights, tokens: list[TokenRef]) -> list[dict]:
+        """One ``{photo_index, side, region, weight}`` per scored token, heaviest first.
 
-        ``collate`` may drop a token whose cached images turned out empty; the batch's
-        ``token_bag`` covers every token of the single bag, so a shorter attention array
-        means those tokens were dropped and are skipped here (``n_tokens`` reports what
-        the network actually saw).
+        ``collate`` can still drop a token whose cached images turn out empty even though
+        ``_tokens`` kept it, so a shorter attention array means those trailing tokens were
+        not scored; they are skipped here and ``n_tokens`` reports what the network saw.
+        The tie-break (photo, side, region) keeps the order stable for equal weights.
         """
         values = weights.detach().cpu().numpy().astype(np.float64)
         scored = tokens[: len(values)]

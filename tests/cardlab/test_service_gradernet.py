@@ -156,6 +156,20 @@ def test_export_records_the_gradernet_bundle(tmp_path, gradernet_bundle):
     assert ctx.gradernet.beta.tolist() == [0.0, 0.0, 0.0]
 
 
+def test_newest_grader_skips_a_gradernet_shipment(tmp_path):
+    """A ``models/grader-net-*`` directory is not the old grader, however it sorts."""
+    settings = write_fake_data_root(tmp_path / "owner")
+    shipment = settings.models_dir / "grader-net-A-ship-1130"
+    shipment.mkdir()
+    (shipment / "final.pt").write_bytes(b"weights")
+
+    runtime = export_runtime(settings, tmp_path / "runtime", include_sam=False)
+
+    manifest = json.loads((runtime / "manifest.json").read_text())
+    assert not manifest["grader"].startswith("grader-net")
+    assert (runtime / "cardlab" / "models" / manifest["grader"] / "refs.json").is_file()
+
+
 def test_manifest_without_gradernet_key_records_null(tmp_path):
     runtime = _export(tmp_path, gradernet=None)
 

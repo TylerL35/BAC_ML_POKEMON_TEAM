@@ -61,13 +61,17 @@ def sha256_file(path: Path) -> str:
 
 
 def newest_grader_dir(settings: Settings) -> Path:
-    """The newest saved ``models/grader-*`` directory.
+    """The newest saved ``models/grader-*`` directory that is a grader bundle.
 
     The same rule ``cardlab score`` uses (``cli._load_newest_bundle``): the model
-    directory names carry a date and sort, so the last one is the newest.
+    directory names carry a date and sort, so the last one is the newest. A directory
+    without ``refs.json`` is not a grader bundle — the GraderNet shipments
+    (``models/grader-net-*``) sort after the date-named ones and hold no ``refs.json`` —
+    so it is skipped rather than making the export fail.
     """
     models_dir = settings.models_dir
     graders = sorted(models_dir.glob("grader-*")) if models_dir.exists() else []
+    graders = [path for path in graders if (path / "refs.json").is_file()]
     if not graders:
         raise RuntimeError(
             f"no saved grader under {models_dir}; run `cardlab train-grader` first"

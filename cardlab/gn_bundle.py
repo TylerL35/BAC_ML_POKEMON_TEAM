@@ -370,7 +370,6 @@ def export_gradernet(
         },
         out_dir / MODEL_NAME,
     )
-    hf_config = None
     if backbone_name != TINY_BACKBONE:
         hf_config = _encoder_config(run_dir, backbone_name, _encoder_state(state))
         hf_config.save_pretrained(out_dir / ENCODER_DIR)
@@ -433,6 +432,10 @@ def load_gradernet(bundle_dir: Path) -> tuple[GraderNet, dict]:
     if state_path is None:
         raise RuntimeError(
             f"the GraderNet bundle {bundle_dir} has no {MODEL_NAME} (or {SHIP_MODEL_NAME})"
+        )
+    if "cfg" not in config:
+        raise RuntimeError(
+            f"the GraderNet bundle's {BUNDLE_CONFIG} has no 'cfg' block: {config_path}"
         )
     state = torch.load(state_path, map_location="cpu", weights_only=True)
     cfg = _gradernet_config(config["cfg"])
