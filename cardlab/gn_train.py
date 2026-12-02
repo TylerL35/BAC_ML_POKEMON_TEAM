@@ -66,10 +66,13 @@ from cardlab.grader import exact_metrics
 from cardlab.regions import REGION_NAMES
 
 #: Bags per inference forward pass. Scoring collates one chunk at a time so a test
-#: fold's batches stay bounded: at 256 bags the collate is a few hundred MB, not the
-#: 22 GiB a whole fold asked for. It changes no result beyond 1 float32 ulp; see
-#: ``_predict_net``.
-PREDICT_CHUNK = 256
+#: fold's batches stay bounded and fit beside a training job. Measured on an A40:
+#: 256 bags asked for 22.14 GiB of activations (the epoch-boundary validation OOM),
+#: i.e. ~86 MB per bag; 32 bags is ~2.8 GiB, a wide margin under the ~15 GiB free
+#: beside a resident model + optimiser. The bound must stay well under ~150 bags on a
+#: 44.4 GiB card that already holds a training job. It changes no result beyond 1
+#: float32 ulp; see ``_predict_net``.
+PREDICT_CHUNK = 32
 
 __all__ = [
     "TrainResult",
