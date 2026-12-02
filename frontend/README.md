@@ -6,7 +6,13 @@ expected value.
 
 It talks only to the grader's `/v1` API and reads result **schema 1.1**. It is built and tested against
 the grader's own example results, copied unchanged into `fixtures/grader/` (`CONTRACT.md`, the JSON
-schema and four examples). It needs no models, no API keys and no internet: fonts are bundled.
+schema and four examples). It needs no models and no API keys, and fonts are bundled.
+
+**Cards.** The picker offers 72 cards: Scarlet & Violet base (sv01), Double Rare and higher
+(`src/lib/roster.ts`). The grader's own list is wider (93, with the plain Rares), so the page shows the
+cards in both. Each card's picture is the grader's reference image
+(`/v1/cards/{id}/reference`). If the grader has none, the page loads the public picture from TCGdex,
+then pokemontcg.io, with no key needed. Those fallbacks need internet.
 
 ## Run it
 
@@ -34,9 +40,12 @@ a real job fills in:
 npm run dev:mock       # http://localhost:5180
 ```
 
-An upload of Sprigatito (`sv01-001`) plays the grader's `done-slab-price` example; Miraidon ex
-(`sv01-253`) plays ours. Any eBay link plays `example-ebay-lot.json`. Open any result file as-is with
-`?job=<file name>`:
+Pick any of the 72 cards and upload any photo. The mock plays the grader's `done-slab-price` example,
+relabelled as the card you picked (Miraidon ex `sv01-253` plays our own example). Every picture the
+grader would produce is drawn from that card's real picture: the photo, the outline, the flattened
+card, centering, the attention overlay and the nine close-ups. The close-ups are cut with the
+grader's own geometry. Backs are a plain stand-in. Any eBay link plays `example-ebay-lot.json`. Open
+any result file as-is with `?job=<file name>`:
 
 | URL | Shows |
 |---|---|
@@ -46,9 +55,11 @@ An upload of Sprigatito (`sv01-001`) plays the grader's `done-slab-price` exampl
 | <http://localhost:5180/?job=running> | a job mid-flight at the close-ups step |
 | <http://localhost:5180/?job=example-ebay-lot> | an eBay lot listing the grader refuses |
 
-Pictures load from `fixtures/files/<name>` when you put real ones there (that folder is git-ignored).
-Otherwise the mock draws a placeholder. A new result JSON dropped into `fixtures/` (or a newer copy
-of the grader's examples in `fixtures/grader/examples/`) is picked up on the next request.
+The mock downloads each card's picture once, from TCGdex or pokemontcg.io, and keeps it in
+`fixtures/files/.cards/`. That folder is git-ignored, so after the first run the mock works offline.
+To show a job's real pictures instead, put them in `fixtures/files/<name>`. A new result JSON dropped
+into `fixtures/` (or a newer copy of the grader's examples in `fixtures/grader/examples/`) is picked
+up on the next request.
 
 ## Check it
 
@@ -68,9 +79,11 @@ npm run build          # production bundle in dist/
 | `src/lib/read.ts` | Everything derived from a result: the grade, the four price states, attention per photo and region, reason codes in plain English |
 | `src/components/CardStage.tsx` | The card in a slab: the live outline, centering lines and the attention heatmap, drawn in millimetres on a 63×88 mm card |
 | `src/components/ValuePanel.tsx` | Expected value, P(8/9/10) with prices, and the model's accuracy |
-| `mock/` | The dev-only mock API (`npm run dev:mock`) |
+| `src/lib/roster.ts` | The 72 cards the picker offers, and their public picture URLs |
+| `src/components/CardImage.tsx` | A card's picture: the grader's reference image, then the public ones |
+| `mock/` | The dev-only mock API (`npm run dev:mock`). `pictures.ts` draws every job picture from the card's picture. |
 | `fixtures/grader/` | The grader's contract, schema and example results, unchanged. Replace them when the grader updates them. |
-| `fixtures/` | Our extra results (Miraidon ex, an eBay lot) and the card list, all valid against the schema |
+| `fixtures/` | Our extra results (Miraidon ex, an eBay lot), both valid against the schema |
 
 ## How the page reads a result
 

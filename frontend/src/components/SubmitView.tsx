@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, EBAY_URL, referenceUrl } from "../api/client";
+import { api, ApiError, EBAY_URL } from "../api/client";
 import type { CardEntry } from "../api/types";
 import { titleCase } from "../lib/format";
+import { CardImage } from "./CardImage";
 
 const MAX_PHOTOS = 12;
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -38,7 +39,7 @@ export function SubmitView({ cards, ebayEnabled, onSubmitted }: Props) {
           corner and edge, and estimates the PSA grade it would get. Then it prices each possible grade.
         </p>
         <p className="lede-note">
-          Works on the 93 rare and higher cards from Scarlet &amp; Violet base. The grade is a rough estimate from an
+          Works on the 72 Double Rare and higher cards from Scarlet &amp; Violet base. The grade is a rough estimate from an
           experimental model.
         </p>
       </div>
@@ -103,7 +104,7 @@ function PhotosForm({ cards, busy, onSubmit }: { cards: CardEntry[] | null; busy
         <label htmlFor="card-search">Which card is it?</label>
         {picked ? (
           <div className="picked">
-            <img src={referenceUrl(picked.card_id)} alt="" />
+            <CardImage cardId={picked.card_id} alt={picked.name ?? picked.card_id} />
             <div>
               <div className="picked-name">{picked.name ?? picked.card_id}</div>
               <div className="muted">
@@ -116,12 +117,15 @@ function PhotosForm({ cards, busy, onSubmit }: { cards: CardEntry[] | null; busy
           <>
             <input id="card-search" type="search" placeholder="Search by name or number, e.g. Miraidon or 253"
               value={query} onChange={(e) => setQuery(e.target.value)} autoComplete="off" />
-            <div className="picker" role="listbox" aria-label="In-scope cards">
+            <p className="picker-count muted">
+              {cards && cards.length > 0 && (query.trim() ? `${matches.length} of ${cards.length} cards` : `${cards.length} cards`)}
+            </p>
+            <div className="picker" role="listbox" aria-label="Cards the grader knows">
               {cards === null && <p className="muted pad">Loading the card list…</p>}
               {cards?.length === 0 && <p className="muted pad">Couldn't load the card list from the grading service.</p>}
-              {matches.slice(0, 60).map((c) => (
+              {matches.map((c) => (
                 <button type="button" role="option" aria-selected={false} key={c.card_id} onClick={() => setPicked(c)}>
-                  <img src={referenceUrl(c.card_id)} alt="" loading="lazy" />
+                  <CardImage cardId={c.card_id} loading="lazy" />
                   <span className="picker-name">{c.name ?? c.card_id}</span>
                   <span className="picker-meta mono">{c.number ?? "—"}</span>
                 </button>

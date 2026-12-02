@@ -2,6 +2,7 @@ import { useState } from "react";
 import { fileUrl } from "../api/client";
 import type { JobResult, RegionName } from "../api/types";
 import { pct } from "../lib/format";
+import { CardImage } from "./CardImage";
 import { attentionImage, attentionLabel, attentionOn, frontPhoto, reached, topAttention } from "../lib/read";
 
 // Everything is drawn in millimetres: a card is 63 x 88 mm, which is what the grader measures borders in,
@@ -39,12 +40,13 @@ const mm = (v: number) => v.toFixed(2);
 interface Props {
   doc: JobResult | null;
   preview: string | null;
-  referenceSrc: string | null;
+  /** The card being graded, for its picture while the photo isn't in yet. */
+  cardId: string | null;
 }
 
 type HeatView = "drawn" | "grader" | "off";
 
-export function CardStage({ doc, preview, referenceSrc }: Props) {
+export function CardStage({ doc, preview, cardId }: Props) {
   const [view, setView] = useState<HeatView>("drawn");
   const registered = reached(doc, "registered");
   const graded = doc?.job.status === "done" && !!doc.grade;
@@ -73,8 +75,8 @@ export function CardStage({ doc, preview, referenceSrc }: Props) {
         <div className="stage-card">
           {src ? (
             <img key={src} className="stage-img" src={src} alt={showingGrader ? "The grader's attention overlay on the card" : flattened ? "The card, cut out of the photo and flattened" : "Your photo"} />
-          ) : referenceSrc ? (
-            <img className="stage-img is-ghost" src={referenceSrc} alt="" />
+          ) : cardId ? (
+            <CardImage className="stage-img is-ghost" cardId={cardId} />
           ) : null}
           {working && <div className="scanline" aria-hidden />}
         </div>

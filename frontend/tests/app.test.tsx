@@ -1,15 +1,19 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import cards from "../fixtures/cards.json";
 import lot from "../fixtures/example-ebay-lot.json";
 import cantTell from "../fixtures/grader/examples/done-cant-tell.json";
 import pricingError from "../fixtures/grader/examples/done-pricing-error.json";
 import slab from "../fixtures/grader/examples/done-slab-price.json";
 import running from "../fixtures/grader/examples/running.json";
 import { App } from "../src/App";
+import { ROSTER, rosterEntries } from "../src/lib/roster";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+// What the grader's /v1/cards sends: its 93-card roster, so also plain Rares the picker leaves out.
+const PLAIN_RARE = { card_id: "sv01-016", number: "016", name: "Meowscarada", rarity: "rare", reference_url: "/v1/cards/sv01-016/reference" };
+const CARDS = [PLAIN_RARE, ...rosterEntries().reverse()];
 
 const HEALTH = { service: "cardlab", schema_version: "1.1", bundle_id: "b", model: "2026-11-30", ebay_input: false };
 
@@ -17,7 +21,7 @@ function fakeService(jobs: Record<string, unknown>) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url.endsWith("/v1/health")) return json(HEALTH);
-    if (url.endsWith("/v1/cards")) return json(cards);
+    if (url.endsWith("/v1/cards")) return json(CARDS);
     const id = /\/v1\/jobs\/([^/]+)$/.exec(url)?.[1];
     if (id && jobs[id]) return json(jobs[id]);
     return json({ error: "not_found" }, 404);
@@ -35,7 +39,37 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("lists the in-scope cards and only enables grading once a card and a photo are chosen", async () => {
+  it("offers all 72 roster cards, in card-number order, with a picture each", async () => {
+    fakeService({});
+    render(<App />);
+    await act(async () => {});
+
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(72);
+    expect(screen.getByText("72 cards")).toBeTruthy();
+    expect(options.map((o) => o.querySelector(".picker-meta")?.textContent)).toEqual(ROSTER.map((c) => c.number));
+    expect(screen.queryByText("Meowscarada")).toBeNull(); // a plain Rare the grader knows but the demo leaves out
+    for (const o of options) expect(o.querySelector("img")?.getAttribute("src")).toMatch(/^\/v1\/cards\/sv01-\d{3}\/reference$/);
+
+    fireEvent.change(screen.getByPlaceholderText(/Search by name/), { target: { value: "koraidon" } });
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(screen.getByText("4 of 72 cards")).toBeTruthy();
+  });
+
+  it("falls back to public pictures, one host after another, when the grader has no reference image", async () => {
+    fakeService({});
+    render(<App />);
+    await act(async () => {});
+    const img = screen.getAllByRole("option")[0].querySelector("img")!;
+    fireEvent.error(img);
+    expect(img.getAttribute("src")).toBe("https://assets.tcgdex.net/en/sv/sv01/019/high.webp");
+    fireEvent.error(img);
+    expect(img.getAttribute("src")).toBe("https://images.pokemontcg.io/sv1/19.png");
+    fireEvent.error(img); // nothing left to try: stays put instead of looping
+    expect(img.getAttribute("src")).toBe("https://images.pokemontcg.io/sv1/19.png");
+  });
+
+  it("only enables grading once a card and a photo are chosen, and shows the picked card large", async () => {
     fakeService({});
     render(<App />);
     await act(async () => {});
@@ -43,9 +77,10 @@ describe("App", () => {
     const grade = screen.getByRole("button", { name: "Grade this card" }) as HTMLButtonElement;
     expect(grade.disabled).toBe(true);
 
-    fireEvent.change(screen.getByPlaceholderText(/Search by name/), { target: { value: "koraidon" } });
+    fireEvent.change(screen.getByPlaceholderText(/Search by name/), { target: { value: "254" } });
     fireEvent.click(screen.getByRole("option", { name: /Koraidon ex/ }));
     expect(grade.disabled).toBe(true);
+    expect(screen.getByAltText("Koraidon ex").getAttribute("src")).toBe("/v1/cards/sv01-254/reference");
 
     URL.createObjectURL = vi.fn(() => "blob:x");
     URL.revokeObjectURL = vi.fn();
