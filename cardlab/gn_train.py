@@ -603,6 +603,33 @@ def _kept_epoch_path(checkpoint: Path, epoch: int, directory: Path) -> Path:
     return Path(directory) / f"{stem}.e{int(epoch):02d}.pt"
 
 
+def _on_cuda(device: str) -> bool:
+    """True only when CUDA is usable and the run's device really is a CUDA one."""
+    return torch.cuda.is_available() and torch.device(device).type == "cuda"
+
+
+def _free_cuda_cache(device: str) -> None:
+    """Return the CUDA caching allocator's free blocks to the driver.
+
+    A no-op off CUDA, so the CPU and MPS paths are untouched; CUDA is where training
+    grows to tens of GiB and the epoch-end validation needs the headroom back.
+    """
+    if _on_cuda(device):
+        torch.cuda.empty_cache()
+
+
+def _is_out_of_memory(exc: BaseException) -> bool:
+    """True for a CUDA OOM in either spelling: the class, or the ``RuntimeError`` text.
+
+    ``torch.cuda.OutOfMemoryError`` is a ``RuntimeError`` subclass, and older torch (and
+    some CPU-side allocators) report the same failure as a plain ``RuntimeError`` whose
+    message says "out of memory".
+    """
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
+
+
 def _write_epoch_checkpoint(
     path: Path,
     net: nn.Module,
@@ -803,10 +830,32 @@ def train_one(
                 optimizer.step()
             losses.append(float(loss.detach()))
 
-        val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
-        grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
-        val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
-        val_loss = _log_loss(val_probs, val_y)
+        # Free what the last step held before the validation pass: a fold that has grown
+        # to ~33 GiB resident has no headroom left otherwise. Off CUDA those tensors and
+        # grads are tiny, so the CPU/MPS path keeps them exactly as it did before.
+        if _on_cuda(device):
+            batch, out, loss = None, None, None
+            optimizer.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
+        try:
+            val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
+            grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
+            val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
+            val_loss = _log_loss(val_probs, val_y)
+        except RuntimeError as exc:
+            # The epoch checkpoint is written below and must survive a validation OOM:
+            # losing the epoch is far worse than losing this epoch's comparison.
+            if not _is_out_of_memory(exc):
+                raise
+            print(
+                f"warning: epoch-end validation ran out of memory; epoch {epoch} "
+                "checkpointed with val_loss=nan",
+                flush=True,
+            )
+            _free_cuda_cache(device)
+            val_loss = float("nan")
+            val_probs = np.zeros((0, 3), np.float32)
+            val_groups = []
         entry = {
             "epoch": epoch,
             "train_loss": float(np.mean(losses)) if losses else float("nan"),
