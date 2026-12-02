@@ -79,6 +79,8 @@ npm run build          # production bundle in dist/
 | `src/lib/read.ts` | Everything derived from a result: the grade, the four price states, attention per photo and region, reason codes in plain English |
 | `src/components/CardStage.tsx` | The card in a slab: the live outline, centering lines and the attention heatmap, drawn in millimetres on a 63×88 mm card |
 | `src/components/ValuePanel.tsx` | Expected value, P(8/9/10) with prices, and the model's accuracy |
+| `src/lib/verdict.ts` | The buy-price range and the worth-grading verdict (grading fee and fair band live here) |
+| `src/lib/recent.ts` | Recent results, saved in this browser (`localStorage`); the Recent results page is `?recent` |
 | `src/lib/roster.ts` | The 72 cards the picker offers, and their public picture URLs |
 | `src/components/CardImage.tsx` | A card's picture: the grader's reference image, then the public ones |
 | `mock/` | The dev-only mock API (`npm run dev:mock`). `pictures.ts` draws every job picture from the card's picture. |
@@ -99,10 +101,23 @@ Following `fixtures/grader/CONTRACT.md`:
   - `null`: pricing isn't connected.
 
   The page never recomputes `expected_value` itself.
+- **Price check.** Under the expected value, the page shows what the card is worth paying for
+  raw: expected graded value minus a $25 grading fee, with ±10% counting as fair ("Good buy under
+  $67 · Fair $67–$81 · Overpriced above $81"). The grader can't see an eBay listing's asking price,
+  so the page gives the range and leaves the comparison to whoever is reading it. Both numbers are
+  constants in `src/lib/verdict.ts`.
+- **Worth grading?** Once the pricing function also returns `price_raw`, the card's ungraded price
+  (it's an extra key on the price object, so the grader passes it through unchanged), the page
+  adds "Worth grading", "About even" or "Not worth grading". It compares the net graded value
+  against `price_raw`, and ±10% of the raw price counts as about even. Without `price_raw` that
+  line doesn't show.
+- **Photo problems.** Photos the grader couldn't use, and a card outside what it supports
+  (`card.in_scope: false`), are listed at the top of the result in plain English. Every API error
+  code and reason code has its own message (`src/api/client.ts`, `src/lib/read.ts`).
 - **Attention.** `grade.attention` entries for the photo on stage are drawn as a heatmap on the card
   and as a bar on each close-up. The caption names the heaviest region on any photo (for example,
   "front top-left corner, 18%"). When the result has `grade.attention_image`, "Grader's overlay" swaps
   that picture in.
-- **Honesty.** Every grade sits next to the "Experimental" note with the model's held-out exact and
-  balanced accuracy from `grade.model_accuracy`. A result with `"example": true` says its numbers are
-  made up.
+- **Accuracy.** The model's grade carries "est." on the slab label and a short "right 43% of the time"
+  beside it, from `grade.model_accuracy.exact`. There is no longer an "Experimental" paragraph, an
+  example-data note or a site footer (team decision, 2026-12-02).

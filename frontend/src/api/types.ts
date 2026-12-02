@@ -167,6 +167,8 @@ export interface PriceAnswer {
   currency: string | null;
   as_of: string | null;
   reason?: string | null;
+  /** Requested from the pricing team: the card's ungraded (raw) price, for the "worth grading?" verdict. */
+  price_raw?: number | null;
   [extra: string]: unknown;
 }
 
