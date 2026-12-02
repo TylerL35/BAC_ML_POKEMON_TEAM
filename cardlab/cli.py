@@ -1541,6 +1541,7 @@ def export_runtime(
     ),
     gradernet: Path = typer.Option(
         None,
+        "--gradernet-dir",
         "--gradernet",
         help="GraderNet bundle directory (or a refit run dir) to serve instead of the old grader",
     ),

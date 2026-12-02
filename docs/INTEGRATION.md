@@ -31,6 +31,7 @@ is green, the three parts still agree.
 | Frontend | `origin/frontend` @ `44c9e3f` (Lucas) | `frontend/` only — React 19 + Vite, talks only to `/v1` |
 | Pricing package | `origin/david` @ `c9bf82c` (David) | `pricing/` (subtree merge, his history kept): `pokeprice` + its own tests and `pyproject.toml` |
 | Integration work on this branch | `integration/team-merge` | the merges below, plus the frontend's 1.1 reader and `pricing/pokeprice/hook.py` |
+| GraderNet in the service (plan Tasks 2–4) | `sdd/gn-serve` (not merged yet) | `cardlab/gn_bundle.py`, `cardlab/gn_infer.py`, `cardlab/service/{runtime,runner,pictures}.py`, `cardlab gn-export`, `--gradernet-dir` |
 
 The merge commits on the branch, oldest first:
 
@@ -60,7 +61,7 @@ pip install -e ".[service]"
 pip install -e pricing/          # makes `pokeprice.hook` importable
 ```
 
-### 1. The runtime bundle (grader, roster, references, SAM)
+### 1. The runtime bundle (grader, optional GraderNet, roster, references, SAM)
 
 Not in git. Get the archive from the owner and unpack it so `manifest.json` sits
 directly in `service/runtime/`:
@@ -72,6 +73,40 @@ ls service/runtime/manifest.json
 ```
 
 To build one yourself from a data root: `cardlab export-runtime --out service/runtime`.
+
+The bundle can also carry a **GraderNet** model, which the service then uses instead of
+the GBM grader for every job:
+
+```bash
+cardlab export-runtime --out service/runtime \
+    --grader models/grader-2026-11-18-b-align-dino \
+    --gradernet-dir ~/gradernet-bundles/grader-net-A-ship-1130
+```
+
+`--gradernet-dir` takes either `cardlab gn-export`'s output (`model.pt`) or a
+`train-grader-net` run directory as the pods write it (`final.pt` + `config.json`).
+It is copied into the bundle as `gradernet/` and named in `manifest.json`
+(`"gradernet": "gradernet"`, or `null` when the bundle has none):
+
+```
+service/runtime/
+├── manifest.json          # files + sha256, plus "grader": ..., "gradernet": "gradernet"
+├── gradernet/             # only with --gradernet-dir
+│   ├── model.pt           # the full state dict, encoder weights included
+│   ├── config.json        # variant + GraderNetConfig, n_measure + columns, input px,
+│   │                      #   ring mm, beta, provenance, metrics
+│   ├── encoder/           # the Hugging Face ConvNeXt config ONLY (no weights)
+│   └── LICENSE-DINOv3     # DINOv3 attribution/notice
+├── cardlab/models/…       # the GBM grader (refs.json) — the fallback
+├── cardlab/pristine/…     # in-scope card references + centering references
+├── silver/cards.jsonl     # the in-scope roster
+└── hf/                    # SAM 2.1's checkpoint, when exported with --sam
+```
+
+The loader builds the encoder from `encoder/config.json` alone — never from a pretrained
+checkpoint — so the service runs fully offline (`HF_HUB_OFFLINE=1`, no token) and the
+weights always come from `model.pt`. A bundle **without** `gradernet/` behaves exactly as
+before: the GBM grader, `model_kind: "gbm"`, `grade: null`, `attention: []`.
 
 ### 2. The service
 
@@ -105,7 +140,16 @@ cardlab serve --data-root service/runtime --jobs service/jobs
 `CARDLAB_PRICING_MODULE` unset, the service looks for a package called `pricing`
 (the old default name); this branch's implementation is `pokeprice.hook`, so set the
 variable. With `pokeprice.hook` set and no data mounted, jobs still finish `done` with
-`price: {"error": "FileNotFoundError"}`.
+`price: {"error": "FileNotFoundError"}`. With the variable unset, `pricing` resolves to
+this repository's `pricing/` **directory** — a Python namespace package with no
+`price()` in it — and the hook treats that as "no pricing package here": `price: null`,
+job still `done`. A real module that has no `price` is still reported as an error, so a
+mis-wired `CARDLAB_PRICING_MODULE` stays visible.
+
+Grading with GraderNet pins torch to 4 intra-op threads (one listing is a small bag, and
+torch's all-cores default spends most of its time synchronising: 44.8 s → 22.1 s wall on
+the owner's Mac, same probabilities). Override with `CARDLAB_TORCH_THREADS=<n>` on the
+service's environment.
 
 ### 3. The frontend dev server
 
@@ -143,7 +187,7 @@ In Docker that directory is `service/pricing-data/` on the host, mounted read-on
 
 ## What is still missing
 
-Two file drops, no code changes:
+Two things are still missing; neither needs a code change on this branch:
 
 1. **David's pricing files.** `model.joblib`, `catalog.parquet` and (if he has it)
    `price_history.parquet` go into `service/pricing-data/` — or anywhere you point
@@ -151,18 +195,20 @@ Two file drops, no code changes:
    behaviour: the job ends `done` and the frontend says *Pricing unavailable
    (FileNotFoundError)*. The files are produced by his pipeline
    (`pokeprice catalog`, `collect`, `images`, `train`) and are never committed.
-2. **The converged GraderNet bundle.** Today the service grades with the GBM grader in
-   the runtime bundle, which reports `grade.model_kind: "gbm"` and `grade.grade: null`.
-   The GraderNet variant arrives as a **file swap** in the runtime bundle, not a code
-   change on this branch: `cardlab gn-export --run-dir <pod run dir> --out <dir>` writes
-   `model.pt`, `config.json`, `encoder/` and the licence, and the service-side loader,
-   inference and `cardlab export-runtime --gradernet <dir>` are the remaining steps of
-   `docs/superpowers/plans/2026-12-01-cardlab-service-gradernet.md` (Tasks 2–4) — they
-   are **not on this branch yet**. Once they land, the exporter's output goes inside the
-   runtime bundle (`service/runtime/`, recorded in its `manifest.json`) and the same
-   jobs start reporting `model_kind: "gradernet"`, a `grade.grade` of 8, 9 or 10, and an
-   `attention` list. The frontend already reads those fields, so nothing on the
-   frontend or the pricing side changes when it arrives.
+2. **The converged GraderNet bundle.** Tasks 2–4 of
+   `docs/superpowers/plans/2026-12-01-cardlab-service-gradernet.md` are implemented on
+   `sdd/gn-serve` (not merged here — the owner merges): `cardlab gn-export` writes the
+   offline bundle (`model.pt`, `config.json`, `encoder/`, `LICENSE-DINOv3`),
+   `cardlab/gn_infer.py` grades one listing on CPU from it, and
+   `cardlab export-runtime --gradernet-dir <dir>` puts it in the runtime bundle as
+   `gradernet/`, named in `manifest.json`. With it present every job reports
+   `model_kind: "gradernet"`, a `grade.grade` of 8, 9 or 10, `p8/p9/p10`, an `attention`
+   list capped at 12 and a `p<index>_attention.jpg` picture. What is still missing is the
+   **converged model** itself: today's shipment
+   (`data/cardlab/models/grader-net-A-ship-1130`, β untuned, epoch 1 of 40) is a
+   placeholder. Swapping in the finished bundle is a file swap — no code change — and the
+   frontend already reads those fields, so nothing on the frontend or the pricing side
+   has to change when it arrives.
 
 ## How teammates update their part
 
