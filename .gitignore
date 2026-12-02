@@ -1,5 +1,6 @@
 .env
 data/
+service/pricing-data/
 __pycache__/
 *.egg-info/
 .venv/

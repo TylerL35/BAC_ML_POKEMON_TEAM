@@ -94,6 +94,15 @@ The returned dict should carry (these keys are what the frontend reads):
 | `currency` | string | ISO 4217 code, e.g. `"USD"` |
 | `as_of` | string | ISO-8601 date the prices are from, e.g. `"2026-12-01"` |
 
+The implementation in this repository is `pokeprice.hook`, installed from `pricing/` and
+selected with `CARDLAB_PRICING_MODULE=pokeprice.hook`. It builds a Cardlab record from the
+card id and `p8`/`p9`/`p10`, hands it to David's pricing pipeline
+(`pokeprice.value.value_card`), and returns the six keys above plus `price_raw` and
+`warnings`; a number it cannot find is `null`, never NaN. The trained model, catalog and
+history are not in git: they are mounted at `POKEPRICE_DATA` (in the container
+`/data/pricing`), so when they are missing the hook raises and the service records, for
+example, `{"error": "FileNotFoundError"}` while the grading job still finishes `done`.
+
 The dict is copied into the result verbatim (extra keys are allowed). Amounts are
 decimal **major units** of `currency`: `21.5` is USD 21.50, not 2150 cents. A
 `null` inside the price object means the pricing package does not know that

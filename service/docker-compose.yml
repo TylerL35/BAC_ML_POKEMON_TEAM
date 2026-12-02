@@ -16,9 +16,15 @@ services:
     image: cardlab-service:local
     ports:
       - "8000:8000"
+    environment:
+      CARDLAB_PRICING_MODULE: pokeprice.hook
+      POKEPRICE_DATA: /data/pricing
     volumes:
       - ./runtime:/runtime:ro
       - cardlab-data:/data
+      # David's model, catalog and price history.  Not in git: put them in
+      # service/pricing-data/ (or change this path) before starting the service.
+      - ./pricing-data:/data/pricing:ro
     env_file:
       - path: .env
         required: false

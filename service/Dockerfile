@@ -13,7 +13,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DEBIAN_FRONTEND=noninteractive \
     HF_HUB_OFFLINE=1 \
     HF_HOME=/data/hf \
-    CARDLAB_DATA_ROOT=/data
+    CARDLAB_DATA_ROOT=/data \
+    CARDLAB_PRICING_MODULE=pokeprice.hook \
+    POKEPRICE_DATA=/data/pricing
 
 # opencv-python-headless still links libGL/libglib; curl makes the container easy
 # to poke at from a shell when a teammate is troubleshooting.
@@ -35,10 +37,18 @@ RUN pip install --upgrade pip \
 COPY pyproject.toml /app/pyproject.toml
 COPY cardprep /app/cardprep
 COPY cardlab /app/cardlab
+# David's pricing package, code only: its data (model.joblib, catalog, history)
+# and .env arrive as the /data/pricing mount, never baked into the image.
+COPY pricing/pyproject.toml /app/pricing/pyproject.toml
+COPY pricing/pokeprice /app/pricing/pokeprice
 COPY service/entrypoint.sh /app/service/entrypoint.sh
 
 # The grading package plus the web layer (fastapi, uvicorn, python-multipart).
 RUN pip install ".[service]"
+
+# The pricing package and its dependencies; CARDLAB_PRICING_MODULE above points
+# the service at pokeprice.hook.
+RUN pip install -e pricing/
 
 # SAM 2.1 is neither on the CPU torch index nor a project dependency; pin the
 # version the owner's .venv runs.  Its checkpoint lives in the runtime bundle.
