@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { JobResult } from "../api/types";
 import { longDate, money, pct } from "../lib/format";
-import { expectedValue, likelyGrade, probRows, readPrice, reasonText } from "../lib/read";
+import { likelyGrade, priceState, probRows, reasonText, type PriceState } from "../lib/read";
 
 /** Counts up to `target` once, for the reveal. Jumps straight there when the user prefers less motion. */
 function useCountUp(target: number | null, ms = 900): number | null {
@@ -24,13 +24,14 @@ function useCountUp(target: number | null, ms = 900): number | null {
 
 export function ValuePanel({ doc }: { doc: JobResult | null }) {
   const grade = doc?.grade ?? null;
-  const price = doc ? readPrice(doc) : null;
-  const ev = doc && grade?.can_tell ? expectedValue(doc) : null;
+  const price: PriceState = doc && grade?.can_tell ? priceState(doc) : { kind: "none" };
+  const ev = price.kind === "priced" ? price.ev : null;
   const shown = useCountUp(ev);
 
   if (!doc || !grade) return null;
   const acc = grade.model_accuracy;
-  const currency = price?.currency ?? "USD";
+  const currency = price.kind === "priced" || price.kind === "no_data" ? price.price.currency : null;
+  const asOf = price.kind === "priced" || price.kind === "no_data" ? longDate(price.price.as_of) : null;
 
   if (!grade.can_tell) {
     return (
@@ -52,15 +53,9 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
       {ev != null ? (
         <p className="value-figure">{money(shown ?? ev, currency)}</p>
       ) : (
-        <p className="value-figure is-missing">No price yet</p>
+        <p className="value-figure is-missing">{price.kind === "error" ? "Price unavailable" : "No price"}</p>
       )}
-      <p className="value-note">
-        {ev != null
-          ? "Each grade's price, weighted by how likely that grade is."
-          : price
-            ? `The pricing model has no data for this card${price.reason ? `: ${price.reason}` : ""}.`
-            : "The pricing model isn't connected to this grader yet. Grade odds are below."}
-      </p>
+      <p className="value-note">{priceNote(price)}</p>
 
       <table className="odds">
         <caption className="sr-only">Chance of each PSA grade and its price</caption>
@@ -92,17 +87,31 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
         </tbody>
       </table>
 
-      {grade.score != null && (
+      {likely != null && (
         <p className="value-meta">
-          Most likely <b>PSA {likely}</b>
-          {grade.interval && ` · score ${grade.score.toFixed(1)} (range ${grade.interval[0].toFixed(1)}–${grade.interval[1].toFixed(1)})`}
-          {price?.as_of && ` · prices as of ${longDate(price.as_of)}`}
+          Model's grade <b>PSA {likely}</b>
+          {grade.model_kind === "gbm" && grade.score != null && grade.interval &&
+            ` · score ${grade.score.toFixed(1)} (range ${grade.interval[0].toFixed(1)}–${grade.interval[1].toFixed(1)})`}
+          {asOf && ` · prices as of ${asOf}`}
         </p>
       )}
-      <Warnings items={doc.warnings} />
       <Honesty model={grade.model} exact={acc.exact} balanced={acc.balanced} />
+      <Warnings items={doc.warnings} />
     </section>
   );
+}
+
+function priceNote(price: PriceState): string {
+  switch (price.kind) {
+    case "priced":
+      return "Each grade's price, weighted by how likely that grade is.";
+    case "no_data":
+      return `The pricing model has no price for this card${price.reason ? `: ${price.reason}` : ""}. The grade odds below still stand.`;
+    case "error":
+      return `The pricing step failed on the grader (${price.error}). The grade odds below still stand.`;
+    case "none":
+      return "No price came back: pricing isn't connected to the grader. The grade odds are below.";
+  }
 }
 
 function Warnings({ items }: { items: string[] }) {

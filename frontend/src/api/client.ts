@@ -10,7 +10,7 @@ const ERROR_TEXT: Record<string, string> = {
   too_many_photos: "That's more than 12 photos. Remove a few and try again.",
   photo_too_large: "One of the photos is over 20 MB.",
   bad_image: "One of the files isn't a readable image.",
-  unknown_card: "That card isn't one of the 93 cards the grader knows.",
+  unknown_card: "That card isn't one the grader knows. Pick it from the list.",
   ebay_keys_missing: "eBay links are off: the grading service has no eBay keys.",
   bad_url: "Use an eBay listing link like https://www.ebay.com/itm/123456789.",
   not_found: "Not found. The job may have expired (jobs are kept 7 days).",

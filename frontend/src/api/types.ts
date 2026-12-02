@@ -1,6 +1,6 @@
-// Types for the cardlab grading service, HTTP API v1.
-// Source of truth: docs/api/v1.md and docs/api/result-v1.schema.json on the grader branch.
-// `price` and the attention fields are not in schema v1 yet; the team plan adds them, so they are optional here.
+// Types for the cardlab grading service, HTTP API v1, result schema 1.1.
+// Source of truth: fixtures/grader/result-v1.schema.json and fixtures/grader/CONTRACT.md,
+// copied verbatim from the grader branch (docs/api/). tests/schema.test.ts checks every fixture against it.
 
 export type JobStatus = "queued" | "running" | "done" | "failed";
 export type JobStep = "fetched" | "registered" | "centering" | "regions" | "graded";
@@ -100,8 +100,6 @@ export interface Region {
   glare_frac: number | null;
   anomaly_border: number | null;
   anomaly_silhouette: number | null;
-  /** Planned: the model's attention share on this region (0-1). Not in schema v1. */
-  attention?: number | null;
 }
 
 export interface Photo {
@@ -141,12 +139,27 @@ export interface Grade {
   experimental: true;
   model: string;
   model_accuracy: { balanced: number | null; exact: number | null };
-  /** Planned: attention share per region, optionally split by side. Not in schema v1. */
-  attention?: Partial<Record<string, number | null>> | null;
+  /** The decision argmax(p + beta): 8, 9, 10, or null when it can't tell (and for old gbm jobs). */
+  grade: 8 | 9 | 10 | null;
+  model_kind: "gradernet" | "gbm";
+  /** Heaviest first, at most 12; [] for the old grader. */
+  attention: AttentionEntry[];
+  /** Overlay picture name, fetched from /v1/jobs/{id}/files/{name}. */
+  attention_image: string | null;
 }
 
-/** What the pricing function returns (team plan). Every field may be null when a card has no price. */
-export interface Price {
+export interface AttentionEntry {
+  photo_index: number;
+  side: "front" | "back" | "unknown";
+  region: RegionName;
+  weight: number;
+}
+
+/**
+ * The pricing function's dict, copied verbatim by the grader. A null (or missing) price_psa* means
+ * unknown, never free. Extra keys are allowed; the pricing team adds `reason` when a card has no price.
+ */
+export interface PriceAnswer {
   price_psa8: number | null;
   price_psa9: number | null;
   price_psa10: number | null;
@@ -157,6 +170,11 @@ export interface Price {
   [extra: string]: unknown;
 }
 
+/** The pricing call failed inside the grader: the exception type only, never its message. */
+export interface PriceError {
+  error: string;
+}
+
 export interface JobResult {
   schema_version: string;
   job: Job;
@@ -164,9 +182,11 @@ export interface JobResult {
   photos: Photo[];
   centering: ListingCentering | null;
   grade: Grade | null;
+  /** null when nothing was priced or no pricing package is installed. */
+  price: PriceAnswer | PriceError | null;
   warnings: string[];
-  /** Planned: the pricing function's output, attached by the grader. Not in schema v1. */
-  price?: Price | null;
+  /** true in the grader's fixture files only; absent in real results. */
+  example?: boolean;
 }
 
 export interface ApiErrorBody {

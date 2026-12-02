@@ -1,35 +1,51 @@
-import { readdirSync, readFileSync } from "node:fs";
+import Ajv2020 from "ajv/dist/2020";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { loadResults, pickFixture } from "../mock/server";
 import { snapshotAt, STEP_DONE_AT_S } from "../mock/snapshot";
-import { REGION_NAMES, STEPS, type JobResult } from "../src/api/types";
+import { STEPS, type JobResult } from "../src/api/types";
 
 const FIXTURES = join(__dirname, "..", "fixtures");
-const results = readdirSync(FIXTURES)
-  .filter((f) => f.endsWith(".json") && f !== "cards.json")
-  .map((f) => [f, JSON.parse(readFileSync(join(FIXTURES, f), "utf8")) as JobResult] as const);
+const fixtures = loadResults();
+const results = fixtures.map(({ name, doc }) => [name, doc] as const);
+const schema = JSON.parse(readFileSync(join(FIXTURES, "grader", "result-v1.schema.json"), "utf8"));
+const validate = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
 
-const TOP_KEYS = ["schema_version", "job", "card", "photos", "centering", "grade", "warnings"];
+const TOP_KEYS = ["schema_version", "job", "card", "photos", "centering", "grade", "price", "warnings"];
 
 describe("fixtures", () => {
-  it.each(results)("%s has the v1 result shape", (_, doc) => {
-    for (const k of TOP_KEYS) expect(doc).toHaveProperty(k);
-    expect(doc.schema_version).toBe("1");
-    expect(doc.grade?.experimental).toBe(true);
-    for (const p of doc.photos) expect(p.regions.map((r) => r.name)).toEqual([...REGION_NAMES]);
-    const g = doc.grade!;
-    if (g.p8 != null) expect(g.p8 + g.p9! + g.p10!).toBeCloseTo(1, 6);
+  it("include all four of the grader's examples", () => {
+    expect(fixtures.map((f) => f.name)).toEqual(
+      expect.arrayContaining(["done-slab-price", "done-cant-tell", "running", "done-pricing-error"]),
+    );
+  });
+
+  it.each(results)("%s is valid against the grader's result schema 1.1", (_, doc) => {
+    const ok = validate(doc);
+    expect(validate.errors ?? []).toEqual([]);
+    expect(ok).toBe(true);
+    const g = doc.grade;
+    if (g?.p8 != null) expect(g.p8 + g.p9! + g.p10!).toBeCloseTo(1, 6);
+  });
+});
+
+describe("mock job picking", () => {
+  it("plays the grader's priced example for its card, and our lot for eBay links", () => {
+    expect(pickFixture(fixtures, { ebay: false, cardId: "sv01-001" })?.name).toBe("done-slab-price");
+    expect(pickFixture(fixtures, { ebay: false, cardId: "sv01-253" })?.name).toBe("example-miraidon");
+    expect(pickFixture(fixtures, { ebay: true, cardId: null })?.name).toBe("example-ebay-lot");
   });
 });
 
 describe("mock job replay", () => {
-  const final = results.find(([f]) => f === "example-miraidon.json")![1];
+  const final = results.find(([f]) => f === "done-slab-price")![1] as JobResult;
   const at = (s: keyof typeof STEP_DONE_AT_S) => snapshotAt(final, STEP_DONE_AT_S[s]);
 
   it("starts queued with every section empty", () => {
     const s = snapshotAt(final, 0);
     expect(s.job).toMatchObject({ status: "queued", step: null, attempts: 0 });
-    expect(s).toMatchObject({ card: null, photos: [], centering: null, grade: null, warnings: [] });
+    expect(s).toMatchObject({ card: null, photos: [], centering: null, grade: null, price: null, warnings: [] });
     for (const k of TOP_KEYS) expect(s).toHaveProperty(k);
   });
 
@@ -49,6 +65,15 @@ describe("mock job replay", () => {
     expect(regions.grade).toBeNull();
 
     expect(at("graded")).toBe(final);
+  });
+
+  it("matches the grader's own running example at the regions step", () => {
+    const running = results.find(([f]) => f === "running")![1];
+    const mid = at("regions");
+    expect(mid.job).toMatchObject({ status: running.job.status, step: running.job.step });
+    expect(mid.grade).toBe(running.grade);
+    expect(mid.price).toBe(running.price);
+    expect(validate(mid)).toBe(true);
   });
 
   it("only reports timings for finished steps", () => {

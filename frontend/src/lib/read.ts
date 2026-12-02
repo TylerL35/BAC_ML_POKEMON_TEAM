@@ -1,6 +1,6 @@
-// Everything the UI derives from a result document lives here, so the screens stay simple
-// and the guesses about not-yet-final fields (price, attention) sit in one place.
-import { REGION_NAMES, type JobResult, type JobStep, type Photo, type Price, type RegionName, STEPS } from "../api/types";
+// Everything the UI derives from a result document lives here, so the screens stay simple.
+// Field meanings follow fixtures/grader/CONTRACT.md (result schema 1.1).
+import { type AttentionEntry, type JobResult, type JobStep, type Photo, type PriceAnswer, type RegionName, STEPS } from "../api/types";
 
 export const REGION_LABEL: Record<RegionName, string> = {
   corner_tl: "Top-left corner",
@@ -20,20 +20,6 @@ export const REGION_GRID: RegionName[] = [
   "edge_l", "surface_art", "edge_r",
   "corner_bl", "edge_b", "corner_br",
 ];
-
-// The pricing team names edges edge_top/edge_left/...; the grader uses edge_t/edge_l/...
-const REGION_ALIAS: Record<string, RegionName> = {
-  edge_top: "edge_t",
-  edge_left: "edge_l",
-  edge_right: "edge_r",
-  edge_bottom: "edge_b",
-};
-
-export function toRegionName(key: string): RegionName | null {
-  const bare = key.includes(".") ? key.slice(key.lastIndexOf(".") + 1) : key;
-  if ((REGION_NAMES as readonly string[]).includes(bare)) return bare as RegionName;
-  return REGION_ALIAS[bare] ?? null;
-}
 
 const STEP_LABEL: Record<JobStep, string> = {
   fetched: "Photos in",
@@ -103,7 +89,7 @@ export interface ProbRow {
 
 export function probRows(doc: JobResult): ProbRow[] {
   const g = doc.grade;
-  const price = readPrice(doc);
+  const price = priceAnswer(doc);
   return [
     { grade: 10, p: g?.p10 ?? null, price: price?.price_psa10 ?? null },
     { grade: 9, p: g?.p9 ?? null, price: price?.price_psa9 ?? null },
@@ -111,26 +97,39 @@ export function probRows(doc: JobResult): ProbRow[] {
   ];
 }
 
-/** Most likely PSA grade from the probabilities; falls back to the rounded score. */
+/**
+ * The model's grade. GraderNet decides in grade.grade (its score is null); a job from the old
+ * grader has grade.grade null and a regression score instead. Null whenever it can't tell.
+ */
 export function likelyGrade(doc: JobResult): number | null {
-  const rows = probRows(doc).filter((r) => r.p !== null) as { grade: number; p: number }[];
-  if (rows.length) return rows.reduce((a, b) => (b.p > a.p ? b : a)).grade;
-  return doc.grade?.score != null ? Math.round(doc.grade.score) : null;
+  const g = doc.grade;
+  if (!g?.can_tell) return null;
+  if (g.grade != null) return g.grade;
+  return g.model_kind === "gbm" && g.score != null ? Math.round(g.score) : null;
 }
 
-export function readPrice(doc: JobResult): Price | null {
-  return doc.price ?? null;
+/** The four ways `price` can come back, so the page can say which one happened. */
+export type PriceState =
+  | { kind: "priced"; price: PriceAnswer; ev: number }
+  | { kind: "no_data"; price: PriceAnswer; reason: string | null }
+  | { kind: "error"; error: string }
+  | { kind: "none" };
+
+export function priceState(doc: JobResult): PriceState {
+  const p = doc.price;
+  if (p == null) return { kind: "none" };
+  if ("error" in p && typeof p.error === "string") return { kind: "error", error: p.error };
+  const price = p as PriceAnswer;
+  const ev = price.expected_value;
+  // A missing or null expected_value means the pricing package doesn't know it: never shown as $0
+  // and never recomputed here, since the grader passes the pricing answer through unrepaired.
+  if (typeof ev === "number" && Number.isFinite(ev)) return { kind: "priced", price, ev };
+  return { kind: "no_data", price, reason: typeof price.reason === "string" ? price.reason : null };
 }
 
-/** EV from the pricing function. If it only sent per-grade prices, compute the same sum it would. */
-export function expectedValue(doc: JobResult): number | null {
-  const price = readPrice(doc);
-  if (price?.expected_value != null) return price.expected_value;
-  const rows = probRows(doc);
-  if (rows.every((r) => r.p != null && r.price != null)) {
-    return rows.reduce((sum, r) => sum + (r.p as number) * (r.price as number), 0);
-  }
-  return null;
+export function priceAnswer(doc: JobResult): PriceAnswer | null {
+  const s = priceState(doc);
+  return s.kind === "priced" || s.kind === "no_data" ? s.price : null;
 }
 
 export function frontPhoto(doc: JobResult): { photo: Photo; index: number } | null {
@@ -146,36 +145,36 @@ export function frontPhoto(doc: JobResult): { photo: Photo; index: number } | nu
   return null;
 }
 
-/**
- * Attention share per region (0-1, summing to at most 1), for the heatmap.
- * Reads grade.attention first (keys may be "corner_tl", "front.corner_tl" or "edge_top"),
- * then per-region `attention` on the front photos. Returns null when the result has none.
- */
-export function attention(doc: JobResult): Map<RegionName, number> | null {
+/** grade.attention, heaviest first, with unusable entries dropped. */
+export function attentionList(doc: JobResult): AttentionEntry[] {
+  const list = doc.grade?.attention ?? [];
+  return list
+    .filter((e) => Number.isFinite(e.weight) && e.weight > 0 && REGION_LABEL[e.region])
+    .sort((a, b) => b.weight - a.weight);
+}
+
+/** Attention weight per region on one photo (for the heatmap and the close-up tiles), or null if none. */
+export function attentionOn(doc: JobResult, photoIndex: number): Map<RegionName, number> | null {
   const out = new Map<RegionName, number>();
-  const add = (key: string, v: number | null | undefined) => {
-    const name = toRegionName(key);
-    if (!name || v == null || !Number.isFinite(v)) return;
-    if (key.startsWith("back.")) return; // the heatmap is drawn on the front
-    out.set(name, (out.get(name) ?? 0) + v);
-  };
-
-  const g = doc.grade?.attention;
-  if (g) for (const [k, v] of Object.entries(g)) add(k, v ?? null);
-
-  if (!out.size) {
-    for (const photo of doc.photos) {
-      if (photo.side === "back") continue;
-      for (const r of photo.regions) add(r.name, r.attention);
-    }
+  for (const e of attentionList(doc)) {
+    if (e.photo_index === photoIndex) out.set(e.region, (out.get(e.region) ?? 0) + e.weight);
   }
   return out.size ? out : null;
 }
 
-export function topAttention(doc: JobResult): { name: RegionName; share: number } | null {
-  const map = attention(doc);
-  if (!map) return null;
-  let best: { name: RegionName; share: number } | null = null;
-  for (const [name, share] of map) if (!best || share > best.share) best = { name, share };
-  return best;
+/** The single region that weighed most on the grade, on any photo. */
+export const topAttention = (doc: JobResult): AttentionEntry | null => attentionList(doc)[0] ?? null;
+
+/** "front top-left corner", "back surface", or just "top-left corner" when the side is unknown. */
+export function attentionLabel(e: Pick<AttentionEntry, "side" | "region">): string {
+  const region = REGION_LABEL[e.region].toLowerCase();
+  return e.side === "unknown" ? region : `${e.side} ${region}`;
+}
+
+/** The grader's own overlay picture and which photo it belongs to (from the p<N>_ prefix). */
+export function attentionImage(doc: JobResult): { name: string; photoIndex: number | null } | null {
+  const name = doc.grade?.attention_image;
+  if (!name) return null;
+  const m = /^p(\d+)_/.exec(name);
+  return { name, photoIndex: m ? Number(m[1]) : null };
 }

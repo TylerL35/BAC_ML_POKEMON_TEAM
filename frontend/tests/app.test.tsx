@@ -1,14 +1,17 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import cards from "../fixtures/cards.json";
-import example from "../fixtures/example-miraidon.json";
 import lot from "../fixtures/example-ebay-lot.json";
+import cantTell from "../fixtures/grader/examples/done-cant-tell.json";
+import pricingError from "../fixtures/grader/examples/done-pricing-error.json";
+import slab from "../fixtures/grader/examples/done-slab-price.json";
+import running from "../fixtures/grader/examples/running.json";
 import { App } from "../src/App";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-const HEALTH = { service: "cardlab", schema_version: "1", bundle_id: "b", model: "2026-11-30", ebay_input: false };
+const HEALTH = { service: "cardlab", schema_version: "1.1", bundle_id: "b", model: "2026-11-30", ebay_input: false };
 
 function fakeService(jobs: Record<string, unknown>) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -60,19 +63,55 @@ describe("App", () => {
     expect(screen.getByText(/without eBay keys/)).toBeTruthy();
   });
 
-  it("renders a finished job: value, attention, centering, close-ups and photos", async () => {
-    fakeService({ "example-miraidon": example });
-    window.history.replaceState(null, "", "/?job=example-miraidon");
+  async function open(id: string, doc: unknown) {
+    fakeService({ [id]: doc });
+    window.history.replaceState(null, "", `/?job=${id}`);
     render(<App />);
     await act(async () => {});
+  }
 
-    expect(screen.getByRole("heading", { level: 1, name: "Miraidon ex" })).toBeTruthy();
-    expect(screen.getByText("$167.53")).toBeTruthy();
-    expect(screen.getByText(/Most attention:/).textContent).toMatch(/bottom-left corner, 24%/);
-    expect(screen.getByText("53/47")).toBeTruthy();
-    expect(screen.getAllByText("Bottom-left corner").length).toBeGreaterThan(0);
-    expect(screen.getByText("How each photo was read")).toBeTruthy();
+  it("renders the grader's finished example: value, grade, attention, centering, close-ups", async () => {
+    await open("done-slab-price", slab);
+
+    expect(screen.getByRole("heading", { level: 1, name: "Sprigatito" })).toBeTruthy();
+    expect(screen.getByText(/Example result from the grader's test files/)).toBeTruthy();
+    expect(screen.getByText("$98.97")).toBeTruthy();
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10/);
+    expect(screen.getByText(/Experimental\./)).toBeTruthy();
+    expect(screen.getByText(/Weighed most on the grade:/).textContent).toMatch(/front top-left corner, 18%/);
+    expect(screen.getByRole("button", { name: "Grader's overlay" })).toBeTruthy();
+    expect(screen.getByText("57/43")).toBeTruthy();
+    expect(screen.getAllByText("Top-left corner").length).toBeGreaterThan(0);
+    expect(screen.getByText(/whitening 2\.1% · attention 18%/)).toBeTruthy();
     expect(screen.queryByText(/Grading…/)).toBeNull(); // progress hides once graded
+  });
+
+  it("swaps in the grader's attention picture on request", async () => {
+    await open("done-slab-price", slab);
+    fireEvent.click(screen.getByRole("button", { name: "Grader's overlay" }));
+    const img = screen.getByAltText("The grader's attention overlay on the card") as HTMLImageElement;
+    expect(img.src).toMatch(/\/v1\/jobs\/3f2a1c9d8b7e4a6f9c0d5e2b1a4f7c83\/files\/p0_attention\.jpg$/);
+  });
+
+  it("shows live progress for the grader's running example, with no grade or price yet", async () => {
+    await open("running", running);
+    expect(screen.getByText(/Grading…/)).toBeTruthy();
+    expect(screen.queryByText("Expected value if graded")).toBeNull();
+    expect(screen.getByText("57/43")).toBeTruthy(); // centering is in already
+  });
+
+  it("keeps the grade when the grader's pricing call failed", async () => {
+    await open("done-pricing-error", pricingError);
+    expect(screen.getByText("Price unavailable")).toBeTruthy();
+    expect(screen.getByText(/ValueError/)).toBeTruthy();
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10/);
+  });
+
+  it("explains the grader's can't-tell example", async () => {
+    await open("done-cant-tell", cantTell);
+    expect(screen.getByText("Can't tell from these photos")).toBeTruthy();
+    expect(screen.getByText(/couldn't find a single card outline/)).toBeTruthy();
+    expect(screen.queryByText(/Weighed most/)).toBeNull();
   });
 
   it("explains an unidentified lot listing instead of grading it", async () => {

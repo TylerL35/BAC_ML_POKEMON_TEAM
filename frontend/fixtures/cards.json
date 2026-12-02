@@ -54,5 +54,12 @@
     "name": "Miriam",
     "rarity": "special_illustration_rare",
     "reference_url": "/v1/cards/sv01-229/reference"
+  },
+  {
+    "card_id": "sv01-001",
+    "number": "001",
+    "name": "Sprigatito",
+    "rarity": "common",
+    "reference_url": "/v1/cards/sv01-001/reference"
   }
 ]

@@ -1,9 +1,11 @@
 export function money(value: number | null | undefined, currency: string | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
+  // No currency means the pricing data didn't say which one: show the amount without guessing a symbol.
+  if (!currency) return value.toFixed(2);
   try {
     return new Intl.NumberFormat("en-US", {
       style: "currency",
-      currency: currency || "USD",
+      currency,
       maximumFractionDigits: value >= 1000 ? 0 : 2,
     }).format(value);
   } catch {

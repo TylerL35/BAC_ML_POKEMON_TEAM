@@ -61,6 +61,7 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
               </p>
             )}
             {doc?.card?.warning && <p className="note-warn">{doc.card.warning}</p>}
+            {doc?.example && <p className="note-warn">Example result from the grader's test files. The numbers are made up.</p>}
           </header>
 
           <Progress doc={doc} error={error} />

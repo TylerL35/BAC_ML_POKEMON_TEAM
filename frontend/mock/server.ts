@@ -1,7 +1,7 @@
 // Dev-only stand-in for the grading service (`npm run dev:mock`), so the frontend can be built and
-// demoed without Docker or models. It replays the finished result files in fixtures/ one step at a
-// time, the same way the real service fills a job in. Pictures come from fixtures/files/<name> when
-// present (gitignored), otherwise a drawn placeholder.
+// demoed without Docker or models. It replays the result files in fixtures/ (the grader's own examples
+// in fixtures/grader/examples/, plus ours) one step at a time, the same way the real service fills a
+// job in. Pictures come from fixtures/files/<name> when present (gitignored), otherwise a placeholder.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -10,12 +10,33 @@ import { snapshotAt } from "./snapshot.ts";
 import type { JobResult } from "../src/api/types.ts";
 
 const FIXTURES = join(import.meta.dirname, "..", "fixtures");
+const RESULT_DIRS = [join(FIXTURES, "grader", "examples"), FIXTURES];
 
-function loadResults(): JobResult[] {
-  return readdirSync(FIXTURES)
-    .filter((f) => f.endsWith(".json") && f !== "cards.json")
-    .map((f) => JSON.parse(readFileSync(join(FIXTURES, f), "utf8")) as JobResult)
-    .filter((doc) => doc.schema_version && doc.job);
+export interface Fixture {
+  /** File name without .json; `?job=<name>` opens it. The grader's examples share one job.id, so ids can't be used. */
+  name: string;
+  doc: JobResult;
+}
+
+export function loadResults(): Fixture[] {
+  return RESULT_DIRS.flatMap((dir) =>
+    readdirSync(dir)
+      .filter((f) => f.endsWith(".json") && f !== "cards.json")
+      .map((f) => ({ name: f.slice(0, -5), doc: JSON.parse(readFileSync(join(dir, f), "utf8")) as JobResult })),
+  ).filter(({ doc }) => doc.schema_version && doc.job);
+}
+
+// Which fixture a new mock job plays: a finished, priced one when there is a choice.
+const rank = ({ doc }: Fixture) =>
+  (doc.job.status === "done" ? 0 : 4) + (doc.grade?.can_tell ? 0 : 2) + (doc.price && !("error" in doc.price) ? 0 : 1);
+
+export function pickFixture(results: Fixture[], input: { ebay: boolean; cardId: string | null }): Fixture | undefined {
+  const byRank = [...results].sort((a, b) => rank(a) - rank(b));
+  return (
+    byRank.find(({ doc }) => (input.ebay ? doc.job.input.kind === "ebay" : doc.job.input.card_id === input.cardId)) ??
+    byRank.find(({ doc }) => doc.job.input.kind === (input.ebay ? "ebay" : "photos")) ??
+    byRank[0]
+  );
 }
 
 const send = (res: ServerResponse, status: number, body: unknown) => {
@@ -55,7 +76,7 @@ export function cardlabMock(): Plugin {
         const results = loadResults();
 
         if (path === "/v1/health") {
-          return send(res, 200, { service: "cardlab (mock)", schema_version: "1", bundle_id: "mock-fixtures", model: "mock", ebay_input: true });
+          return send(res, 200, { service: "cardlab (mock)", schema_version: "1.1", bundle_id: "mock-fixtures", model: "mock", ebay_input: true });
         }
         if (path === "/v1/cards") {
           return send(res, 200, JSON.parse(readFileSync(join(FIXTURES, "cards.json"), "utf8")));
@@ -69,13 +90,10 @@ export function cardlabMock(): Plugin {
           const body = await readBody(req);
           // Pick the fixture that matches the input kind (and card, for photos).
           const cardId = isJson ? null : /name="card_id"\r\n\r\n([^\r]+)/.exec(body)?.[1] ?? null;
-          const pick =
-            results.find((d) => (isJson ? d.job.input.kind === "ebay" : d.job.input.card_id === cardId)) ??
-            results.find((d) => d.job.input.kind === (isJson ? "ebay" : "photos")) ??
-            results[0];
+          const pick = pickFixture(results, { ebay: isJson, cardId });
           if (!pick) return send(res, 500, { error: "no_fixtures", detail: "add a result JSON to fixtures/" });
           const id = `mock${(++counter).toString().padStart(4, "0")}${Date.now().toString(16)}`;
-          jobs.set(id, { doc: pick, started: Date.now() });
+          jobs.set(id, { doc: pick.doc, started: Date.now() });
           return send(res, 202, { job_id: id, status_url: `/v1/jobs/${id}` });
         }
 
@@ -93,9 +111,9 @@ export function cardlabMock(): Plugin {
             const snap = snapshotAt(live.doc, elapsed);
             return send(res, 200, { ...snap, job: { ...snap.job, id: m[1] } });
           }
-          // A fixture's own id opens its finished result directly (like reopening an old job).
-          const saved = results.find((d) => d.job.id === m![1]);
-          return saved ? send(res, 200, saved) : send(res, 404, { error: "not_found" });
+          // A fixture's file name opens it as-is (like reopening an old job); `running` stays mid-flight.
+          const saved = results.find((f) => f.name === m![1]);
+          return saved ? send(res, 200, saved.doc) : send(res, 404, { error: "not_found" });
         }
         return send(res, 404, { error: "not_found" });
       });
