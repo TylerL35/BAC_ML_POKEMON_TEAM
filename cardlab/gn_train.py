@@ -377,11 +377,13 @@ def _predict_net(
     cache: TokenCache,
     cfg: GraderNetConfig,
     device: str,
-    chunk_size: int = PREDICT_CHUNK,
+    chunk_size: int | None = None,
 ) -> tuple[np.ndarray, list[np.ndarray], list[int]]:
     """Evaluate ``net`` on ``bags``: probs, per-bag attention, and the scored group ids.
 
-    ``bags`` is scored in consecutive chunks of ``chunk_size`` bags, each collated and
+    ``chunk_size=None`` means ``PREDICT_CHUNK`` read *now*, not when this module was
+    imported, so a runtime ``--predict-chunk``/monkeypatch takes effect; an explicit
+    value always wins. ``bags`` is scored in consecutive chunks of ``chunk_size`` bags, each collated and
     forwarded on its own, so the largest tensors a forward pass ever builds are bounded
     by ``chunk_size`` instead of by the whole fold. A test split's ~thousands of bags
     used to be one batch: the collate alone asked for 22 GiB and OOM'd a 44.4 GiB A40.
@@ -397,6 +399,7 @@ def _predict_net(
     cached token are still skipped. Each chunk's tensors are dropped before the next one
     is built, so nothing accumulates on the GPU.
     """
+    chunk_size = PREDICT_CHUNK if chunk_size is None else int(chunk_size)
     if int(chunk_size) < 1:
         raise ValueError(f"_predict_net: chunk_size must be >= 1, got {chunk_size}")
     net.eval()
