@@ -65,7 +65,9 @@ def test_default_predict_chunk_fits_beside_a_training_job():
     """``PREDICT_CHUNK`` is 32 -- 256 bags OOM'd an A40, so nobody may raise it quietly."""
     assert PREDICT_CHUNK == 32
     default = inspect.signature(_predict_net).parameters["chunk_size"].default
-    assert default == PREDICT_CHUNK
+    # Late-bound on purpose: ``None`` means "read PREDICT_CHUNK at call time", so a
+    # runtime override takes effect; the constant above is what callers actually get.
+    assert default is None
 
 
 # ---------------------------------------------------------------- the default path
