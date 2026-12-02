@@ -111,15 +111,29 @@ export function probRows(doc: JobResult): ProbRow[] {
   ];
 }
 
-/** Most likely PSA grade from the probabilities; falls back to the rounded score. */
+/** Most likely PSA grade: the model's own pick when it sent one, else the probabilities or score. */
 export function likelyGrade(doc: JobResult): number | null {
+  const picked = doc.grade?.grade;
+  if (typeof picked === "number") return picked;
   const rows = probRows(doc).filter((r) => r.p !== null) as { grade: number; p: number }[];
   if (rows.length) return rows.reduce((a, b) => (b.p > a.p ? b : a)).grade;
   return doc.grade?.score != null ? Math.round(doc.grade.score) : null;
 }
 
+/** The price block, or null when pricing wasn't run or failed (`{ error }`, schema 1.1). */
 export function readPrice(doc: JobResult): Price | null {
-  return doc.price ?? null;
+  const price = doc.price;
+  if (!price) return null;
+  if (typeof (price as { error?: unknown }).error === "string") return null;
+  return price as Price;
+}
+
+/** Why pricing failed, when the result carries `{ error }` instead of a price block (schema 1.1). */
+export function priceError(doc: JobResult): string | null {
+  const price = doc.price;
+  if (!price) return null;
+  const error = (price as { error?: unknown }).error;
+  return typeof error === "string" ? error : null;
 }
 
 /** EV from the pricing function. If it only sent per-grade prices, compute the same sum it would. */
@@ -148,8 +162,9 @@ export function frontPhoto(doc: JobResult): { photo: Photo; index: number } | nu
 
 /**
  * Attention share per region (0-1, summing to at most 1), for the heatmap.
- * Reads grade.attention first (keys may be "corner_tl", "front.corner_tl" or "edge_top"),
- * then per-region `attention` on the front photos. Returns null when the result has none.
+ * Reads grade.attention first: schema 1.1 lists per-photo items (summed by region, back side dropped),
+ * older results map region keys ("corner_tl", "front.corner_tl", "edge_top"), then per-region
+ * `attention` on the front photos. Returns null when the result has none.
  */
 export function attention(doc: JobResult): Map<RegionName, number> | null {
   const out = new Map<RegionName, number>();
@@ -161,7 +176,14 @@ export function attention(doc: JobResult): Map<RegionName, number> | null {
   };
 
   const g = doc.grade?.attention;
-  if (g) for (const [k, v] of Object.entries(g)) add(k, v ?? null);
+  if (Array.isArray(g)) {
+    for (const item of g) {
+      if (item.side === "back") continue; // the heatmap is drawn on the front
+      add(item.region, item.weight);
+    }
+  } else if (g) {
+    for (const [k, v] of Object.entries(g)) add(k, v ?? null);
+  }
 
   if (!out.size) {
     for (const photo of doc.photos) {

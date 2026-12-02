@@ -1,6 +1,7 @@
 // Types for the cardlab grading service, HTTP API v1.
 // Source of truth: docs/api/v1.md and docs/api/result-v1.schema.json on the grader branch.
-// `price` and the attention fields are not in schema v1 yet; the team plan adds them, so they are optional here.
+// The result schema is 1.1: attention is a per-region list, grade carries the model's pick, and a
+// failed pricing call is reported as `{ error }` rather than an absent price.
 
 export type JobStatus = "queued" | "running" | "done" | "failed";
 export type JobStep = "fetched" | "registered" | "centering" | "regions" | "graded";
@@ -130,6 +131,14 @@ export interface ListingCentering {
   back: SideCentering | null;
 }
 
+/** One region the model looked at, on a particular photo (schema 1.1). */
+export interface AttentionItem {
+  photo_index: number;
+  side: "front" | "back" | "unknown";
+  region: RegionName;
+  weight: number;
+}
+
 export interface Grade {
   score: number | null;
   interval: [number, number] | null;
@@ -141,8 +150,17 @@ export interface Grade {
   experimental: true;
   model: string;
   model_accuracy: { balanced: number | null; exact: number | null };
-  /** Planned: attention share per region, optionally split by side. Not in schema v1. */
-  attention?: Partial<Record<string, number | null>> | null;
+  /** The model's single pick; null when it can't tell (schema 1.1). */
+  grade: 8 | 9 | 10 | null;
+  /** Which model produced this grade (schema 1.1). */
+  model_kind: "gradernet" | "gbm";
+  /** Where the attention heatmap image lives; null when there is none (schema 1.1). */
+  attention_image: string | null;
+  /**
+   * Attention share per region (schema 1.1): either the per-photo item list the service sends,
+   * or the older map shape (keys like "front.corner_tl"). Null/absent when there is none.
+   */
+  attention?: AttentionItem[] | Partial<Record<string, number | null>> | null;
 }
 
 /** What the pricing function returns (team plan). Every field may be null when a card has no price. */
@@ -157,6 +175,9 @@ export interface Price {
   [extra: string]: unknown;
 }
 
+/** A failed pricing call: the service reports the error instead of a price block (schema 1.1). */
+export type PriceError = { error: string } & Partial<Price>;
+
 export interface JobResult {
   schema_version: string;
   job: Job;
@@ -165,8 +186,8 @@ export interface JobResult {
   centering: ListingCentering | null;
   grade: Grade | null;
   warnings: string[];
-  /** Planned: the pricing function's output, attached by the grader. Not in schema v1. */
-  price?: Price | null;
+  /** The pricing function's output, or `{ error }` when pricing failed (schema 1.1). */
+  price?: Price | PriceError | null;
 }
 
 export interface ApiErrorBody {

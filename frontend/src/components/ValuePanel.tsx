@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { JobResult } from "../api/types";
 import { longDate, money, pct } from "../lib/format";
-import { expectedValue, likelyGrade, probRows, readPrice, reasonText } from "../lib/read";
+import { expectedValue, likelyGrade, priceError, probRows, readPrice, reasonText } from "../lib/read";
 
 /** Counts up to `target` once, for the reveal. Jumps straight there when the user prefers less motion. */
 function useCountUp(target: number | null, ms = 900): number | null {
@@ -25,6 +25,7 @@ function useCountUp(target: number | null, ms = 900): number | null {
 export function ValuePanel({ doc }: { doc: JobResult | null }) {
   const grade = doc?.grade ?? null;
   const price = doc ? readPrice(doc) : null;
+  const pricingError = doc ? priceError(doc) : null;
   const ev = doc && grade?.can_tell ? expectedValue(doc) : null;
   const shown = useCountUp(ev);
 
@@ -51,15 +52,19 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
       <p className="value-label">Expected value if graded</p>
       {ev != null ? (
         <p className="value-figure">{money(shown ?? ev, currency)}</p>
+      ) : pricingError ? (
+        <p className="value-figure is-missing">Pricing unavailable ({pricingError})</p>
       ) : (
         <p className="value-figure is-missing">No price yet</p>
       )}
       <p className="value-note">
         {ev != null
           ? "Each grade's price, weighted by how likely that grade is."
-          : price
-            ? `The pricing model has no data for this card${price.reason ? `: ${price.reason}` : ""}.`
-            : "The pricing model isn't connected to this grader yet. Grade odds are below."}
+          : pricingError
+            ? `The pricing model couldn't price this card (${pricingError}). Grade odds are below.`
+            : price
+              ? `The pricing model has no data for this card${price.reason ? `: ${price.reason}` : ""}.`
+              : "The pricing model isn't connected to this grader yet. Grade odds are below."}
       </p>
 
       <table className="odds">
