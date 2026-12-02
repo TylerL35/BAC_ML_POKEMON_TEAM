@@ -200,5 +200,9 @@ def test_readme_takes_a_teammate_from_clone_to_docs():
     assert "curl" in text
     assert "--form" in text or "-F " in text  # the photo upload example
     assert "ebay_url" in text
-    assert "0.37" in text and "0.43" in text
+    # The README must warn that the grades are experimental and name where the model's own
+    # held-out figures live -- without hard-coding them: they change with every model swap.
     assert "experimental" in text.lower()
+    assert "model_accuracy" in text
+    for stale in ("0.37", "0.43", "balanced accuracy", "exact accuracy"):
+        assert stale not in text, f"the README hard-codes {stale!r}"

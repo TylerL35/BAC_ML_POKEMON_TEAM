@@ -81,16 +81,17 @@ describe("ValuePanel", () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia; // no count-up
   });
 
-  it("shows the expected value, every grade's chance and price, and the grade with its accuracy", () => {
+  it("shows the expected value, every grade's chance and price, and the grade", () => {
     render(<ValuePanel doc={slab} />);
     expect(screen.getByText("Expected value if graded")).toBeTruthy();
     expect(screen.getByText("$98.97")).toBeTruthy();
     expect(screen.getByText("65%")).toBeTruthy();
     expect(screen.getByText("$132.00")).toBeTruthy();
     expect(screen.getByText("$21.50")).toBeTruthy();
-    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10 · right 41% of the time · prices as of Dec 1, 2026/);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10 · prices as of Dec 1, 2026/);
     expect(document.querySelector("tr.is-likely th")?.textContent).toBe("PSA 10");
-    expect(screen.getByText(/Model's grade/).textContent).toMatch(/right 41% of the time/);
+    // No accuracy figure anywhere: the model can be swapped without leaving a stale number on the page.
+    expect(screen.queryByText(/right \d+% of the time/)).toBeNull();
   });
 
   it("keeps the grade odds and says pricing failed when price is an error entry", () => {
@@ -124,7 +125,7 @@ describe("ValuePanel", () => {
     const d = structuredClone(slab);
     Object.assign(d.grade!, { model_kind: "gbm", grade: null, score: 8.8, interval: [8.1, 9.4] });
     render(<ValuePanel doc={d} />);
-    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 9 · right 41% of the time · score 8\.8 \(range 8\.1–9\.4\)/);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 9 · score 8\.8 \(range 8\.1–9\.4\)/);
   });
 
   it("explains a can't-tell result instead of showing a number", () => {

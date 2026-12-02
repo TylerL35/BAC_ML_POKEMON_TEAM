@@ -428,6 +428,23 @@ def grade_block(score_out: dict, bundle) -> dict:
         if isinstance(bundle.metrics, dict)
         else {}
     )
+    model_kind = (
+        "gradernet"
+        if str(score_out.get("model_kind") or "").lower() == "gradernet"
+        else "gbm"
+    )
+    # ``bundle.metrics`` are the old GBM's held-out figures. When GraderNet grades they say
+    # nothing about the model that spoke, and a swapped model would leave a stale number on
+    # the page, so both values are ``null`` for a GraderNet result. The key (and its two
+    # fields) stays present: schema 1.1 is unchanged and no consumer sees a missing key.
+    accuracy = (
+        {"balanced": None, "exact": None}
+        if model_kind == "gradernet"
+        else {
+            "balanced": _finite(metrics.get("balanced")),
+            "exact": _finite(metrics.get("exact")),
+        }
+    )
     interval = score_out.get("interval")
     return {
         "score": _finite(score_out.get("score")),
@@ -439,16 +456,9 @@ def grade_block(score_out: dict, bundle) -> dict:
         "reason": _text(score_out.get("reason")),
         "experimental": True,
         "model": bundle.version,
-        "model_accuracy": {
-            "balanced": _finite(metrics.get("balanced")),
-            "exact": _finite(metrics.get("exact")),
-        },
+        "model_accuracy": accuracy,
         "grade": _decision(score_out.get("grade")),
-        "model_kind": (
-            "gradernet"
-            if str(score_out.get("model_kind") or "").lower() == "gradernet"
-            else "gbm"
-        ),
+        "model_kind": model_kind,
         "attention": attention_block(score_out.get("attention")),
         "attention_image": _text(score_out.get("attention_image")),
     }

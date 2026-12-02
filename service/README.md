@@ -4,9 +4,12 @@ A small HTTP service that grades a Pokémon card from a few photos or from an eB
 listing URL. You run it locally with Docker; nothing leaves your machine except
 the eBay request when you submit a listing URL.
 
-> **The grades are experimental.** The current model (`grader-2026-11-18-b-align`)
-> scores **0.37 balanced accuracy** and **0.43 exact accuracy** on held-out cards —
-> near chance. Use the output to build and test your frontend, not to price a card.
+> **The grades are experimental.** The grader is a weak signal — expect the output to be
+> close to chance, whichever model the runtime bundle serves. Each result reports the
+> serving model's own held-out figures in `grade.model_accuracy` when the bundle records
+> them, and `null` values when it does not; they are figures about that model, not a
+> confidence for this card. Use the output to build and test your frontend, not to price
+> a card.
 
 The result format is versioned and stable; every value is either present or `null`
 with a reason. The authoritative field list is

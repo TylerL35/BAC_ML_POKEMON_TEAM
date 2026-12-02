@@ -87,7 +87,9 @@ def _grade_with_gradernet(score_out: dict, ctx, store, job_id, images, results, 
     The predictor gets the listing exactly as ``score_photos`` built it: the photos, their
     registration/centering columns and the graded tile frame. It rebuilds the training-time
     bag from those and returns every 1.1 field; the v1 keys it does not own (``model``,
-    ``model_accuracy``, ``experimental``) keep the runtime grader bundle's values.
+    ``experimental``) keep the runtime grader bundle's values. ``model_accuracy`` is *not*
+    copied across: the bundle's figures describe the old GBM, so a GraderNet grade reports
+    ``{"balanced": null, "exact": null}`` (``result.grade_block`` decides that).
     """
     # Imported here so the runner (and the whole service) stays free of torch unless a
     # GraderNet bundle is actually being served.

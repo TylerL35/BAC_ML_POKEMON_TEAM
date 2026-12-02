@@ -30,7 +30,6 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
   const shown = useCountUp(ev);
 
   if (!doc || !grade) return null;
-  const acc = grade.model_accuracy;
   const currency = price.kind === "priced" || price.kind === "no_data" ? price.price.currency : null;
   const asOf = price.kind === "priced" || price.kind === "no_data" ? longDate(price.price.as_of) : null;
 
@@ -91,8 +90,6 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
       {likely != null && (
         <p className="value-meta">
           Model's grade <b>PSA {likely}</b>
-          {/* Tyler's plan: the grade sits next to the model's accuracy. Kept to a few words. */}
-          {acc.exact != null && <span className="acc"> · right {pct(acc.exact)} of the time</span>}
           {grade.model_kind === "gbm" && grade.score != null && grade.interval &&
             ` · score ${grade.score.toFixed(1)} (range ${grade.interval[0].toFixed(1)}–${grade.interval[1].toFixed(1)})`}
           {asOf && ` · prices as of ${asOf}`}

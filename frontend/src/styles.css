@@ -250,7 +250,6 @@ input:disabled { background: var(--panel); color: var(--muted); }
 .value-cant-title { font: 700 32px/1.1 var(--sans); font-stretch: 88%; margin: 0 0 10px; }
 .value-meta { margin: 14px 0 0; font-size: 15px; color: var(--muted); }
 .value-meta b { color: var(--text); }
-.value-meta .acc { font-size: 13px; }
 
 /* price check: the buy-price range and the worth-grading verdict */
 .buy { margin: 0 0 24px; padding: 14px 0 0; border-top: 1px solid var(--rule); }

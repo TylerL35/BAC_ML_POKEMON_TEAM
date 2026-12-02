@@ -218,7 +218,8 @@ describe("App", () => {
     expect(screen.getByText("$98.97")).toBeTruthy();
     expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10/);
     expect(screen.queryByText(/Experimental\./)).toBeNull();
-    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10 · right 41% of the time/);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10/);
+    expect(screen.queryByText(/right \d+% of the time/)).toBeNull(); // no stale accuracy, any model
     expect(screen.getByText(/Weighed most on the grade:/).textContent).toMatch(/front top-left corner, 18%/);
     expect(screen.getByRole("button", { name: "Heatmap", pressed: true })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Card", pressed: false })).toBeTruthy();
