@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import contextlib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -565,6 +566,40 @@ def _resume_state(source: Path | dict | None, resume_epoch: int) -> ResumeSource
     return ResumeSource(weights=payload, start_epoch=int(resume_epoch), origin=origin)
 
 
+def _save_weights_atomic(state_dict: dict, path: Path) -> None:
+    """Write a weights-only state dict (CPU tensors) to ``path``, atomically.
+
+    The dict is written to a temp file in the same directory and then ``os.replace``d
+    over ``path``, so a reader (or a killed run) never sees a half-written file.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    )
+    try:
+        with handle:
+            torch.save({key: value.detach().cpu() for key, value in state_dict.items()}, handle)
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+
+
+def _kept_epoch_path(checkpoint: Path, epoch: int, directory: Path) -> Path:
+    """``final.epoch.pt`` + epoch 7 -> ``final.e07.pt`` inside ``directory``.
+
+    The kept copy drops the ``.epoch`` marker of the resume checkpoint's name, so the
+    per-epoch files sort next to it and cannot be mistaken for a resume checkpoint.
+    """
+    marker = ".epoch"
+    name = Path(checkpoint).name
+    stem, found, _suffix = name.partition(marker)
+    if not found:  # not the resume checkpoint's name: just drop the suffix
+        stem = name.rsplit(".", 1)[0]
+    return Path(directory) / f"{stem}.e{int(epoch):02d}.pt"
+
+
 def _write_epoch_checkpoint(
     path: Path,
     net: nn.Module,
@@ -574,12 +609,16 @@ def _write_epoch_checkpoint(
     best_epoch: int,
     best_loss: float,
     history: list[dict],
+    keep_epoch_dir: Path | None = None,
 ) -> None:
     """Overwrite ``path`` with everything a resumed run needs after ``epoch``.
 
     ``best_state`` is ``None`` only before the first improvement (e.g. a resume whose
     ``max_epochs`` never runs an epoch); today's weights are then what the run returns.
-    The file is overwritten every epoch, never accumulated.
+    The file is overwritten every epoch, never accumulated. ``keep_epoch_dir`` also
+    writes this epoch's weights **only** (CPU tensors, no optimizer, no history) into
+    ``<dir>/<name>.e{epoch:02d}.pt`` -- one file per epoch, so no epoch is lost when the
+    resume checkpoint is overwritten (see :func:`refit_final`).
     """
     current = _cpu_state(net)
     chosen_state = current if best_state is None else best_state
@@ -598,6 +637,9 @@ def _write_epoch_checkpoint(
         },
         path,
     )
+    if keep_epoch_dir is not None:
+        # The epoch's *own* weights (not best-so-far): the point is to ship any epoch.
+        _save_weights_atomic(current, _kept_epoch_path(path, epoch, keep_epoch_dir))
 
 
 def train_one(
@@ -619,6 +661,7 @@ def train_one(
     amp: bool = False,
     load_workers: int = 0,
     checkpoint: Path | None = None,
+    keep_epoch_dir: Path | None = None,
     resume_from: Path | dict | None = None,
     resume_epoch: int = 4,
 ) -> TrainResult:
@@ -644,6 +687,8 @@ def train_one(
 
     ``checkpoint`` is where to write (overwrite, every epoch) the full training state;
     ``None`` -- the default -- writes nothing and leaves today's behaviour untouched.
+    ``keep_epoch_dir`` additionally keeps every epoch as a lean weights-only file next
+    to it (see :func:`_write_epoch_checkpoint`); ``None`` writes none of those.
     ``resume_from`` is a checkpoint (or a bare state dict, as a dict or a path): its
     weights are loaded before the first step, the epoch counter starts at its
     ``epoch + 1`` (or at ``resume_epoch`` when it carries no metadata), the warm-up is
@@ -779,7 +824,7 @@ def train_one(
         if checkpoint is not None:
             _write_epoch_checkpoint(
                 Path(checkpoint), net, best_state, optimizer, epoch, best_epoch, best_loss,
-                history,
+                history, keep_epoch_dir=keep_epoch_dir,
             )
         if not improved and stale >= int(patience):
             break
@@ -1451,7 +1496,11 @@ def refit_final(
     folds' β, found next to ``out_dir`` unless given). ``backbone_name`` lets the caller
     name a backbone whose factory is a ``lambda`` (the CLI's model name or ``"tiny"``);
     without it the factory's own name is used, ``"tiny"`` for ``TinyBackbone``.
-    ``checkpoint_every_epoch`` overwrites ``final.epoch.pt`` after every epoch.
+    ``checkpoint_every_epoch`` overwrites the resume checkpoint ``final.epoch.pt`` after
+    every epoch **and** keeps that epoch's weights, next to it, as a lean weights-only
+    ``final.e{epoch:02d}.pt`` (``final.e00.pt`` .. ``final.e39.pt`` for 40 epochs), so the
+    run can ship any epoch it reached -- the median CV best epoch is usually not the last.
+    Without the flag nothing is written beyond ``final.pt``/``config.json``.
     ``refit_only`` records that this bundle came from ``train-grader-net --refit-only``
     (no CV in front of it) instead of the tail of a CV run. Returns ``out_dir``.
     """
@@ -1464,6 +1513,7 @@ def refit_final(
         seed=int(seed), max_epochs=int(epochs), patience=max(1, int(epochs)), amp=amp,
         load_workers=int(load_workers),
         checkpoint=out_dir / "final.epoch.pt" if checkpoint_every_epoch else None,
+        keep_epoch_dir=out_dir if checkpoint_every_epoch else None,
     )
     _save_state(result.state_dict, out_dir / "final.pt")
     fold_beta = _fold_betas(out_dir) if beta is None else np.asarray(beta, dtype=np.float64)
