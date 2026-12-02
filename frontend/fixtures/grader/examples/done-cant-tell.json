@@ -1,0 +1,196 @@
+{
+  "schema_version": "1.1",
+  "example": true,
+  "job": {
+    "id": "3f2a1c9d8b7e4a6f9c0d5e2b1a4f7c83",
+    "status": "done",
+    "step": "graded",
+    "reason": null,
+    "created": "2026-12-01T12:00:00+00:00",
+    "updated": "2026-12-01T12:00:14+00:00",
+    "attempts": 1,
+    "timings_s": {
+      "fetched": 0.6,
+      "registered": 1.1,
+      "centering": 0.0,
+      "regions": 0.0,
+      "graded": 2.2
+    },
+    "input": {
+      "kind": "photos",
+      "card_id": "sv01-001",
+      "ebay_url": null,
+      "n_photos": 2
+    }
+  },
+  "card": {
+    "id": "sv01-001",
+    "number": "001",
+    "name": "Sprigatito",
+    "in_scope": true,
+    "title_other_set": false,
+    "warning": null,
+    "resolved_by": "card_id"
+  },
+  "photos": [
+    {
+      "side": "unknown",
+      "registered": false,
+      "register_method": "rules",
+      "holder": "unknown",
+      "register_quality": 0.0,
+      "reason": "no_foreground",
+      "images": {
+        "original": "p0_original.jpg",
+        "outline": null,
+        "canon": null
+      },
+      "centering": {
+        "lr": null,
+        "tb": null,
+        "psa_ratio_lr": null,
+        "psa_ratio_tb": null,
+        "borders_mm": null,
+        "confidence": null,
+        "method": null,
+        "reason": "not_registered",
+        "overlay": null
+      },
+      "regions": [
+        {
+          "name": "corner_tl",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "corner_tr",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "corner_bl",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "corner_br",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_t",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_l",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_r",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_b",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "surface_art",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        }
+      ]
+    }
+  ],
+  "centering": {
+    "front": null,
+    "back": null
+  },
+  "grade": {
+    "score": null,
+    "interval": null,
+    "p8": null,
+    "p9": null,
+    "p10": null,
+    "can_tell": false,
+    "reason": "no gradable tile: register",
+    "experimental": true,
+    "model": "2026-12-01",
+    "model_accuracy": {
+      "balanced": 0.34,
+      "exact": 0.41
+    },
+    "grade": null,
+    "model_kind": "gradernet",
+    "attention": [],
+    "attention_image": null
+  },
+  "price": null,
+  "warnings": []
+}

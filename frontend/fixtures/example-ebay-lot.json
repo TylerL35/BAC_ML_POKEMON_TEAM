@@ -1,0 +1,187 @@
+{
+  "schema_version": "1.1",
+  "example": true,
+  "job": {
+    "id": "example-ebay-lot",
+    "status": "done",
+    "step": "graded",
+    "reason": null,
+    "created": "2026-12-01T21:40:02Z",
+    "updated": "2026-12-01T21:40:31Z",
+    "attempts": 1,
+    "timings_s": {
+      "fetched": 1.9,
+      "registered": 7.2,
+      "centering": 0.8,
+      "regions": 3.1,
+      "graded": 0.3
+    },
+    "input": {
+      "kind": "ebay",
+      "card_id": null,
+      "ebay_url": "https://www.ebay.com/itm/366749903594",
+      "n_photos": 1
+    }
+  },
+  "card": null,
+  "photos": [
+    {
+      "side": "unknown",
+      "registered": false,
+      "register_method": "rules",
+      "holder": "unknown",
+      "register_quality": 0,
+      "reason": "multi_card",
+      "images": {
+        "original": "p0_original.jpg",
+        "outline": null,
+        "canon": null
+      },
+      "centering": {
+        "lr": null,
+        "tb": null,
+        "psa_ratio_lr": null,
+        "psa_ratio_tb": null,
+        "borders_mm": null,
+        "confidence": null,
+        "method": null,
+        "reason": "not_registered",
+        "overlay": null
+      },
+      "regions": [
+        {
+          "name": "corner_tl",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "corner_tr",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "corner_bl",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "corner_br",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_t",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_l",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_r",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "edge_b",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        },
+        {
+          "name": "surface_art",
+          "gradable": false,
+          "reason": "not_registered",
+          "image": null,
+          "whitening_frac": null,
+          "outline_dev_mm": null,
+          "sharpness": null,
+          "glare_frac": null,
+          "anomaly_border": null,
+          "anomaly_silhouette": null
+        }
+      ]
+    }
+  ],
+  "centering": null,
+  "grade": {
+    "score": null,
+    "interval": null,
+    "p8": null,
+    "p9": null,
+    "p10": null,
+    "can_tell": false,
+    "reason": "lot listing: title lists 4 cards",
+    "experimental": true,
+    "model": "2026-11-30",
+    "model_accuracy": {
+      "balanced": 0.37,
+      "exact": 0.43
+    },
+    "grade": null,
+    "model_kind": "gradernet",
+    "attention": [],
+    "attention_image": null
+  },
+  "price": null,
+  "warnings": [
+    "lot listing: title lists 4 cards"
+  ]
+}
