@@ -37,7 +37,7 @@
       "side": "front",
       "registered": true,
       "register_method": "rules",
-      "holder": "none",
+      "holder": "slab",
       "register_quality": 0.78,
       "reason": null,
       "images": {
@@ -176,7 +176,7 @@
       "side": "back",
       "registered": true,
       "register_method": "rules",
-      "holder": "none",
+      "holder": "slab",
       "register_quality": 0.78,
       "reason": null,
       "images": {
@@ -402,7 +402,7 @@
     "price_psa8": 21.5,
     "price_psa9": 45.0,
     "price_psa10": 132.0,
-    "expected_value": 61.25,
+    "expected_value": 98.97,
     "currency": "USD",
     "as_of": "2026-12-01"
   },
