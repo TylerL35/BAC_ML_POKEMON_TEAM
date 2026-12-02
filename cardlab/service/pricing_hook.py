@@ -8,11 +8,18 @@ exports one function::
     price(card_id: str, p8: float, p9: float, p10: float) -> dict
 
 ``price_block`` is the only door to it.  It returns ``None`` when there is
-nothing to price (no card, no grade, a grade that cannot tell, an unknown
-module), the pricing function's own dict when it answers, and
+nothing to price (no card, no grade, a grade that cannot tell, no pricing package),
+the pricing function's own dict when it answers, and
 ``{"error": "<ExceptionType>"}`` when anything goes wrong — the exception's type
 only, never its message, which could hold a URL with credentials.  It never
 raises, so a pricing bug can never turn a finished grading job into a failed one.
+
+One case needs naming, because this repository produces it: ``pricing/`` is a
+directory on the path (the teammate's package vendored by a subtree merge), and it has
+no ``__init__.py``, so ``import pricing`` succeeds as a PEP 420 *namespace package* —
+a directory, not code, with no ``price`` in it.  That is "no pricing package here", the
+contract's ``null``, not ``{"error": "AttributeError"}``; a real module that is installed
+but has no ``price`` is still a contract violation and reports the error.
 """
 from __future__ import annotations
 
@@ -54,6 +61,20 @@ def _is_the_module_itself(exc: ModuleNotFoundError, name: str) -> bool:
     return name == missing or name.startswith(f"{missing}.")
 
 
+def _is_namespace_package(module) -> bool:
+    """Is ``module`` a PEP 420 namespace package — a directory on the path, not code?
+
+    Such a module has a search path but no ``__file__`` and no code of its own: importing
+    it means the *name* resolved to a directory (this repository's ``pricing/`` is one),
+    not that a pricing package was installed.  A regular package or module has a
+    ``__file__`` (imported from a real path); a fake module in a test has neither a
+    ``__path__`` nor a loader, so it is not mistaken for one either.
+    """
+    return bool(
+        getattr(module, "__file__", None) is None and getattr(module, "__path__", None)
+    )
+
+
 def price_block(
     card_id: str | None,
     grade: dict | None,
@@ -61,12 +82,14 @@ def price_block(
 ) -> dict | None:
     """Price one graded card, or report why it could not be priced.
 
-    ``None`` when there is nothing to price: no pricing module is installed, no
-    card id resolved, the grade is missing, cannot tell, or carries no
-    probabilities.  Otherwise the pricing function's dict, or
+    ``None`` when there is nothing to price: no pricing module is installed (the name
+    does not import, or it resolves to a namespace package — a directory on the path with
+    no ``price`` in it), no card id resolved, the grade is missing, cannot tell, or
+    carries no probabilities.  Otherwise the pricing function's dict, or
     ``{"error": "<ExceptionType>"}`` when importing, calling or serialising it
-    fails.  A module that *is* installed but raises on import (a missing
-    dependency of its own, a bad config) is a failure, not a ``None``.
+    fails.  A module that *is* installed but raises on import (a missing dependency of
+    its own, a bad config), or that is real code without a ``price``, is a failure, not
+    a ``None``.
     """
     if card_id is None or not isinstance(grade, dict):
         return None
@@ -88,6 +111,9 @@ def price_block(
         return _error(exc)
     except Exception as exc:  # noqa: BLE001 - a broken import must not fail the job
         return _error(exc)
+
+    if _is_namespace_package(module):
+        return None  # the name resolved to a directory, not to a pricing package
 
     try:
         answer = module.price(str(card_id), float(p8), float(p9), float(p10))

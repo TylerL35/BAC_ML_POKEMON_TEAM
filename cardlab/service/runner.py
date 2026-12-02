@@ -8,6 +8,11 @@ hook has no step of its own: its payload is carried into the next write, and the
 final ``card`` block is re-derived from ``score_photos``'s return value so a card the
 grader dropped on an identity mismatch never appears in the final document.
 
+When the runtime bundle carries a GraderNet bundle (``ctx.gradernet``), the graded step
+replaces the old grader's answer with GraderNet's — probabilities, decision, ``can_tell``
+and attention, all inside the same schema-1.1 ``grade`` block — and writes one attention
+picture. Without one, the old grader's answer is served exactly as before.
+
 Nothing here imports FastAPI, and nothing here calls ``fetch_urls``: eBay photos are
 downloaded into the job's own ``input/`` folder through :class:`JobStore`, never into
 the owner's ``settings.photos_dir``.  Any exception becomes ``failed`` with a reason
@@ -28,7 +33,7 @@ import numpy as np
 from cardlab.collect import image_urls
 from cardlab.pipeline import photo_columns
 from cardlab.score_listing import score_photos
-from cardlab.service.pictures import write_photo_pictures
+from cardlab.service.pictures import write_attention_picture, write_photo_pictures
 from cardlab.service.pricing_hook import price_block
 from cardlab.service.result import (
     card_block,
@@ -40,6 +45,14 @@ from cardlab.service.result import (
 __all__ = ["run_job"]
 
 _DOWNLOAD_TIMEOUT_S = 30
+
+#: the ``score_photos`` keys GraderNet's answer replaces. ``model_kind`` is what tells the
+#: result block which model spoke; ``score``/``interval`` are re-derived from GraderNet's
+#: probabilities with the v1 rules so one document never mixes two models' numbers.
+_GRADERNET_KEYS = (
+    "score", "interval", "p8", "p9", "p10", "can_tell", "reason", "grade", "attention",
+    "model_kind",
+)
 
 
 def _now() -> str:
@@ -66,6 +79,39 @@ def _read_image(path: Path) -> np.ndarray:
     if image is None:
         raise ValueError(f"undecodable image: {path}")
     return image
+
+
+def _grade_with_gradernet(score_out: dict, ctx, store, job_id, images, results, tiles) -> dict:
+    """``score_out`` with GraderNet's answer in place of the old grader's.
+
+    The predictor gets the listing exactly as ``score_photos`` built it: the photos, their
+    registration/centering columns and the graded tile frame. It rebuilds the training-time
+    bag from those and returns every 1.1 field; the v1 keys it does not own (``model``,
+    ``model_accuracy``, ``experimental``) keep the runtime grader bundle's values.
+    """
+    # Imported here so the runner (and the whole service) stays free of torch unless a
+    # GraderNet bundle is actually being served.
+    from cardlab.gn_infer import listing_photos, listing_pristine
+
+    card_id = score_out.get("card_id")
+    features = {
+        "tiles": tiles,
+        "card_id": card_id,
+        "sharp_refs": ctx.bundle.sharpness_refs,
+        "settings": ctx.settings,
+    }
+    prediction = ctx.gradernet.predict(
+        listing_photos(images, results, tiles),
+        listing_pristine(ctx.settings, ctx.cards, card_id),
+        features,
+    )
+    score_out = {**score_out, **{key: prediction[key] for key in _GRADERNET_KEYS}}
+    # The picture is optional by contract: ``None`` (no attention, nothing drawable)
+    # leaves ``grade.attention_image`` null and costs the job nothing.
+    score_out["attention_image"] = write_attention_picture(
+        store.files_dir(job_id), images, results, prediction["attention"]
+    )
+    return score_out
 
 
 def _url_name(url: str) -> str:
@@ -221,6 +267,10 @@ def run_job(job_id, store, ctx, segmenter=None, client=None, downloader=None) ->
             for index in range(len(results))
         ]
         result["centering"] = listing_centering_block(tiles)
+        if ctx.gradernet is not None:
+            score_out = _grade_with_gradernet(
+                score_out, ctx, store, job_id, images, results, tiles
+            )
         result["grade"] = grade_block(score_out, ctx.bundle)
         # The pricing hook runs after the grade: it prices a grade that can tell,
         # and never raises, so a broken pricing package cannot fail this job.

@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import contextlib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -63,6 +64,15 @@ from cardlab.gn_model import (
 from cardlab.gn_tiles import TokenCache, TokenImages, holder_augment
 from cardlab.grader import exact_metrics
 from cardlab.regions import REGION_NAMES
+
+#: Bags per inference forward pass. Scoring collates one chunk at a time so a test
+#: fold's batches stay bounded and fit beside a training job. Measured on an A40:
+#: 256 bags asked for 22.14 GiB of activations (the epoch-boundary validation OOM),
+#: i.e. ~86 MB per bag; 32 bags is ~2.8 GiB, a wide margin under the ~15 GiB free
+#: beside a resident model + optimiser. The bound must stay well under ~150 bags on a
+#: 44.4 GiB card that already holds a training job. It changes no result beyond 1
+#: float32 ulp; see ``_predict_net``.
+PREDICT_CHUNK = 32
 
 __all__ = [
     "TrainResult",
@@ -362,20 +372,62 @@ def _split_attention(attention: np.ndarray, token_bag: np.ndarray, n_bags: int) 
 
 
 def _predict_net(
-    net: GraderNet, bags: list[Bag], cache: TokenCache, cfg: GraderNetConfig, device: str
+    net: GraderNet,
+    bags: list[Bag],
+    cache: TokenCache,
+    cfg: GraderNetConfig,
+    device: str,
+    chunk_size: int | None = None,
 ) -> tuple[np.ndarray, list[np.ndarray], list[int]]:
-    """Evaluate ``net`` on ``bags``: probs, per-bag attention, and the scored group ids."""
-    batch = collate(bags, cache, cfg, None)
-    if not batch["groups"]:
-        return np.zeros((0, N_GRADES), dtype=np.float32), [], []
+    """Evaluate ``net`` on ``bags``: probs, per-bag attention, and the scored group ids.
+
+    ``chunk_size=None`` means ``PREDICT_CHUNK`` read *now*, not when this module was
+    imported, so a runtime ``--predict-chunk``/monkeypatch takes effect; an explicit
+    value always wins. ``bags`` is scored in consecutive chunks of ``chunk_size`` bags, each collated and
+    forwarded on its own, so the largest tensors a forward pass ever builds are bounded
+    by ``chunk_size`` instead of by the whole fold. A test split's ~thousands of bags
+    used to be one batch: the collate alone asked for 22 GiB and OOM'd a 44.4 GiB A40.
+
+    The result is the single-batch result: ``net.eval()`` pins BatchNorm to its running
+    statistics and turns dropout off, and every op works per token/bag with no cross-bag
+    reduction, so no bag's row can depend on its neighbours. The attention arrays and
+    ``groups`` are bit-identical; ``probs`` can move by 1 float32 ulp because conv/GEMM
+    pick their blocking from the batch size and so sum in a different order. ``probs``
+    keeps the bags' order, the attention arrays are split per chunk with
+    ``_split_attention`` (a bag never straddles two chunks) and are concatenated in the
+    same order, and ``groups`` names the scored bags in that order -- bags without a
+    cached token are still skipped. Each chunk's tensors are dropped before the next one
+    is built, so nothing accumulates on the GPU.
+    """
+    chunk_size = PREDICT_CHUNK if chunk_size is None else int(chunk_size)
+    if int(chunk_size) < 1:
+        raise ValueError(f"_predict_net: chunk_size must be >= 1, got {chunk_size}")
     net.eval()
+    probs: list[np.ndarray] = []
+    attention: list[np.ndarray] = []
+    groups: list[int] = []
     with torch.no_grad():
-        out = net(_moved(batch, device))
-    probs = corn_probs(out["logits"]).detach().cpu().numpy().astype(np.float32)
-    attention = _split_attention(
-        out["attention"].detach().cpu().numpy(), batch["token_bag"].numpy(), len(batch["groups"])
-    )
-    return probs, attention, list(batch["groups"])
+        for start in range(0, len(bags), int(chunk_size)):
+            batch = collate(bags[start:start + int(chunk_size)], cache, cfg, None)
+            if not batch["groups"]:
+                continue
+            out = net(_moved(batch, device))
+            probs.append(
+                corn_probs(out["logits"]).detach().cpu().numpy().astype(np.float32)
+            )
+            attention.extend(
+                _split_attention(
+                    out["attention"].detach().cpu().numpy(),
+                    batch["token_bag"].numpy(),
+                    len(batch["groups"]),
+                )
+            )
+            groups.extend(int(group) for group in batch["groups"])
+            # Free this chunk before the next collate allocates: nothing may accumulate.
+            del batch, out
+    if not probs:
+        return np.zeros((0, N_GRADES), dtype=np.float32), [], []
+    return np.concatenate(probs, axis=0), attention, groups
 
 
 def predict_scored(
@@ -437,6 +489,9 @@ class TrainResult:
     #: epoch it started at, so the caller can record "resumed_from"/"start_epoch".
     resumed_from: str | None = None
     start_epoch: int = 0
+    #: ``True`` when the returned weights are the resumed source's, not an epoch this run
+    #: trained: no resumed epoch beat the source on the inner-fold validation loss.
+    best_from_source: bool = False
 
 
 def _cpu_state(net: nn.Module) -> dict:
@@ -469,10 +524,26 @@ def amp_plan(device: str, amp: bool) -> tuple[bool, torch.dtype | None, bool]:
     return True, torch.float16, True
 
 
-def _resume_state(
-    source: Path | dict | None, resume_epoch: int
-) -> tuple[dict | None, int, str | None]:
-    """The weights to load, the absolute epoch to start at, and where they came from.
+@dataclass
+class ResumeSource:
+    """What a ``resume_from`` gave the trainer.
+
+    ``weights`` is what training continues from; ``best_state``/``best_loss``/
+    ``best_epoch`` are the best-so-far weights the checkpoint recorded (absolute epoch),
+    or ``None`` for a legacy bare ``state_dict`` that carries no metadata.
+    """
+
+    weights: dict
+    start_epoch: int
+    origin: str
+    best_state: dict | None = None
+    best_loss: float | None = None
+    best_epoch: int | None = None
+
+
+def _resume_state(source: Path | dict | None, resume_epoch: int) -> ResumeSource | None:
+    """The weights to load, the absolute epoch to start at, where they came from and, when
+    the checkpoint carries them, its best-so-far weights.
 
     ``source`` is a checkpoint as :func:`_write_epoch_checkpoint` writes it, a path to
     one, or a bare state dict (or a path to one). A checkpoint's ``epoch`` is the last
@@ -481,16 +552,85 @@ def _resume_state(
     -- is the start.
     """
     if source is None:
-        return None, 0, None
+        return None
     if isinstance(source, dict):
         payload, origin = source, str(source.get("resumed_from") or "checkpoint")
     else:
         payload, origin = torch.load(Path(source), map_location="cpu"), str(source)
     if isinstance(payload, dict) and "state_dict" in payload and "epoch" in payload:
-        weights = payload["state_dict"]
-        start = int(payload["epoch"]) + 1
-        return weights, start, str(payload.get("resumed_from") or origin)
-    return payload, int(resume_epoch), origin
+        best_state = payload.get("best_state")
+        best_loss = payload.get("best_loss")
+        best_epoch = payload.get("best_epoch")
+        return ResumeSource(
+            weights=payload["state_dict"],
+            start_epoch=int(payload["epoch"]) + 1,
+            origin=str(payload.get("resumed_from") or origin),
+            best_state=best_state if isinstance(best_state, dict) else None,
+            best_loss=None if best_loss is None else float(best_loss),
+            best_epoch=None if best_epoch is None else int(best_epoch),
+        )
+    return ResumeSource(weights=payload, start_epoch=int(resume_epoch), origin=origin)
+
+
+def _save_weights_atomic(state_dict: dict, path: Path) -> None:
+    """Write a weights-only state dict (CPU tensors) to ``path``, atomically.
+
+    The dict is written to a temp file in the same directory and then ``os.replace``d
+    over ``path``, so a reader (or a killed run) never sees a half-written file.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    )
+    try:
+        with handle:
+            torch.save({key: value.detach().cpu() for key, value in state_dict.items()}, handle)
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+
+
+def _kept_epoch_path(checkpoint: Path, epoch: int, directory: Path) -> Path:
+    """``final.epoch.pt`` + epoch 7 -> ``final.e07.pt`` inside ``directory``.
+
+    The kept copy drops the ``.epoch`` marker of the resume checkpoint's name, so the
+    per-epoch files sort next to it and cannot be mistaken for a resume checkpoint.
+    """
+    marker = ".epoch"
+    name = Path(checkpoint).name
+    stem, found, _suffix = name.partition(marker)
+    if not found:  # not the resume checkpoint's name: just drop the suffix
+        stem = name.rsplit(".", 1)[0]
+    return Path(directory) / f"{stem}.e{int(epoch):02d}.pt"
+
+
+def _on_cuda(device: str) -> bool:
+    """True only when CUDA is usable and the run's device really is a CUDA one."""
+    return torch.cuda.is_available() and torch.device(device).type == "cuda"
+
+
+def _free_cuda_cache(device: str) -> None:
+    """Return the CUDA caching allocator's free blocks to the driver.
+
+    A no-op off CUDA, so the CPU and MPS paths are untouched; CUDA is where training
+    grows to tens of GiB and the epoch-end validation needs the headroom back.
+    """
+    if _on_cuda(device):
+        torch.cuda.empty_cache()
+
+
+def _is_out_of_memory(exc: BaseException) -> bool:
+    """True for a CUDA OOM in either spelling: the class, or the ``RuntimeError`` text.
+
+    ``torch.cuda.OutOfMemoryError`` is a ``RuntimeError`` subclass, and older torch (and
+    some CPU-side allocators) report the same failure as a plain ``RuntimeError`` whose
+    message says "out of memory".
+    """
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    return isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower()
 
 
 def _write_epoch_checkpoint(
@@ -502,12 +642,16 @@ def _write_epoch_checkpoint(
     best_epoch: int,
     best_loss: float,
     history: list[dict],
+    keep_epoch_dir: Path | None = None,
 ) -> None:
     """Overwrite ``path`` with everything a resumed run needs after ``epoch``.
 
     ``best_state`` is ``None`` only before the first improvement (e.g. a resume whose
     ``max_epochs`` never runs an epoch); today's weights are then what the run returns.
-    The file is overwritten every epoch, never accumulated.
+    The file is overwritten every epoch, never accumulated. ``keep_epoch_dir`` also
+    writes this epoch's weights **only** (CPU tensors, no optimizer, no history) into
+    ``<dir>/<name>.e{epoch:02d}.pt`` -- one file per epoch, so no epoch is lost when the
+    resume checkpoint is overwritten (see :func:`refit_final`).
     """
     current = _cpu_state(net)
     chosen_state = current if best_state is None else best_state
@@ -526,6 +670,9 @@ def _write_epoch_checkpoint(
         },
         path,
     )
+    if keep_epoch_dir is not None:
+        # The epoch's *own* weights (not best-so-far): the point is to ship any epoch.
+        _save_weights_atomic(current, _kept_epoch_path(path, epoch, keep_epoch_dir))
 
 
 def train_one(
@@ -547,6 +694,7 @@ def train_one(
     amp: bool = False,
     load_workers: int = 0,
     checkpoint: Path | None = None,
+    keep_epoch_dir: Path | None = None,
     resume_from: Path | dict | None = None,
     resume_epoch: int = 4,
 ) -> TrainResult:
@@ -572,11 +720,17 @@ def train_one(
 
     ``checkpoint`` is where to write (overwrite, every epoch) the full training state;
     ``None`` -- the default -- writes nothing and leaves today's behaviour untouched.
+    ``keep_epoch_dir`` additionally keeps every epoch as a lean weights-only file next
+    to it (see :func:`_write_epoch_checkpoint`); ``None`` writes none of those.
     ``resume_from`` is a checkpoint (or a bare state dict, as a dict or a path): its
     weights are loaded before the first step, the epoch counter starts at its
     ``epoch + 1`` (or at ``resume_epoch`` when it carries no metadata), the warm-up is
     skipped, λ is held at ``cfg.adv_lambda_max`` (the ramp counts as finished) and AdamW
-    starts fresh -- recorded as ``"resumed": true`` on every history entry.
+    starts fresh -- recorded as ``"resumed": true`` on every history entry. The source is
+    also a candidate for the returned weights: a checkpoint seeds the comparison from its
+    recorded ``best_state``/``best_loss``/``best_epoch``, a legacy bare state dict is
+    scored once on the inner-fold validation loss first, and ``best_from_source`` says
+    whether the returned weights are the source's.
     """
     torch.manual_seed(int(seed))
     np.random.seed(int(seed))
@@ -589,10 +743,12 @@ def train_one(
     )
 
     net = GraderNet(backbone_factory(), cfg, len(MEASURE_KEEP)).to(device)
-    resume_state, start_epoch, resumed_from = _resume_state(resume_from, resume_epoch)
-    resumed = resume_state is not None
+    resume = _resume_state(resume_from, resume_epoch)
+    resumed = resume is not None
+    start_epoch = 0 if resume is None else resume.start_epoch
+    resumed_from = None if resume is None else resume.origin
     if resumed:
-        net.load_state_dict(resume_state)
+        net.load_state_dict(resume.weights)
     backbone_ids = {id(parameter) for parameter in net.backbone.parameters()}
     optimizer = torch.optim.AdamW(
         [
@@ -617,7 +773,25 @@ def train_one(
     best_state: dict | None = None
     best_loss = float("inf")
     best_epoch = -1
+    best_from_source = False
     stale = 0
+    if resumed:
+        # The source is a candidate for the returned weights: a resumed run must never
+        # ship a model worse than the one it resumed from. A checkpoint seeds the
+        # comparison from its recorded best; a legacy bare state dict carries no loss,
+        # so score the loaded weights once on the same inner-fold loss the loop uses.
+        seed_state, seed_loss, seed_epoch = (
+            resume.best_state, resume.best_loss, resume.best_epoch
+        )
+        if seed_state is None or seed_loss is None or not np.isfinite(seed_loss):
+            val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
+            grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
+            val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
+            seed_loss = _log_loss(val_probs, val_y)
+            seed_state, seed_epoch = _cpu_state(net), int(start_epoch) - 1
+        if seed_state is not None and np.isfinite(seed_loss):
+            best_state, best_loss, best_epoch = seed_state, float(seed_loss), int(seed_epoch)
+            best_from_source = True
     for epoch in range(int(start_epoch), int(max_epochs)):
         # A resumed run is past its warm-up whatever its absolute epoch says.
         frozen = not (cfg.finetune and (resumed or epoch >= int(warmup_epochs)))
@@ -659,10 +833,32 @@ def train_one(
                 optimizer.step()
             losses.append(float(loss.detach()))
 
-        val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
-        grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
-        val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
-        val_loss = _log_loss(val_probs, val_y)
+        # Free what the last step held before the validation pass: a fold that has grown
+        # to ~33 GiB resident has no headroom left otherwise. Off CUDA those tensors and
+        # grads are tiny, so the CPU/MPS path keeps them exactly as it did before.
+        if _on_cuda(device):
+            batch, out, loss = None, None, None
+            optimizer.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
+        try:
+            val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
+            grade_of = {bag.group: float(bag.grade) for bag in val if bag.grade is not None}
+            val_y = np.asarray([grade_of[g] for g in val_groups], dtype=np.float64)
+            val_loss = _log_loss(val_probs, val_y)
+        except RuntimeError as exc:
+            # The epoch checkpoint is written below and must survive a validation OOM:
+            # losing the epoch is far worse than losing this epoch's comparison.
+            if not _is_out_of_memory(exc):
+                raise
+            print(
+                f"warning: epoch-end validation ran out of memory; epoch {epoch} "
+                "checkpointed with val_loss=nan",
+                flush=True,
+            )
+            _free_cuda_cache(device)
+            val_loss = float("nan")
+            val_probs = np.zeros((0, 3), np.float32)
+            val_groups = []
         entry = {
             "epoch": epoch,
             "train_loss": float(np.mean(losses)) if losses else float("nan"),
@@ -677,12 +873,13 @@ def train_one(
         improved = np.isfinite(val_loss) and val_loss < best_loss - 1e-9
         if improved:
             best_state, best_loss, best_epoch, stale = _cpu_state(net), val_loss, epoch, 0
+            best_from_source = False
         else:
             stale += 1
         if checkpoint is not None:
             _write_epoch_checkpoint(
                 Path(checkpoint), net, best_state, optimizer, epoch, best_epoch, best_loss,
-                history,
+                history, keep_epoch_dir=keep_epoch_dir,
             )
         if not improved and stale >= int(patience):
             break
@@ -690,6 +887,8 @@ def train_one(
     if best_state is None:  # no inner fold to stop on (the refit): keep the last epoch
         best_state = _cpu_state(net)
         best_epoch = len(history) - 1
+        # With no epoch run, the last "epoch"'s weights are the loaded source's.
+        best_from_source = bool(resumed)
     net.load_state_dict(best_state)
     val_probs, _, val_groups = _predict_net(net, val, cache, cfg, device)
     return TrainResult(
@@ -700,6 +899,7 @@ def train_one(
         val_groups=list(val_groups),
         resumed_from=resumed_from,
         start_epoch=int(start_epoch),
+        best_from_source=bool(best_from_source),
     )
 
 
@@ -898,6 +1098,7 @@ def _train_fold_seed(
             "optimizer_state": f"reset at epoch {int(result.start_epoch)}",
             "resumed_from": str(result.resumed_from),
             "start_epoch": int(result.start_epoch),
+            "best_from_source": bool(result.best_from_source),
         },
     )
 
@@ -1066,7 +1267,10 @@ def _load_shard_records(shards: list[Path]) -> list[FoldSeedRecord]:
                         raw_groups=probs["raw_groups"].tolist(),
                         resume={
                             key: entry[key]
-                            for key in ("optimizer_state", "resumed_from", "start_epoch")
+                            for key in (
+                                "optimizer_state", "resumed_from", "start_epoch",
+                                "best_from_source",
+                            )
                             if key in entry
                         } or None,
                     )
@@ -1347,7 +1551,11 @@ def refit_final(
     folds' β, found next to ``out_dir`` unless given). ``backbone_name`` lets the caller
     name a backbone whose factory is a ``lambda`` (the CLI's model name or ``"tiny"``);
     without it the factory's own name is used, ``"tiny"`` for ``TinyBackbone``.
-    ``checkpoint_every_epoch`` overwrites ``final.epoch.pt`` after every epoch.
+    ``checkpoint_every_epoch`` overwrites the resume checkpoint ``final.epoch.pt`` after
+    every epoch **and** keeps that epoch's weights, next to it, as a lean weights-only
+    ``final.e{epoch:02d}.pt`` (``final.e00.pt`` .. ``final.e39.pt`` for 40 epochs), so the
+    run can ship any epoch it reached -- the median CV best epoch is usually not the last.
+    Without the flag nothing is written beyond ``final.pt``/``config.json``.
     ``refit_only`` records that this bundle came from ``train-grader-net --refit-only``
     (no CV in front of it) instead of the tail of a CV run. Returns ``out_dir``.
     """
@@ -1360,6 +1568,7 @@ def refit_final(
         seed=int(seed), max_epochs=int(epochs), patience=max(1, int(epochs)), amp=amp,
         load_workers=int(load_workers),
         checkpoint=out_dir / "final.epoch.pt" if checkpoint_every_epoch else None,
+        keep_epoch_dir=out_dir if checkpoint_every_epoch else None,
     )
     _save_state(result.state_dict, out_dir / "final.pt")
     fold_beta = _fold_betas(out_dir) if beta is None else np.asarray(beta, dtype=np.float64)
@@ -1381,6 +1590,9 @@ def refit_final(
             optimizer_state=f"reset at epoch {int(result.start_epoch)}",
             resumed_from=str(result.resumed_from),
             start_epoch=int(result.start_epoch),
+            # With start_epoch and trained_epochs (the absolute best epoch + 1) this says
+            # whether the bundle is the source's or a resumed epoch's.
+            best_from_source=bool(result.best_from_source),
         )
     (out_dir / "config.json").write_text(json.dumps(config, indent=2))
     return out_dir

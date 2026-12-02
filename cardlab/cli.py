@@ -907,10 +907,17 @@ def train_grader_net(
         seed_tag = ",".join(str(seed_value) for seed_value in seed_values)
         name += f"-shard-f{fold_tag}-s{seed_tag}"
     out = settings.guard_write(settings.models_dir / name)
-    if resume_from is not None and out.exists():
-        # Normal naming already. When that name is the source run dir (same date and
-        # fold/seed tags), a resumed run must not overwrite it: take a second dir.
-        out = settings.guard_write(settings.models_dir / f"{name}-resume")
+    if resume_from is not None:
+        # A resumed run always gets a directory that does not exist yet and is never the
+        # source's, so restarting a resume cannot overwrite the run it resumed from:
+        # `-resume`, `-resume2`, `-resume3`, ... (guard_write checks every candidate).
+        source_run = Path(resume_from)
+        source_dir = (source_run if source_run.is_dir() else source_run.parent).resolve()
+        counter = 1
+        while out.exists() or out == source_dir:
+            suffix = "-resume" if counter == 1 else f"-resume{counter}"
+            out = settings.guard_write(settings.models_dir / f"{name}{suffix}")
+            counter += 1
     if refit_only:
         beta = None
         if beta_from is not None:
@@ -932,6 +939,7 @@ def train_grader_net(
             bags, pool, TokenCache(cache_root), cfg, factory, int(epochs), int(seed), out,
             beta=beta, backbone_name=backbone_name, amp=amp,
             load_workers=int(load_workers), refit_only=True,
+            checkpoint_every_epoch=bool(checkpoint_every_epoch),
         )
         typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled, seed: {int(seed)}")
         typer.echo(f"refit epochs: {int(epochs)} (--refit-only: no CV, no early stopping)")
@@ -1008,6 +1016,49 @@ def grader_net_merge(
     oof = merge_shards(shards, out_dir, bags)
     typer.echo(f"merged oof rows: {len(oof)} ({(oof['split'] == 'test').sum()} test)")
     typer.echo(f"merged run: {out_dir}")
+
+
+@app.command()
+def gn_export(
+    run_dir: Path = typer.Option(..., "--run-dir", help="a train-grader-net run directory"),
+    out: Path = typer.Option(..., "--out", help="directory to write the bundle into"),
+    refit: bool = typer.Option(
+        False, "--refit", help="export the refit's final.pt (the shipped model)"
+    ),
+    fold: int = typer.Option(None, "--fold", help="with --fold/--seed: a CV fold to export"),
+    seed: int = typer.Option(None, "--seed", help="with --fold/--seed: that fold's seed"),
+    report: Path = typer.Option(
+        None, "--report", help="JSON file of held-out metrics to record in the bundle"
+    ),
+    variant: str = typer.Option(
+        None, "--variant", help="variant letter, for a CV run dir with no config.json"
+    ),
+    backbone: str = typer.Option(
+        None, "--backbone", help="encoder name, for a CV run dir with no config.json"
+    ),
+) -> None:
+    """GraderNet: export one trained model as the offline bundle the service loads."""
+    from cardlab.gn_bundle import export_gradernet
+
+    if not refit and (fold is None or seed is None):
+        typer.echo("pass --refit, or --fold F --seed S to export one fold's checkpoint", err=True)
+        raise typer.Exit(1)
+    if refit and (fold is not None or seed is not None):
+        typer.echo("--refit exports the whole refit; drop --fold/--seed", err=True)
+        raise typer.Exit(1)
+    try:
+        bundle = export_gradernet(
+            Path(run_dir), Path(out), refit=refit, fold=fold, seed=seed,
+            report=report, variant=variant, backbone=backbone,
+        )
+    except RuntimeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
+    config = json.loads((bundle / "config.json").read_text())
+    typer.echo(f"variant: {config['variant']}, backbone: {config['backbone']}")
+    typer.echo(f"source: {config['source']['kind']} ({config['source']['state']})")
+    typer.echo(f"beta: {config['beta']}")
+    typer.echo(f"bundle: {bundle}")
 
 
 @app.command()
@@ -1488,12 +1539,20 @@ def export_runtime(
     sam: bool = typer.Option(
         True, "--sam/--no-sam", help="include the SAM 2.1 Hugging Face cache (~180 MB)"
     ),
+    gradernet: Path = typer.Option(
+        None,
+        "--gradernet-dir",
+        "--gradernet",
+        help="GraderNet bundle directory (or a refit run dir) to serve instead of the old grader",
+    ),
     tar: bool = typer.Option(False, "--tar", help="also write DIR.tar.gz next to DIR"),
 ) -> None:
     """Build the runtime bundle the Docker service mounts at /data."""
     settings: Settings = get_settings()
     try:
-        bundle_dir = _export_runtime(settings, out, grader_dir=grader, include_sam=sam)
+        bundle_dir = _export_runtime(
+            settings, out, grader_dir=grader, include_sam=sam, gradernet_dir=gradernet
+        )
     except RuntimeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1)
@@ -1503,6 +1562,7 @@ def export_runtime(
     typer.echo(
         f"grader: {manifest['grader']}, cards: {manifest['card_count']}, sam: {manifest['sam']}"
     )
+    typer.echo(f"gradernet: {manifest.get('gradernet') or 'none (old grader)'}")
     typer.echo(f"size: {total / 2**20:.1f} MiB ({total} bytes)")
     typer.echo(f"path: {bundle_dir}")
     if tar:

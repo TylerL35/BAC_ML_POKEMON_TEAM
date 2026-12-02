@@ -37,6 +37,7 @@ import dataclasses
 import hashlib
 import os
 import threading
+import zipfile
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -380,6 +381,30 @@ def _decode_image(arrays: dict[str, np.ndarray], prefix: str) -> np.ndarray | No
     return np.dstack(planes)
 
 
+class _LazyArrays(Mapping):
+    """A photo's npz arrays read one key at a time.
+
+    ``NpzFile`` decompresses an array only when the key is accessed, so a reader
+    that holds the open file turns :func:`_decode_image` into a one-tile read
+    instead of a whole-file one.
+    """
+
+    def __init__(self, data: np.lib.npyio.NpzFile):
+        self._data = data
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        return self._data[key]
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and key in self._data.files
+
+    def __iter__(self):
+        return iter(self._data.files)
+
+    def __len__(self) -> int:
+        return len(self._data.files)
+
+
 @dataclass
 class _Entry:
     """One tile's cached images, as read back from a photo's npz."""
@@ -476,17 +501,45 @@ class TokenCache:
         np.savez(temporary, **arrays)
         os.replace(temporary, path)
 
+    def _entry(self, data: np.lib.npyio.NpzFile, tile_name: str) -> TokenImages | None:
+        """One tile's images read from an open npz, decoding only that tile."""
+        files = data.files
+        if "names" not in files:
+            return None
+        names = data["names"]
+        counts = data["counts"] if "counts" in files else np.zeros(0, np.int32)
+        available = (
+            data["ref_available"] if "ref_available" in files else np.zeros(0, bool)
+        )
+        aligned = data["ref_aligned"] if "ref_aligned" in files else np.zeros(0, bool)
+        if len(counts) != len(names) or len(available) != len(counts):
+            return None  # a truncated file reads as "not cached" rather than crashing
+        index = next((i for i, name in enumerate(names) if str(name) == tile_name), None)
+        if index is None:
+            return None
+        count = int(counts[index])
+        arrays = _LazyArrays(data)  # reads (and decodes) only the keys asked for
+        photo = [_decode_image(arrays, f"p_{index}_{j}") for j in range(count)]
+        ref = [_decode_image(arrays, f"r_{index}_{j}") for j in range(count)]
+        if any(image is None for image in photo + ref):
+            return None
+        return TokenImages(
+            photo=photo,
+            ref=ref,
+            ref_available=bool(available[index]),
+            ref_aligned=bool(aligned[index]),
+        )
+
     def get(self, photo_id: str, tile_name: str) -> TokenImages | None:
         """The cached images of one tile, or ``None`` when it is not cached."""
-        for entry in self._entries(photo_id):
-            if entry.name == str(tile_name):
-                return TokenImages(
-                    photo=list(entry.photo),
-                    ref=list(entry.ref),
-                    ref_available=entry.ref_available,
-                    ref_aligned=entry.ref_aligned,
-                )
-        return None
+        path = self._path(photo_id)
+        if not path.exists():
+            return None
+        try:
+            with np.load(path, allow_pickle=False) as data:
+                return self._entry(data, str(tile_name))
+        except (OSError, EOFError, ValueError, KeyError, IndexError, zipfile.BadZipFile):
+            return None
 
 
 # ---------------------------------------------------------------- batch build

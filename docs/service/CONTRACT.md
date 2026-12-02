@@ -119,6 +119,7 @@ the grading job still finishes `done`:
 | the package itself is not installed | `null` |
 | it raises on import (its own missing dependency, a bad config) | `{"error": "<ExceptionType>"}` |
 | it has no `price` function, or `price` raises | `{"error": "<ExceptionType>"}` |
+| the name resolves to a *directory* on the import path, not a package (a Python namespace package, e.g. a vendored `pricing/` folder with no `__init__.py`) | `null` — same as not installed |
 | `price` returns a non-dict | `{"error": "TypeError"}` |
 | `price` returns a dict that is not JSON (an object, or a NaN/Infinity) | `{"error": "<ExcType>"}`, e.g. `{"error": "ValueError"}` for a NaN |
 

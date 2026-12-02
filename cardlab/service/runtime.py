@@ -30,6 +30,7 @@ from cardlab.grader import GraderBundle
 from cardlab.sources import read_cards, scope_cards
 
 __all__ = [
+    "GRADERNET_DIR",
     "MANIFEST_NAME",
     "SAM_CACHE_DIR",
     "SCHEMA_VERSION",
@@ -46,6 +47,8 @@ SCHEMA_VERSION = "1"
 MANIFEST_NAME = "manifest.json"
 #: where the Hugging Face cache lives inside the bundle.
 SAM_CACHE_DIR = "hf"
+#: where an exported GraderNet bundle lives inside the runtime bundle.
+GRADERNET_DIR = "gradernet"
 
 
 def sha256_file(path: Path) -> str:
@@ -58,13 +61,17 @@ def sha256_file(path: Path) -> str:
 
 
 def newest_grader_dir(settings: Settings) -> Path:
-    """The newest saved ``models/grader-*`` directory.
+    """The newest saved ``models/grader-*`` directory that is a grader bundle.
 
     The same rule ``cardlab score`` uses (``cli._load_newest_bundle``): the model
-    directory names carry a date and sort, so the last one is the newest.
+    directory names carry a date and sort, so the last one is the newest. A directory
+    without ``refs.json`` is not a grader bundle — the GraderNet shipments
+    (``models/grader-net-*``) sort after the date-named ones and hold no ``refs.json`` —
+    so it is skipped rather than making the export fail.
     """
     models_dir = settings.models_dir
     graders = sorted(models_dir.glob("grader-*")) if models_dir.exists() else []
+    graders = [path for path in graders if (path / "refs.json").is_file()]
     if not graders:
         raise RuntimeError(
             f"no saved grader under {models_dir}; run `cardlab train-grader` first"
@@ -120,6 +127,24 @@ def _centering_sources(settings: Settings) -> tuple[Path, Path]:
     if not back.is_file():
         raise RuntimeError(f"centering-refs incomplete: the back reference is missing: {back}")
     return refs, back
+
+
+def _gradernet_source(gradernet_dir: Path | None) -> Path | None:
+    """The GraderNet bundle directory to copy, refusing anything that is not one.
+
+    A bundle is ``config.json`` plus its weights under either name the project uses:
+    ``model.pt`` (``cardlab gn-export``) or ``final.pt`` (``refit_final``'s own run dir).
+    """
+    if gradernet_dir is None:
+        return None
+    gradernet_dir = Path(gradernet_dir)
+    if not (gradernet_dir / "config.json").is_file():
+        raise RuntimeError(f"not a GraderNet bundle (no config.json): {gradernet_dir}")
+    if not any((gradernet_dir / name).is_file() for name in ("model.pt", "final.pt")):
+        raise RuntimeError(
+            f"not a GraderNet bundle (no model.pt or final.pt): {gradernet_dir}"
+        )
+    return gradernet_dir
 
 
 def _in_scope_cards(settings: Settings) -> pd.DataFrame:
@@ -221,6 +246,7 @@ def export_runtime(
     out_dir: Path,
     grader_dir: Path | None = None,
     include_sam: bool = True,
+    gradernet_dir: Path | None = None,
 ) -> Path:
     """Build a runtime bundle at ``out_dir`` from the owner's data root; return ``out_dir``.
 
@@ -228,6 +254,10 @@ def export_runtime(
     (the in-scope cards' references plus the centering references), ``silver/cards.jsonl``
     filtered to the in-scope cards, ``hf/`` when ``include_sam``, and ``manifest.json``.
     ``grader_dir`` defaults to the newest ``models/grader-*``.
+
+    ``gradernet_dir`` adds a GraderNet bundle (``cardlab gn-export``'s output, or
+    ``refit_final``'s run dir) at ``gradernet/`` and names it in the manifest; without it
+    the service grades with the old grader exactly as before.
 
     Refuses, with ``RuntimeError``, when ``out_dir`` is a non-empty directory (the export
     merges and never deletes, so a re-used target would not mirror the data root) or when
@@ -237,6 +267,7 @@ def export_runtime(
     out_dir = Path(out_dir)
     _check_out_dir(settings, out_dir)
     source_grader = _grader_source(grader_dir, settings)
+    source_gradernet = _gradernet_source(gradernet_dir)
     refs, back = _centering_sources(settings)
     cards = _in_scope_cards(settings)
     pristine = _pristine_sources(settings, cards)
@@ -252,6 +283,8 @@ def export_runtime(
     _copy(refs, out_dir, Path("cardlab") / "pristine" / refs.name)
     _copy(back, out_dir, Path("cardlab") / "pristine" / back.name)
     _write_cards(cards, out_dir / "silver" / "cards.jsonl")
+    if source_gradernet is not None:
+        shutil.copytree(source_gradernet, out_dir / GRADERNET_DIR, dirs_exist_ok=True)
     if include_sam:
         _export_sam(settings, out_dir)
 
@@ -261,6 +294,7 @@ def export_runtime(
         "created": now.isoformat(timespec="seconds"),
         "schema_version": SCHEMA_VERSION,
         "grader": source_grader.name,
+        "gradernet": GRADERNET_DIR if source_gradernet is not None else None,
         "card_count": int(len(cards)),
         "sam": bool(include_sam),
         "files": _file_entries(out_dir),
@@ -282,6 +316,7 @@ class RuntimeContext:
     cards: pd.DataFrame
     manifest: dict
     ebay_enabled: bool
+    gradernet: Any = None
 
     def __repr__(self) -> str:
         return (
@@ -311,10 +346,20 @@ def load_runtime(data_root: Path) -> RuntimeContext:
         raise RuntimeError(f"the bundle's manifest names a missing grader: {grader_name}")
     bundle = GraderBundle.load(grader_dir)
 
+    # Imported here, not at module level: this module stays free of torch and Hugging
+    # Face for every service path that does not carry a GraderNet bundle.
+    gradernet = None
+    if manifest.get("gradernet"):
+        from cardlab.gn_infer import GraderNetPredictor
+
+        gradernet_dir = data_root / str(manifest["gradernet"])
+        gradernet = GraderNetPredictor.load(gradernet_dir)
+
     return RuntimeContext(
         settings=settings,
         bundle=bundle,
         cards=read_cards(settings.silver_dir),
         manifest=manifest,
         ebay_enabled=bool(settings.ebay_client_id and settings.ebay_client_secret),
+        gradernet=gradernet,
     )
