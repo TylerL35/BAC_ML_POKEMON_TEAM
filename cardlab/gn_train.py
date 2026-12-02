@@ -64,6 +64,12 @@ from cardlab.gn_tiles import TokenCache, TokenImages, holder_augment
 from cardlab.grader import exact_metrics
 from cardlab.regions import REGION_NAMES
 
+#: Bags per inference forward pass. Scoring collates one chunk at a time so a test
+#: fold's batches stay bounded: at 256 bags the collate is a few hundred MB, not the
+#: 22 GiB a whole fold asked for. It changes no result beyond 1 float32 ulp; see
+#: ``_predict_net``.
+PREDICT_CHUNK = 256
+
 __all__ = [
     "TrainResult",
     "amp_plan",
@@ -362,20 +368,59 @@ def _split_attention(attention: np.ndarray, token_bag: np.ndarray, n_bags: int) 
 
 
 def _predict_net(
-    net: GraderNet, bags: list[Bag], cache: TokenCache, cfg: GraderNetConfig, device: str
+    net: GraderNet,
+    bags: list[Bag],
+    cache: TokenCache,
+    cfg: GraderNetConfig,
+    device: str,
+    chunk_size: int = PREDICT_CHUNK,
 ) -> tuple[np.ndarray, list[np.ndarray], list[int]]:
-    """Evaluate ``net`` on ``bags``: probs, per-bag attention, and the scored group ids."""
-    batch = collate(bags, cache, cfg, None)
-    if not batch["groups"]:
-        return np.zeros((0, N_GRADES), dtype=np.float32), [], []
+    """Evaluate ``net`` on ``bags``: probs, per-bag attention, and the scored group ids.
+
+    ``bags`` is scored in consecutive chunks of ``chunk_size`` bags, each collated and
+    forwarded on its own, so the largest tensors a forward pass ever builds are bounded
+    by ``chunk_size`` instead of by the whole fold. A test split's ~thousands of bags
+    used to be one batch: the collate alone asked for 22 GiB and OOM'd a 44.4 GiB A40.
+
+    The result is the single-batch result: ``net.eval()`` pins BatchNorm to its running
+    statistics and turns dropout off, and every op works per token/bag with no cross-bag
+    reduction, so no bag's row can depend on its neighbours. The attention arrays and
+    ``groups`` are bit-identical; ``probs`` can move by 1 float32 ulp because conv/GEMM
+    pick their blocking from the batch size and so sum in a different order. ``probs``
+    keeps the bags' order, the attention arrays are split per chunk with
+    ``_split_attention`` (a bag never straddles two chunks) and are concatenated in the
+    same order, and ``groups`` names the scored bags in that order -- bags without a
+    cached token are still skipped. Each chunk's tensors are dropped before the next one
+    is built, so nothing accumulates on the GPU.
+    """
+    if int(chunk_size) < 1:
+        raise ValueError(f"_predict_net: chunk_size must be >= 1, got {chunk_size}")
     net.eval()
+    probs: list[np.ndarray] = []
+    attention: list[np.ndarray] = []
+    groups: list[int] = []
     with torch.no_grad():
-        out = net(_moved(batch, device))
-    probs = corn_probs(out["logits"]).detach().cpu().numpy().astype(np.float32)
-    attention = _split_attention(
-        out["attention"].detach().cpu().numpy(), batch["token_bag"].numpy(), len(batch["groups"])
-    )
-    return probs, attention, list(batch["groups"])
+        for start in range(0, len(bags), int(chunk_size)):
+            batch = collate(bags[start:start + int(chunk_size)], cache, cfg, None)
+            if not batch["groups"]:
+                continue
+            out = net(_moved(batch, device))
+            probs.append(
+                corn_probs(out["logits"]).detach().cpu().numpy().astype(np.float32)
+            )
+            attention.extend(
+                _split_attention(
+                    out["attention"].detach().cpu().numpy(),
+                    batch["token_bag"].numpy(),
+                    len(batch["groups"]),
+                )
+            )
+            groups.extend(int(group) for group in batch["groups"])
+            # Free this chunk before the next collate allocates: nothing may accumulate.
+            del batch, out
+    if not probs:
+        return np.zeros((0, N_GRADES), dtype=np.float32), [], []
+    return np.concatenate(probs, axis=0), attention, groups
 
 
 def predict_scored(
