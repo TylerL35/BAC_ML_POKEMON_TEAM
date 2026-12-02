@@ -68,6 +68,13 @@ export function CardStage({ doc, preview, cardId }: Props) {
   const ownOverlay = overlay && (overlay.photoIndex === null || overlay.photoIndex === front!.index) ? overlay.name : null;
   const showingGrader = view === "grader" && !!ownOverlay && flattened;
   const src = showingGrader ? fileUrl(doc!.job.id, ownOverlay!) : photoSrc;
+  // The switch under the card: plain card, our drawn heatmap, or the grader's own overlay picture.
+  const views: [HeatView, string][] = [
+    ["off", "Card"],
+    ...(heat ? [["drawn", "Heatmap"] as [HeatView, string]] : []),
+    ...(ownOverlay && flattened ? [["grader", "Grader's overlay"] as [HeatView, string]] : []),
+  ];
+  const active: HeatView = views.some(([k]) => k === view) ? view : "off";
 
   return (
     <figure className={`well ${working ? "is-working" : ""} ${flattened ? "is-flat" : ""}`}>
@@ -143,18 +150,15 @@ export function CardStage({ doc, preview, cardId }: Props) {
                 <b>{attentionLabel(top)}</b>, <span className="mono">{pct(top.weight)}</span>
               </span>
             </span>
-            <span className="well-actions">
-              {heat && (
-                <button className="link" onClick={() => setView((v) => (v === "drawn" ? "off" : "drawn"))}>
-                  {view === "drawn" ? "Hide" : "Show"} heatmap
-                </button>
-              )}
-              {ownOverlay && flattened && (
-                <button className="link" onClick={() => setView((v) => (v === "grader" ? "drawn" : "grader"))}>
-                  {view === "grader" ? "Show the card" : "Grader's overlay"}
-                </button>
-              )}
-            </span>
+            {views.length > 1 && (
+              <span className="seg seg-small" role="group" aria-label="What the card shows">
+                {views.map(([key, label]) => (
+                  <button key={key} className={active === key ? "on" : ""} aria-pressed={active === key} onClick={() => setView(key)}>
+                    {label}
+                  </button>
+                ))}
+              </span>
+            )}
           </>
         ) : flattened && b ? (
           <span>Border widths in millimetres, as measured</span>

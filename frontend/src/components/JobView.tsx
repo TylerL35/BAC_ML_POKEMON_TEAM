@@ -1,7 +1,10 @@
+import { useEffect } from "react";
 import type { CardEntry } from "../api/types";
 import { useJob } from "../api/useJob";
 import { seconds } from "../lib/format";
-import { reached, totalSeconds } from "../lib/read";
+import { likelyGrade, reached, reasonText, totalSeconds } from "../lib/read";
+import { saveRecent, summarize } from "../lib/recent";
+import { rarityLine, setLine, SlabLabel } from "./SlabLabel";
 import { CardStage } from "./CardStage";
 import { CenteringPanel } from "./CenteringPanel";
 import { CloseUps } from "./CloseUps";
@@ -14,10 +17,19 @@ interface Props {
   cards: CardEntry[];
   previews: string[];
   onNew: () => void;
+  onRecent: () => void;
 }
 
-export function JobView({ jobId, cards, previews, onNew }: Props) {
+export function JobView({ jobId, cards, previews, onNew, onRecent }: Props) {
   const { doc, error } = useJob(jobId);
+
+  // Every job this browser opens goes into Recent results, updated as it finishes.
+  useEffect(() => {
+    if (!doc) return;
+    const id = doc.card?.id ?? doc.job.input.card_id;
+    // Saved under the ID this page was opened with, which is the one that reopens it.
+    saveRecent({ ...summarize(doc, cards.find((c) => c.card_id === id)?.name ?? null), id: jobId });
+  }, [doc, cards, jobId]);
 
   if (error && !doc) {
     return (
@@ -36,11 +48,14 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
   const name = doc?.card?.name ?? entry?.name ?? (doc?.job.input.kind === "ebay" ? "eBay listing" : "Your card");
   const unresolved = doc && reached(doc, "registered") && !doc.card;
 
-  const meta = [
-    cardId,
-    entry?.rarity ? sentence(entry.rarity) : null,
-    doc?.job.status === "done" ? `graded in ${seconds(totalSeconds(doc))}` : null,
-  ].filter(Boolean);
+  const status = doc?.job.status ?? "queued";
+  const likely = doc ? likelyGrade(doc) : null;
+  // The slab's grade box: the model's grade once done (marked as an estimate), otherwise the job's state.
+  const slabGrade =
+    status === "done" ? (likely != null ? <>PSA {likely} <small>est.</small></> : "No grade") : status === "failed" ? "Stopped" : "—";
+  const meta = [doc?.job.status === "done" ? `Graded in ${seconds(totalSeconds(doc))}` : null].filter(Boolean);
+  // Photos the grader couldn't use, said up front rather than only in the photo details further down.
+  const unused = doc && reached(doc, "registered") ? doc.photos.map((p, i) => ({ p, i })).filter(({ p }) => !p.registered) : [];
 
   return (
     <article className="result">
@@ -52,15 +67,35 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
 
         <div className="result-readout">
           <header className="result-head">
-            <h1 className="display">{unresolved ? "Card not identified" : name}</h1>
-            {meta.length > 0 && !unresolved && <p className="meta">{meta.join(" · ")}</p>}
+            <SlabLabel
+              heading
+              name={unresolved ? "Card not identified" : name}
+              set={unresolved ? null : setLine(cardId, doc?.card?.number ?? entry?.number ?? null) ?? (doc?.job.input.kind === "ebay" ? "eBay listing" : null)}
+              rarity={unresolved ? null : rarityLine(entry?.rarity)}
+              grade={slabGrade}
+              cert={jobId}
+              muted={!!unresolved}
+            />
+            {meta.length > 0 && <p className="meta">{meta.join(" · ")}</p>}
             {doc?.job.input.ebay_url && (
               <p className="meta">
                 From <a href={doc.job.input.ebay_url} target="_blank" rel="noreferrer">this eBay listing</a>
               </p>
             )}
             {doc?.card?.warning && <p className="note-warn">{doc.card.warning}</p>}
-            {doc?.example && <p className="note-warn">Example result from the grader's test files. The numbers are made up.</p>}
+            {doc?.card && !doc.card.in_scope && (
+              <p className="note-warn">This card isn't one the grader supports, so it can't grade it reliably.</p>
+            )}
+            {unused.length > 0 && (
+              <ul className="photo-problems">
+                {unused.map(({ p, i }) => (
+                  <li key={i}>
+                    Couldn't use photo {i + 1}
+                    {p.side !== "unknown" ? ` (${p.side})` : ""}: {reasonText(p.reason) ?? "the card wasn't found"}.
+                  </li>
+                ))}
+              </ul>
+            )}
           </header>
 
           <Progress doc={doc} error={error} />
@@ -78,15 +113,11 @@ export function JobView({ jobId, cards, previews, onNew }: Props) {
 
       <footer className="result-actions">
         <button className="secondary" onClick={onNew}>Grade another card</button>
+        <button className="link" onClick={onRecent}>Recent results</button>
         <span className="meta">
-          Job <span className="mono">{jobId}</span>
+          Cert # <span className="mono">{jobId}</span>
         </span>
       </footer>
     </article>
   );
 }
-
-const sentence = (s: string) => {
-  const t = s.replace(/_/g, " ");
-  return t.charAt(0).toUpperCase() + t.slice(1);
-};

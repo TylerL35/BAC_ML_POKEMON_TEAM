@@ -88,9 +88,9 @@ describe("ValuePanel", () => {
     expect(screen.getByText("65%")).toBeTruthy();
     expect(screen.getByText("$132.00")).toBeTruthy();
     expect(screen.getByText("$21.50")).toBeTruthy();
-    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10 · prices as of Dec 1, 2026/);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 10 · right 41% of the time · prices as of Dec 1, 2026/);
     expect(document.querySelector("tr.is-likely th")?.textContent).toBe("PSA 10");
-    expect(screen.getByText(/Experimental\./).parentElement?.textContent).toMatch(/41%.*34% balanced/);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/right 41% of the time/);
   });
 
   it("keeps the grade odds and says pricing failed when price is an error entry", () => {
@@ -124,7 +124,7 @@ describe("ValuePanel", () => {
     const d = structuredClone(slab);
     Object.assign(d.grade!, { model_kind: "gbm", grade: null, score: 8.8, interval: [8.1, 9.4] });
     render(<ValuePanel doc={d} />);
-    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 9 · score 8\.8 \(range 8\.1–9\.4\)/);
+    expect(screen.getByText(/Model's grade/).textContent).toMatch(/PSA 9 · right 41% of the time · score 8\.8 \(range 8\.1–9\.4\)/);
   });
 
   it("explains a can't-tell result instead of showing a number", () => {

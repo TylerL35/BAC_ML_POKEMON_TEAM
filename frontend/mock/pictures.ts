@@ -17,8 +17,8 @@ const CACHE = join(import.meta.dirname, "..", "fixtures", "files", ".cards");
 const W = 630;
 const H = 880;
 const R = 30;
-const ACCENT = "#0090B8";
-const TABLE = "#8e9295";
+const ACCENT = "#EE1515";
+const TABLE = "#d6d6d6";
 
 const pending = new Map<string, Promise<Buffer | null>>();
 
@@ -108,7 +108,7 @@ function photo(card: string, holder: string | null, outline: boolean): string {
     ? `<rect x="-70" y="-230" width="${W + 140}" height="${H + 300}" rx="24" fill="#f4f6f7" fill-opacity="0.55" stroke="#ffffff" stroke-width="6"/>` +
       `<rect x="-40" y="-200" width="${W + 80}" height="150" rx="8" fill="#ffffff" fill-opacity="0.85"/>`
     : "";
-  const line = outline ? `<rect width="${W}" height="${H}" rx="${R}" fill="none" stroke="#18c8f0" stroke-width="9"/>` : "";
+  const line = outline ? `<rect width="${W}" height="${H}" rx="${R}" fill="none" stroke="#ff4d4d" stroke-width="9"/>` : "";
   return svg([-200, -300, W + 400, H + 460],
     `<rect x="-200" y="-300" width="${W + 400}" height="${H + 460}" fill="${TABLE}"/>` +
     `<g transform="rotate(-4 ${W / 2} ${H / 2})">${slab}${card}${line}</g>`);

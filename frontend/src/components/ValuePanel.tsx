@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { JobResult } from "../api/types";
 import { longDate, money, pct } from "../lib/format";
+import { PriceCheck } from "./PriceCheck";
 import { likelyGrade, priceState, probRows, reasonText, type PriceState } from "../lib/read";
 
 /** Counts up to `target` once, for the reveal. Jumps straight there when the user prefers less motion. */
@@ -39,7 +40,6 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
         <h2 className="value-cant-title">Can't tell from these photos</h2>
         <p>{explainCantTell(grade.reason)}</p>
         <Warnings items={doc.warnings.filter((w) => w !== grade.reason && !grade.reason?.endsWith(w))} />
-        <Honesty model={grade.model} exact={acc.exact} balanced={acc.balanced} />
       </section>
     );
   }
@@ -56,6 +56,7 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
         <p className="value-figure is-missing">{price.kind === "error" ? "Price unavailable" : "No price"}</p>
       )}
       <p className="value-note">{priceNote(price)}</p>
+      <PriceCheck doc={doc} />
 
       <table className="odds">
         <caption className="sr-only">Chance of each PSA grade and its price</caption>
@@ -90,12 +91,13 @@ export function ValuePanel({ doc }: { doc: JobResult | null }) {
       {likely != null && (
         <p className="value-meta">
           Model's grade <b>PSA {likely}</b>
+          {/* Tyler's plan: the grade sits next to the model's accuracy. Kept to a few words. */}
+          {acc.exact != null && <span className="acc"> · right {pct(acc.exact)} of the time</span>}
           {grade.model_kind === "gbm" && grade.score != null && grade.interval &&
             ` · score ${grade.score.toFixed(1)} (range ${grade.interval[0].toFixed(1)}–${grade.interval[1].toFixed(1)})`}
           {asOf && ` · prices as of ${asOf}`}
         </p>
       )}
-      <Honesty model={grade.model} exact={acc.exact} balanced={acc.balanced} />
       <Warnings items={doc.warnings} />
     </section>
   );
@@ -122,17 +124,6 @@ function Warnings({ items }: { items: string[] }) {
         <li key={w}>{w}</li>
       ))}
     </ul>
-  );
-}
-
-function Honesty({ model, exact, balanced }: { model: string; exact: number | null; balanced: number | null }) {
-  return (
-    <aside className="honesty">
-      <b>Experimental.</b> On cards it never saw in training, this model ({model}) picks the exact grade{" "}
-      <span className="mono">{exact != null ? pct(exact) : "an unknown share"}</span> of the time
-      {balanced != null && <> (<span className="mono">{pct(balanced)}</span> balanced across grades)</>}. Treat the
-      grade as a rough guess, not an appraisal.
-    </aside>
   );
 }
 
