@@ -1,7 +1,8 @@
-// The 72 cards the demo offers: Scarlet & Violet base (sv01), Double Rare and above.
+// The 72 demo cards: Scarlet & Violet base (sv01), Double Rare and above.
 // Built from the team's card catalog (sv01 rarity in Double Rare, Ultra Rare, Illustration Rare,
 // Special Illustration Rare, Hyper Rare). The grader's own roster is wider (93: it also keeps plain
-// Rares); the picker only shows cards that are in both, so the grader never refuses a pick.
+// Rares) and the picker offers all of it (App.tsx sorts /v1/cards by card number); this list stays
+// for the mock's /v1/cards and for the public picture fallback below.
 import type { CardEntry } from "../api/types";
 
 export interface RosterCard {
@@ -88,16 +89,6 @@ export const ROSTER: RosterCard[] = [
 
 const ROSTER_IDS = new Set(ROSTER.map((c) => c.card_id));
 export const inRoster = (cardId: string) => ROSTER_IDS.has(cardId);
-
-/**
- * The grader's /v1/cards list narrowed to the roster, in roster order. If none of the grader's ids
- * match (a different id format), its list is shown unfiltered rather than an empty picker.
- */
-export function rosterCards(fromApi: CardEntry[]): CardEntry[] {
-  const byId = new Map(fromApi.map((c) => [c.card_id, c]));
-  const kept = ROSTER.flatMap((r) => byId.get(r.card_id) ?? []);
-  return kept.length ? kept : fromApi;
-}
 
 /** The roster as /v1/cards entries (the mock serves this). */
 export const rosterEntries = (): CardEntry[] =>

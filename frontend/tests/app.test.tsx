@@ -6,12 +6,13 @@ import pricingError from "../fixtures/grader/examples/done-pricing-error.json";
 import slab from "../fixtures/grader/examples/done-slab-price.json";
 import running from "../fixtures/grader/examples/running.json";
 import { App } from "../src/App";
-import { ROSTER, rosterEntries } from "../src/lib/roster";
+import { rosterEntries } from "../src/lib/roster";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-// What the grader's /v1/cards sends: its 93-card roster, so also plain Rares the picker leaves out.
+// What the grader's /v1/cards sends: its 93-card roster (here the 72 demo cards plus one plain Rare),
+// shuffled so the picker has to put it in card-number order itself.
 const PLAIN_RARE = { card_id: "sv01-016", number: "016", name: "Meowscarada", rarity: "rare", reference_url: "/v1/cards/sv01-016/reference" };
 const CARDS = [PLAIN_RARE, ...rosterEntries().reverse()];
 
@@ -60,7 +61,7 @@ describe("homepage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Grade my card" })); // reduced motion: no animation in tests
     await act(async () => {});
     expect(window.location.search).toBe("?grade");
-    expect(screen.getAllByRole("option")).toHaveLength(72);
+    expect(screen.getAllByRole("option")).toHaveLength(CARDS.length);
 
     window.history.replaceState(null, "", "/");
     await act(async () => window.dispatchEvent(new PopStateEvent("popstate")));
@@ -83,7 +84,7 @@ describe("homepage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Grade my card" }));
     await act(async () => {});
     expect(steps).toEqual(["grow", "reveal"]);
-    expect(screen.getAllByRole("option")).toHaveLength(72);
+    expect(screen.getAllByRole("option")).toHaveLength(CARDS.length);
     expect(document.querySelector(".veil")).toBeNull(); // the white veil is cleaned up
     delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
   });
@@ -98,34 +99,40 @@ describe("homepage", () => {
 });
 
 describe("App", () => {
-  it("offers all 72 roster cards, in card-number order, with a picture each", async () => {
+  it("offers every card the grader serves, in card-number order, with a picture each", async () => {
     fakeService({});
     render(<App />);
     await act(async () => {});
 
+    // The service's whole list, sorted by number -- not the app's own 72-card demo roster.
+    const expected = CARDS.map((c) => c.number!).sort((a, b) => Number(a) - Number(b));
     const options = screen.getAllByRole("option");
-    expect(options).toHaveLength(72);
-    expect(screen.getByText("72 cards")).toBeTruthy();
-    expect(options.map((o) => o.querySelector(".picker-meta")?.textContent)).toEqual(ROSTER.map((c) => c.number));
-    expect(screen.queryByText("Meowscarada")).toBeNull(); // a plain Rare the grader knows but the demo leaves out
+    expect(options).toHaveLength(CARDS.length);
+    expect(screen.getByText(`${CARDS.length} cards`)).toBeTruthy();
+    expect(options.map((o) => o.querySelector(".picker-meta")?.textContent)).toEqual(expected);
+    // The plain Rare the grader serves and the demo roster does not: offered now, in its place.
+    expect(screen.getByRole("option", { name: /Meowscarada/ })).toBeTruthy();
+    expect(options.findIndex((o) => o.textContent?.includes("Meowscarada"))).toBe(
+      expected.indexOf(PLAIN_RARE.number),
+    );
     for (const o of options) expect(o.querySelector("img")?.getAttribute("src")).toMatch(/^\/v1\/cards\/sv01-\d{3}\/reference$/);
 
     fireEvent.change(screen.getByPlaceholderText(/Search by name/), { target: { value: "koraidon" } });
     expect(screen.getAllByRole("option")).toHaveLength(4);
-    expect(screen.getByText("4 of 72 cards")).toBeTruthy();
+    expect(screen.getByText(`4 of ${CARDS.length} cards`)).toBeTruthy();
   });
 
   it("falls back to public pictures, one host after another, when the grader has no reference image", async () => {
     fakeService({});
     render(<App />);
     await act(async () => {});
-    const img = screen.getAllByRole("option")[0].querySelector("img")!;
+    const img = screen.getByRole("option", { name: /Meowscarada/ }).querySelector("img")!;
     fireEvent.error(img);
-    expect(img.getAttribute("src")).toBe("https://assets.tcgdex.net/en/sv/sv01/019/high.webp");
+    expect(img.getAttribute("src")).toBe("https://assets.tcgdex.net/en/sv/sv01/016/high.webp");
     fireEvent.error(img);
-    expect(img.getAttribute("src")).toBe("https://images.pokemontcg.io/sv1/19.png");
+    expect(img.getAttribute("src")).toBe("https://images.pokemontcg.io/sv1/16.png");
     fireEvent.error(img); // nothing left to try: stays put instead of looping
-    expect(img.getAttribute("src")).toBe("https://images.pokemontcg.io/sv1/19.png");
+    expect(img.getAttribute("src")).toBe("https://images.pokemontcg.io/sv1/16.png");
   });
 
   it("fills the slab label in as a card is picked, and empties it again on Change", async () => {
@@ -269,7 +276,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Grade another card" }));
     await act(async () => {});
     expect(window.location.search).toBe("?grade");
-    expect(screen.getAllByRole("option")).toHaveLength(72);
+    expect(screen.getAllByRole("option")).toHaveLength(CARDS.length);
   });
 
   it("shows what the card is worth paying for raw, right under the expected value", async () => {

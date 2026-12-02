@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api/client";
 import type { CardEntry, Health } from "./api/types";
-import { rosterCards } from "./lib/roster";
 import { Home } from "./components/Home";
 import { JobView } from "./components/JobView";
 import { RecentView } from "./components/RecentView";
@@ -22,6 +21,17 @@ function screenFromUrl(): Screen {
   return q.has("grade") ? { kind: "grader" } : { kind: "home" };
 }
 
+/** A card's number as an integer, for the picker's order ("016" and 16 both sort as 16). */
+function cardNumber(card: CardEntry): number {
+  const number = Number(card.number);
+  return Number.isFinite(number) ? number : Number.MAX_SAFE_INTEGER;
+}
+
+/** The service's whole card list, in card-number order; ties fall back to the id so it is stable. */
+function byCardNumber(a: CardEntry, b: CardEntry): number {
+  return cardNumber(a) - cardNumber(b) || a.card_id.localeCompare(b.card_id);
+}
+
 function urlFor(screen: Screen): string {
   const url = new URL(window.location.href);
   url.search =
@@ -40,8 +50,12 @@ export function App() {
   useEffect(() => {
     const ctrl = new AbortController();
     api.health(ctrl.signal).then(setHealth, () => {}); // only used to know whether eBay links are enabled
-    // Only the 72 roster cards (src/lib/roster.ts) are offered, in card-number order.
-    api.cards(ctrl.signal).then((list) => setCards(rosterCards(list)), () => !ctrl.signal.aborted && setCards([]));
+    // Every card the grader serves, in card-number order: the whole /v1/cards list, not just the
+    // 72-card demo roster (src/lib/roster.ts still supplies the mock and the public-image fallback).
+    api.cards(ctrl.signal).then(
+      (list) => setCards([...list].sort(byCardNumber)),
+      () => !ctrl.signal.aborted && setCards([]),
+    );
     return () => ctrl.abort();
   }, []);
 
