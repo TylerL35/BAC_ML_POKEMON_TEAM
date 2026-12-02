@@ -940,6 +940,7 @@ def train_grader_net(
             beta=beta, backbone_name=backbone_name, amp=amp,
             load_workers=int(load_workers), refit_only=True,
             checkpoint_every_epoch=bool(checkpoint_every_epoch),
+            resume_from=resume_from, resume_epoch=int(resume_epoch),
         )
         typer.echo(f"bags: {len(bags)} labelled, {len(pool)} unlabelled, seed: {int(seed)}")
         typer.echo(f"refit epochs: {int(epochs)} (--refit-only: no CV, no early stopping)")

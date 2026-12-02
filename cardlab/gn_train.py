@@ -1542,6 +1542,8 @@ def refit_final(
     load_workers: int = 0,
     checkpoint_every_epoch: bool = False,
     refit_only: bool = False,
+    resume_from: Path | dict | None = None,
+    resume_epoch: int = 4,
 ) -> Path:
     """The "6th model": train on every sv01 fold plus ``train_only`` for ``epochs``.
 
@@ -1557,7 +1559,11 @@ def refit_final(
     run can ship any epoch it reached -- the median CV best epoch is usually not the last.
     Without the flag nothing is written beyond ``final.pt``/``config.json``.
     ``refit_only`` records that this bundle came from ``train-grader-net --refit-only``
-    (no CV in front of it) instead of the tail of a CV run. Returns ``out_dir``.
+    (no CV in front of it) instead of the tail of a CV run. ``resume_from`` and
+    ``resume_epoch`` are forwarded to :func:`train_one` unchanged (see there): a resumed
+    refit continues at its checkpoint's absolute epoch, so the kept copies keep their
+    absolute numbers (``final.e02.pt`` .. rather than a restart at ``final.e00.pt``).
+    Returns ``out_dir``.
     """
     _reject_foldless_bags(bags)
     out_dir = Path(out_dir)
@@ -1569,6 +1575,7 @@ def refit_final(
         load_workers=int(load_workers),
         checkpoint=out_dir / "final.epoch.pt" if checkpoint_every_epoch else None,
         keep_epoch_dir=out_dir if checkpoint_every_epoch else None,
+        resume_from=resume_from, resume_epoch=int(resume_epoch),
     )
     _save_state(result.state_dict, out_dir / "final.pt")
     fold_beta = _fold_betas(out_dir) if beta is None else np.asarray(beta, dtype=np.float64)
