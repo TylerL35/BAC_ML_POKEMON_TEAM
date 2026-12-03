@@ -13,7 +13,7 @@ import pandas as pd
 from . import cardlab
 from . import model as M
 from .catalog import load_catalog
-from .economics import grade_decision, grading_cost
+from .economics import capped_value_by_grade, grade_decision, grading_cost
 from .history import growth_estimate, hold_time, load_price_history
 from .settings import load_settings
 
@@ -70,12 +70,17 @@ def value_card(source, paid: float | None = None, raw_price: float | None = None
     price_by_grade = {g: float(by_grade[g].price) for g in grades}
 
     raw_total = raw_price if raw_price is not None else float(model_raw.price)
-    exp_graded = float(sum(probs[g] * price_by_grade[g] for g in grades))
+    # Everything that prices "what if it comes back an 8" uses the capped bucket; the
+    # per-grade prices reported below stay as the model predicted them.
+    value_by_grade = capped_value_by_grade(price_by_grade, raw_total, rec.only_top_grades)
+    exp_graded = float(sum(probs[g] * value_by_grade[g] for g in grades))
 
-    if rec.only_top_grades:
+    if rec.only_top_grades and 8 in price_by_grade:
         warnings.append(
-            f"Cardlab gives only P(8), P(9), P(10); P(8) = {probs.get(8, 0):.0%} means \"PSA 8 or lower\" and is "
-            "valued at the PSA 8 price, which overstates the value if the card would grade below 8."
+            f"Cardlab gives only P(8), P(9), P(10); P(8) = {probs.get(8, 0):.0%} means \"PSA 8 or lower\", so the "
+            f"expected value, the grade-or-sell-raw decision and the PSA grading cost value that bucket at "
+            f"min(PSA 8 price {_money(price_by_grade[8])}, raw price {_money(raw_total)}) = "
+            f"{_money(value_by_grade[8])}. The PSA 8 price in the table is the model's own."
         )
     if bundle["market"]["all_med"].get(rec.card_id) is None:
         warnings.append("No listings of this exact card were in the training data; prices are extrapolated "
@@ -126,9 +131,9 @@ def value_card(source, paid: float | None = None, raw_price: float | None = None
     if paid is None and raw_price is None:
         result["decision_note"] = "Give --paid and/or --raw-price to get the grade-or-sell-raw decision."
         return result
-    decision = grade_decision(raw_total, price_by_grade, probs, s, paid=paid)
+    decision = grade_decision(raw_total, value_by_grade, probs, s, paid=paid)
     result["decision"] = decision
-    gc = grading_cost(price_by_grade, probs, s)
+    gc = grading_cost(value_by_grade, probs, s)
     if decision["grade_then_sell"] is not None:
         result["expected_value"]["best_option_net"] = max(decision["sell_raw_now"]["net"],
                                                           decision["grade_then_sell"]["expected_net"])

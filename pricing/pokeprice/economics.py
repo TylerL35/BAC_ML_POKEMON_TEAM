@@ -107,6 +107,23 @@ def grading_cost(price_by_grade: dict[int, float], probs: dict[int, float], s: d
     return GradingCost(declared, t_decl, cost, names, float(sum(probs[g] * cost[g] for g in probs)))
 
 
+def capped_value_by_grade(price_by_grade: dict[int, float], raw_total: float,
+                          only_top_grades: bool) -> dict[int, float]:
+    """The per-grade values the expected-value maths uses.
+
+    Cardlab can send only P(8), P(9), P(10), and then its P(8) means "PSA 8 or lower": that
+    bucket holds every sub-8 outcome, so it cannot be worth more than selling the card raw.
+    It is therefore valued at ``min(PSA 8 price, raw_total)``. The *displayed* PSA 8 price is
+    not touched — only the expected value, the grade-or-sell-raw decision and the PSA
+    grading cost, which all price "what if this comes back an 8".  A full distribution
+    (every grade 1-10) is returned unchanged, and so is one without an 8.
+    """
+    values = dict(price_by_grade)
+    if only_top_grades and 8 in values:
+        values[8] = min(values[8], float(raw_total))
+    return values
+
+
 # ---------------------------------------------------------------- the decision
 
 def grade_decision(raw_total: float, price_by_grade: dict[int, float], probs: dict[int, float], s: dict,

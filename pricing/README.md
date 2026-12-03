@@ -154,7 +154,10 @@ either way.
   blended in only to the extent it beats always guessing the most common grade.
 - Listing photos are assumed upright; English cards only; titles decide the grade of training
   listings, so mislabeled listings add noise.
-- **Cardlab's P(8) means "8 or lower"** and is valued at the PSA 8 price, which overstates
+- **Cardlab's P(8) means "8 or lower"**, so that bucket is valued at the lower of the PSA 8
+  price and the raw price (the card can always be sold raw instead); the per-grade PSA 8 price
+  shown in the table is the model's own, but the expected value, the grade-or-sell-raw decision
+  and the PSA grading cost use the capped figure. Without that cap the old rule overstates
   the value of a card that would grade below 8.
 - **Predicted prices are typical prices** (the model predicts log price, so exp of it is close
   to the median), not averages; the expected value inherits that.
