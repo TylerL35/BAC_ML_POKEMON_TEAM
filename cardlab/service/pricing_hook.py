@@ -14,6 +14,16 @@ the pricing function's own dict when it answers, and
 only, never its message, which could hold a URL with credentials.  It never
 raises, so a pricing bug can never turn a finished grading job into a failed one.
 
+Two call modes. In-process (the default) is today's behaviour and what every test double
+relies on. With ``CARDLAB_PRICING_SUBPROCESS=1`` the call happens in a fresh interpreter
+instead: pokeprice's model is LightGBM, which links its own OpenMP runtime, the grader's
+torch links another, and on macOS a process that loads LightGBM *after* torch segfaults
+inside ``libomp`` (three runtimes end up mapped — torch's, scikit-learn's and Homebrew's —
+and the crash report faults in ``__kmp_suspend_initialize_thread`` on an OpenMP worker
+thread). Import order is what decides it, so the child is free to import LightGBM first.
+The switch is opt-in because a fresh interpreter cannot see a module the caller injected;
+the local demo (``docs/INTEGRATION.md``) sets it.
+
 One case needs naming, because this repository produces it: ``pricing/`` is a
 directory on the path (the teammate's package vendored by a subtree merge), and it has
 no ``__init__.py``, so ``import pricing`` succeeds as a PEP 420 *namespace package* —
@@ -26,8 +36,76 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import subprocess
+import sys
 
-__all__ = ["DEFAULT_MODULE", "MODULE_ENV", "price_block"]
+__all__ = [
+    "DEFAULT_MODULE",
+    "MODULE_ENV",
+    "SUBPROCESS_ENV",
+    "SUBPROCESS_TIMEOUT_S",
+    "price_block",
+]
+
+#: the environment variable that moves the pricing call into a fresh interpreter.
+SUBPROCESS_ENV = "CARDLAB_PRICING_SUBPROCESS"
+#: how long a subprocess pricing call may take before it is recorded as a failure.
+SUBPROCESS_TIMEOUT_S = 120.0
+
+
+def _in_subprocess() -> bool:
+    """Is the pricing call to run in a fresh interpreter (``CARDLAB_PRICING_SUBPROCESS``)?"""
+    return os.environ.get(SUBPROCESS_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+#: The child that calls ``price``: stdlib only, so the pricing package is the only thing it
+#: imports (and therefore the only OpenMP runtime it maps). It answers on stdout with one
+#: JSON object; "missing" is the contract's ``null``, everything else is an error entry.
+_CHILD_SOURCE = r"""
+import importlib, json, sys
+
+request = json.loads(sys.stdin.read())
+name = request["module"]
+# The caller's import path, so a module on it (a worktree's ``pricing/``, a test's tmp dir)
+# is found in here exactly as it would be in the caller's process.
+sys.path[:0] = request.get("sys_path") or []
+
+def send(payload):
+    sys.stdout.write(json.dumps(payload))
+    sys.stdout.flush()
+
+try:
+    module = importlib.import_module(name)
+except ModuleNotFoundError as exc:
+    missing = exc.name or ""
+    if missing and (name == missing or name.startswith(missing + ".")):
+        send({"status": "missing"})
+    else:
+        send({"status": "error", "error": type(exc).__name__})
+    raise SystemExit(0)
+except Exception as exc:
+    send({"status": "error", "error": type(exc).__name__})
+    raise SystemExit(0)
+
+if getattr(module, "__file__", None) is None and getattr(module, "__path__", None):
+    send({"status": "missing"})
+    raise SystemExit(0)
+
+try:
+    answer = module.price(request["card_id"], request["p8"], request["p9"], request["p10"])
+except Exception as exc:
+    send({"status": "error", "error": type(exc).__name__})
+    raise SystemExit(0)
+
+if not isinstance(answer, dict):
+    send({"status": "error", "error": "TypeError"})
+    raise SystemExit(0)
+try:
+    json.dumps(answer, allow_nan=False)
+except Exception as exc:
+    send({"status": "error", "error": type(exc).__name__})
+    raise SystemExit(0)
+send({"status": "answer", "answer": answer})
+"""
 
 #: the environment variable that names the pricing package.
 MODULE_ENV = "CARDLAB_PRICING_MODULE"
@@ -75,6 +153,54 @@ def _is_namespace_package(module) -> bool:
     )
 
 
+def _subprocess_price(
+    name: str, card_id: str, p8: float, p9: float, p10: float
+) -> dict | None:
+    """Call ``name``'s ``price`` in a fresh interpreter; the contract's answer or ``None``.
+
+    The child catches its own exceptions and reports their type, so a broken pricing package
+    yields the same ``{"error": "<ExceptionType>"}`` entry it would in-process. A child that
+    dies without answering (a native crash, a killed process) is an error too — never a
+    failed job, and never a silent ``None`` that would read as "nothing to price".
+    """
+    request = json.dumps(
+        {
+            "module": name,
+            "card_id": str(card_id),
+            "p8": float(p8),
+            "p9": float(p9),
+            "p10": float(p10),
+            "sys_path": list(sys.path),
+        }
+    )
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _CHILD_SOURCE],
+            input=request,
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_S,
+            env=os.environ.copy(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"error": "TimeoutError"}
+    except Exception as exc:  # noqa: BLE001 - spawning must never fail the job
+        return _error(exc)
+
+    try:
+        reply = json.loads(done.stdout) if done.stdout.strip() else None
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        return {"error": "PricingProcessCrashed"}
+    if reply.get("status") == "missing":
+        return None
+    if reply.get("status") == "error":
+        return {"error": str(reply.get("error") or "RuntimeError")}
+    answer = reply.get("answer")
+    return answer if isinstance(answer, dict) else {"error": "TypeError"}
+
+
 def price_block(
     card_id: str | None,
     grade: dict | None,
@@ -87,7 +213,8 @@ def price_block(
     no ``price`` in it), no card id resolved, the grade is missing, cannot tell, or
     carries no probabilities.  Otherwise the pricing function's dict, or
     ``{"error": "<ExceptionType>"}`` when importing, calling or serialising it
-    fails.  A module that *is* installed but raises on import (a missing dependency of
+    fails.  With ``CARDLAB_PRICING_SUBPROCESS=1`` the call runs in a fresh interpreter (see
+    the module docstring); otherwise it runs in this process, as it always has.  A module that *is* installed but raises on import (a missing dependency of
     its own, a bad config), or that is real code without a ``price``, is a failure, not
     a ``None``.
     """
@@ -102,6 +229,10 @@ def price_block(
         return None
 
     name = _module_name(module_name)
+    if _in_subprocess():
+        # A fresh interpreter, so the pricing model's native libraries (LightGBM's OpenMP)
+        # never share this process with the grader's torch. See the module docstring.
+        return _subprocess_price(name, card_id, p8, p9, p10)
     try:
         module = importlib.import_module(name)
     except ModuleNotFoundError as exc:

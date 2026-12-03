@@ -135,6 +135,37 @@ export HF_HOME="$PWD/service/runtime/hf" HF_HUB_OFFLINE=1
 cardlab serve --data-root service/runtime --jobs service/jobs
 ```
 
+#### Local demo with David's pricing
+
+David's price model needs three files of his own — `model.joblib`, `catalog.parquet`,
+`price_history.parquet` — in one folder (nothing else is read, nothing is written to it;
+point `POKEPRICE_DATA` at it and leave it read-only). `pokeprice` lives under `pricing/`
+on this branch, so put that on the path unless you `pip install -e pricing/` (which also
+installs its dependencies, including `lightgbm`):
+
+```bash
+export PYTHONPATH="$PWD:$PWD/pricing"          # or: pip install -e pricing/
+export CARDLAB_PRICING_MODULE=pokeprice.hook
+export CARDLAB_PRICING_SUBPROCESS=1            # call pricing in its own interpreter (see below)
+export POKEPRICE_DATA=~/pokeprice-data         # his model.joblib, catalog.parquet, price_history.parquet
+export HF_HOME="$PWD/service/runtime/hf" HF_HUB_OFFLINE=1
+cardlab serve --data-root service/runtime --jobs service/jobs
+```
+
+With that, a graded job's `price` block carries `price_psa8`, `price_psa9`, `price_psa10`,
+`expected_value`, `currency` and `as_of`, and the page shows each grade's price and the
+expected value. Two things to know:
+
+- `CARDLAB_PRICING_SUBPROCESS=1` makes the pricing call run in a **fresh interpreter**
+  (`cardlab/service/pricing_hook.py`), because pokeprice's LightGBM model and the grader's
+  torch each ship their own OpenMP runtime and a process that loads LightGBM *after* torch
+  segfaults inside `libomp` on macOS (three runtimes mapped: torch's, scikit-learn's and
+  Homebrew's). Cost: about a second of extra import per priced job. Leave the variable unset
+  to keep the in-process call — fine when the grader is running without torch (no
+  GraderNet bundle), where LightGBM loads first and nothing clashes.
+- If his files are missing or his package raises, the job still ends `done` with
+  `price: {"error": "<ExceptionType>"}` — never a failed grading job.
+
 `HF_HOME` is where SAM 2.1's checkpoint is cached (the bundle carries `hf/`);
 `HF_HUB_OFFLINE=1` keeps the service from reaching Hugging Face. Leave
 `CARDLAB_PRICING_MODULE` unset, the service looks for a package called `pricing`
